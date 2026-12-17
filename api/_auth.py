@@ -1,14 +1,13 @@
-"""Vercel 端配置与访问口令。密钥只在 Vercel 环境变量里。"""
+"""Vercel 端配置与家庭口令。云端不放 Compass 密钥（公司网关拒绝公网提交），生成由 Mac 从队列取走执行。"""
 import hmac, os
 
-BASE = os.environ.get('COMPASS_BASE_URL', '').rstrip('/')
-TOKEN = os.environ.get('COMPASS_AUTH_TOKEN', '')
 CODE = os.environ.get('VIDEO_ACCESS_CODE', '')
 MAX_JOB_USD = float(os.environ.get('MAX_JOB_USD', '30'))
+WORKER_STALE_S = 90   # Mac 心跳超过 90 秒算离线
 
 
 def configured():
-    return bool(BASE and TOKEN and CODE)
+    return all(os.environ.get(k) for k in ('TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'BLOB_READ_WRITE_TOKEN', 'VIDEO_ACCESS_CODE'))
 
 
 def allowed(h):

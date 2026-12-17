@@ -115,9 +115,12 @@ def submit(base, token, task, prompt, ratio_req, images):
 
 
 def is_internal(url):
-    """Compass 转存在公司内网存储的链接：手机在外网打不开。"""
+    """Compass 转存在公司内网存储的链接：手机在外网打不开，需要 Mac 转存。
+    内网域名后缀在本机 .env.local 的 INTERNAL_HOST_SUFFIXES 里配置（逗号分隔），不写进公开仓库。"""
     from urllib.parse import urlparse
-    return urlparse(url or '').hostname.endswith('shopee.io') if url else False
+    host = (urlparse(url or '').hostname or '').lower()
+    sufs = [x.strip().lower() for x in os.environ.get('INTERNAL_HOST_SUFFIXES', '').split(',') if x.strip()]
+    return bool(host) and any(host == s or host.endswith('.' + s) or host.endswith(s) for s in sufs)
 
 
 def check(base, token, tool, task_id):
@@ -143,7 +146,7 @@ def check(base, token, tool, task_id):
         return {'status': 'running'}
     raw = d.get('raw_response') or {}
     outs = [o for x in (raw.get('data') if isinstance(raw.get('data'), list) else []) for o in x.get('outputs', [])]
-    # 优先用厂商原始链接（公网可访问）；Compass 转存的 *.shopee.io 链接只有公司网络能打开
+    # 优先用厂商原始链接（公网可访问）；Compass 转存到公司内网存储的链接只有公司网络能打开
     u = ((raw.get('content') or {}).get('video_url') or (raw.get('video') or {}).get('url')
          or (outs[0]['url'] if outs else None) or (d.get('content') or {}).get('video_url'))
     if st in DONE and u:

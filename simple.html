@@ -189,11 +189,11 @@ const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,tools:['seedance'
 const TOOLS={
   seedance:{name:'Seedance 2.5',d:'字节 · 4–30 秒 · 支持 4K · 多图可作参考图'},
   kling:{name:'可灵 V4',d:'快手 · 3–15 秒 · 首帧 / 首尾帧 · 人物稳定'},
-  veo:{name:'Veo 3.1',d:'Google · 最长 8 秒 · 支持 4K · 只有 16:9 / 9:16',cloudNote:'结果存在公司内网：手机要连公司网络才能播放'},
+  veo:{name:'Veo 3.1',d:'Google · 最长 8 秒 · 支持 4K · 只有 16:9 / 9:16'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http'); // 能调接口（本机或在线预览）
-let MODE='offline'; // local=本机可生成 · preview=在线预览只能看 · nokey=本机没配密钥
+let MODE='offline'; let WORKER=null; // relay 模式下 Mac 是否在线 // local=本机可生成 · preview=在线预览只能看 · nokey=本机没配密钥
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ratioName=r=>r==='adaptive'?'自适应':r;
@@ -250,7 +250,6 @@ function renderTools(){
   $('tools').innerHTML=Object.entries(TOOLS).map(([k,t])=>{const p=plan[k];
     return `<button class="tool ${S.tools.includes(k)?'on':''}" data-k="${k}"><span class="chk">${S.tools.includes(k)?'✓':''}</span>
       <b>${t.name}</b><div class="d">${t.d}</div>
-      ${MODE==='cloud'&&t.cloudNote?`<div class="adj">⚠ ${t.cloudNote}</div>`:''}
       ${p&&S.tools.includes(k)?`<div class="cost">约 $${p.usd.toFixed(2)} · ${p.resolution} · ${p.duration}s</div>${p.notes.map(n=>`<div class="adj">· ${esc(n)}</div>`).join('')}`:''}</button>`}).join('');
   $('tools').querySelectorAll('.tool').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
     S.tools=S.tools.includes(k)?S.tools.filter(x=>x!==k):[...S.tools,k];renderAll();});
@@ -287,12 +286,13 @@ function payload(withImages){
 $('go').onclick=async()=>{
   if(!$('prompt').value.trim()){alert('请先写提示词');$('prompt').focus();return;}
   // 每次生成前重新确认服务器现在的模式（页面可能是很久以前打开的）
-  if(ONLINE){try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();if(d.mode&&d.mode!==MODE)setMode(d.mode);}catch(e){}}
+  if(ONLINE){try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;if(d.mode)setMode(d.mode);}catch(e){}}
   if(S.tools.includes('kling')&&!S.photos.length){alert('可灵需要至少 1 张照片；不加照片请取消勾选可灵');return;}
   const ps=S.tools.map(k=>plan[k]).filter(Boolean);
   $('planTable').innerHTML=`<tr><th>工具</th><th>实际参数</th><th>预估</th></tr>`+ps.map(p=>`<tr><td><b>${p.name}</b> ×${p.count}</td>
      <td>${p.resolution} · ${p.duration}s · ${ratioName(p.ratio)}${p.notes.length?`<div class="tiny" style="color:var(--red-d)">${p.notes.map(esc).join('<br>')}</div>`:''}</td><td>$${p.usd.toFixed(2)}</td></tr>`).join('')
    +`<tr><td colspan="2"><b>合计</b>（${S.photos.length} 张照片）</td><td><b>$${ps.reduce((a,p)=>a+p.usd,0).toFixed(2)}</b></td></tr>`;
+  if(MODE==='relay'&&WORKER===false) $('planTable').innerHTML+=`<tr><td colspan="3" style="color:var(--red-d)">⚠ Mac 不在线：提交后先排队，Mac 上线后才开始生成和扣费</td></tr>`;
   $('confirm').showModal();
 };
 $('cancel').onclick=()=>$('confirm').close();
@@ -303,7 +303,7 @@ function getCode(){let c=LS.code();if(!c){c=(prompt('请输入家庭口令（只
 $('ok').onclick=async()=>{
   $('ok').disabled=true;
   try{
-    if(MODE==='cloud'){
+    if(MODE==='relay'){
       const code=getCode(); if(!code) return;
       const body=JSON.stringify(payload(true));
       if(body.length>4.3*1024*1024){alert('照片总大小超过 4MB，请减少照片张数');return;}
@@ -311,9 +311,8 @@ $('ok').onclick=async()=>{
       const d=await r.json().catch(()=>({error:'服务器返回异常（HTTP '+r.status+'）'}));
       if(r.status===401){localStorage.removeItem('mv.code');alert('家庭口令不对，请重新输入');return;}
       if(!r.ok){alert(d.error||'提交失败');return;}
-      const now=Date.now()/1000, job={id:'c'+Date.now(),created:now,prompt:$('prompt').value,count:S.count,est_usd:d.est_usd,
-        tasks:d.tasks.map(t=>({...t,submitted_at:t.task_id?now:null}))};
-      LS.save([job,...LS.jobs()]); $('confirm').close(); watch(job.id); return;
+      const job={id:d.id,created:d.created,prompt:d.prompt,count:d.params.count,est_usd:d.params.est_usd,status:d.status,tasks:d.tasks};
+      LS.save([job,...LS.jobs().filter(x=>x.id!==job.id)]); $('confirm').close(); watch(job.id); return;
     }
     const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...payload(true),request_id:crypto.randomUUID()})});
@@ -321,41 +320,36 @@ $('ok').onclick=async()=>{
     if(!r.ok){alert(d.error||'提交失败');return;}
     $('confirm').close(); watch(d.id);
   }catch(e){alert('提交时出错：'+e.message+'\n任务可能已经建了：请先看「最近生成」，不要直接重试，以免重复扣费。');}
-  finally{$('ok').disabled=!['local','cloud'].includes(MODE);}
+  finally{$('ok').disabled=!['local','relay'].includes(MODE);}
 };
 
-const ST={queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],done:['完成','p-teal'],
+const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],done:['完成','p-teal'],
           failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
 let watching=null;
 async function watch(id){
   watching=id; clearTimeout(watch.t);
   try{
-    const j=MODE==='cloud'?await cloudRefresh(id):await (await fetch('/api/jobs/'+id)).json();
+    const j=MODE==='relay'?await relayRefresh(id):await (await fetch('/api/jobs/'+id)).json();
     if(!j) return;
     renderJob(j);
-    const live=j.tasks.some(t=>!['done','failed','error','timeout','unknown'].includes(t.status));
-    if(live&&watching===id) watch.t=setTimeout(()=>watch(id),MODE==='cloud'?8000:5000);
+    const live=MODE==='relay'?!['done','failed'].includes(j.status):j.tasks.some(t=>!['done','failed','error','timeout','unknown'].includes(t.status));
+    if(live&&watching===id) watch.t=setTimeout(()=>watch(id),MODE==='relay'?8000:5000);
     loadHistory();
   }catch(e){watch.t=setTimeout(()=>watch(id),8000);}
 }
-async function cloudRefresh(id){ // 只问还没结束的任务；结果写回本机记录
-  const js=LS.jobs(), j=js.find(x=>x.id===id); if(!j) return null;
-  const live=j.tasks.filter(t=>t.status==='running'&&t.task_id);
-  if(live.length){
-    const r=await fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json','X-Access-Code':LS.code()},
-      body:JSON.stringify({tasks:live.map(t=>({tool:t.tool,task_id:t.task_id}))})});
-    if(r.status===401){localStorage.removeItem('mv.code');throw new Error('口令失效');}
-    const d=await r.json();
-    for(const s of d.tasks||[]){const t=j.tasks.find(x=>x.task_id===s.task_id);if(!t)continue;
-      t.status=s.status; if(s.video_url){t.video=s.video_url;t.internal=!!s.internal;t.finished_at=Date.now()/1000;}
-      if(s.usd!=null)t.usd_actual=s.usd; t.error=s.error||null;}
-    LS.save(js);
-  }
+async function relayRefresh(id){ // 以队列里的记录为准，写回手机上的历史
+  const r=await fetch('/api/job?id='+encodeURIComponent(id),{headers:{'X-Access-Code':LS.code()},cache:'no-store'});
+  if(r.status===401){localStorage.removeItem('mv.code');throw new Error('口令失效');}
+  if(r.status===404){const js=LS.jobs(),j=js.find(x=>x.id===id);if(j){j.status='failed';j.tasks.forEach(t=>{if(!['done','failed'].includes(t.status)){t.status='failed';t.error='队列里找不到这个任务'}});LS.save(js);}return j;}
+  const d=await r.json(), js=LS.jobs(), j=js.find(x=>x.id===id)||{id};
+  Object.assign(j,{status:d.status,tasks:d.tasks,prompt:d.prompt,created:d.created,count:d.params.count,est_usd:d.params.est_usd,worker_online:d.worker_online});
+  LS.save([j,...js.filter(x=>x.id!==id)]);
   return j;
 }
 function renderJob(j){
   const spent=j.tasks.reduce((a,t)=>a+(t.usd_actual||0),0);
   $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()} · 预估 $${j.est_usd.toFixed(2)}`+(spent?` · 已计费 $${spent.toFixed(2)}`:'');
+  if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 不在线，任务排队中，Mac 上线后自动开始':' · 等 Mac 接单';
   $('results').className='results';
   $('results').innerHTML=j.tasks.map(t=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
@@ -364,13 +358,13 @@ function renderJob(j){
       :`<div style="text-align:center"><div class="spin"></div><span class="tiny">${sn}${el!==null?' · '+el+' 分钟':''}</span></div>`}</div>
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${j.count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
       <div class="muted">${t.resolution} · ${t.duration}s · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 $'+(+t.usd_actual).toFixed(2):'预估 $'+t.usd_est.toFixed(2)}</div>
-      ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='cloud'?'<span class="tiny muted"> · 云端链接会过期，请及时下载</span>':''}`:''}
+      ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='relay'?'<span class="tiny muted"> · 链接几天后会失效，请及时下载</span>':''}`:''}
       ${t.internal?`<div class="err">⚠ 这个视频存在公司内网：手机要连公司网络才能播放 / 下载</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}</div></div>`}).join('');
 }
 async function loadHistory(){
   if(!ONLINE) return;
-  try{const js=MODE==='cloud'?LS.jobs():await (await fetch('/api/jobs')).json();
+  try{const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();
     $('histCard').hidden=!js.length;
     $('history').innerHTML=js.map(j=>{const done=j.tasks.filter(t=>t.status==='done').length;
       return `<button class="hrow" data-id="${j.id}"><span class="pill ${done===j.tasks.length?'p-teal':'p-grey'}">${done}/${j.tasks.length}</span>
@@ -382,12 +376,14 @@ async function loadHistory(){
 const BANNER={
   offline:'没有连上服务，现在只能看界面。请在终端运行 <code>python3 server.py</code>，然后打开 <code>http://127.0.0.1:8790/</code>',
   preview:'这是<b>在线预览</b>：可以试界面、看各工具的参数调整和预估费用，但<b>不能生成视频</b>——Compass 密钥只放在你的 Mac 上。要生成，请在本机运行 <code>python3 server.py</code>。 <button class="pill p-teal" id="demoBtn" style="margin-left:6px">放入示例照片</button>',
-  cloud:'',
+  relay:'',
   nokey:'本机服务已启动，但还没配置 Compass：在 <code>.env.local</code> 里写好 <code>COMPASS_BASE_URL</code> 和 <code>COMPASS_AUTH_TOKEN</code> 后重启 <code>server.py</code>。',
 };
-function setMode(m){MODE=m;const b=$('offline');b.hidden=m==='local'||m==='cloud';b.innerHTML=BANNER[m]||'';
+function setMode(m){MODE=m;const b=$('offline');
+  b.innerHTML=m==='relay'&&WORKER===false?'⚠ 家里的 Mac 现在不在线：可以先提交，任务会排队，等 Mac 开机并连上公司网络后自动开始（那时才扣费）。':(BANNER[m]||'');
+  b.hidden=(m==='local'||m==='relay')&&!(m==='relay'&&WORKER===false);
   if($('demoBtn')) $('demoBtn').onclick=loadDemo;
-  const can=m==='local'||m==='cloud'; $('ok').disabled=!can; $('ok').textContent=can?'确认生成':'在线预览不能生成';}
+  const can=m==='local'||m==='relay'; $('ok').disabled=!can; $('ok').textContent=can?'确认生成':'在线预览不能生成';}
 async function loadDemo(){ // 插画示例图，不含任何真实照片
   S.photos=[];for(const i of [1,2,3]){const b=await (await fetch(`samples/sample${i}.svg`)).blob();S.photos.push(await shrink(new File([b],`s${i}.svg`,{type:'image/svg+xml'})));}
   $('prompt').value='制作二十秒视频，背景音乐无声，保持画风，三幅图转景自然：从清晨的河边小路，走到红叶山寺，最后看到海边日落。';S.dur=20;S.ratio='3:4';renderPhotos();renderAll();
@@ -395,9 +391,9 @@ async function loadDemo(){ // 插画示例图，不含任何真实照片
 renderPhotos(); renderAll();
 (async()=>{
   if(!ONLINE){setMode('offline');return;}
-  try{const d=await (await fetch('/api/tools')).json();setMode(d.mode||'preview');}catch(e){ONLINE=false;setMode('offline');update();return;}
+  try{const d=await (await fetch('/api/tools')).json();WORKER=d.worker_online;setMode(d.mode||'preview');}catch(e){ONLINE=false;setMode('offline');update();return;}
   loadHistory();
-  if(MODE==='cloud'){const last=LS.jobs().find(j=>j.tasks.some(t=>t.status==='running'));if(last)watch(last.id);}
+  if(MODE==='relay'){const last=LS.jobs().find(j=>!['done','failed'].includes(j.status));if(last)watch(last.id);}
   if(new URLSearchParams(location.search).has('demo')) loadDemo();
 })();
 </script>

@@ -18,22 +18,24 @@
 
 PWA：`manifest.webmanifest` + `sw.js`（页面网络优先、离线回退；接口和视频不缓存）。检查：`python3 tests/pwa_check.py <网址>`。
 
-## 两种运行方式
+## 运行方式（方案 B2：手机提交、Mac 生成）
 
-| | 云端（myvideo.fuofuo.com） | 本机 |
+Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服务器一律 403），所以：
+
+| 环节 | 在哪里 | 做什么 |
 |---|---|---|
-| 看界面、预估费用 | ✅ | ✅ |
-| 生成视频 | ❌ Compass 网关拒绝公网服务器提交任务（2026-12-17 实测美国、新加坡机房都是 403，只放行查询） | ✅ |
-| 任务记录 | 存在手机浏览器（localStorage） | 存在 `jobs/` |
-| 视频 | 厂商临时链接，需及时下载 | 下载到 `outputs/` 永久保存 |
-| 启动 | 推送到 main 自动部署 | `python3 server.py` → http://127.0.0.1:8790/ |
+| 手机 | myvideo.fuofuo.com | 选照片、写提示词、确认费用；输入家庭口令后提交 |
+| Vercel | `api/generate.py` / `job.py` | 校验口令与预算 → 照片存 Vercel Blob → 写进队列表 `MyVideoJob` |
+| Mac | `server.py` 自带的取件员 `worker.py` | 每 5 秒取一次队列 → 用本机 Compass 提交、查询 → 结果写回；Veo 等内网链接转存到 Blob（7 天自动删除） |
 
-云端生成的代码保留（`api/generate.py`、`status.py`），但 Compass 密钥已从 Vercel 删除；除非公司网关放行公网提交，否则云端只做预览。排查用 `GET /api/health?probe=1`（需口令，必败提交：400=能到 Compass，403=被网关拦）。
-提交与查询逻辑在 `api/_compass.py`，本机和云端共用；Vercel 函数每次只做一次网络往返，轮询由页面负责。
-
-本机生成需要：`cp .env.example .env.local`，填好 `COMPASS_BASE_URL` 和 `COMPASS_AUTH_TOKEN`；依赖只有 `requests`；图片裁切用 macOS 自带的 `sips`。
+- 队列表 `MyVideoJob` / `MyVideoWorker` 放在 Fuofuo 的 Turso 库里，代码只允许访问这两张表（`api/_queue.py: check_tables`）。
+- Vercel 环境变量：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、`BLOB_READ_WRITE_TOKEN`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。**不放 Compass 密钥。**
+- Mac 的 `.env.local`：`COMPASS_BASE_URL`、`COMPASS_ENV_FILE`、`BLOB_READ_WRITE_TOKEN`、`FUOFUO_ENV_FILE`（只读其中的 TURSO_* 两项）。
+- Mac 不在线时，手机仍可提交，任务排队；页面会提示。
+- 测试：`python3 tests/relay_test.py`（真 SQLite + 假 Blob + 假 Compass，不连外部服务）；`python3 tests/pwa_check.py <网址>`。
 
 ## 防扣费设计
 
 - 确认框先列出每个工具的实际参数与预估费用，确认后才提交；单次预估超过上限（默认 $30）直接拒绝。
-- 任务 ID 拿到即落盘；同一次点击只受理一次；失败不自动重试；服务重启会继续轮询未完成的任务。
+- 任务 ID 拿到即落盘；同一次点击只受理一次；失败不自动重试；服务重启会继续轮询未完成的任务，提交途中中断的标「未知」、不重提。
+- 队列抢单用条件更新（仍是 queued 才改成 claimed），多台 Mac 也只会有一台接单。

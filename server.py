@@ -39,6 +39,21 @@ def _load_env():
 
 
 _ENV = _load_env()
+
+def _relay_env():
+    """方案 B2 取件员要的配置：Blob 凭据在 .env.local；Turso 只从 Fuofuo 的配置文件取这两项。"""
+    env = {k: _ENV[k] for k in ('BLOB_READ_WRITE_TOKEN',) if _ENV.get(k)}
+    f = _ENV.get('FUOFUO_ENV_FILE')
+    if f and Path(f).exists():
+        for l in Path(f).read_text().splitlines():
+            if l.startswith(('TURSO_DATABASE_URL=', 'TURSO_AUTH_TOKEN=')):
+                k, v = l.split('=', 1); env[k] = v.strip().strip('"\'')
+    return env
+
+
+RELAY_ENV = _relay_env()
+if _ENV.get('INTERNAL_HOST_SUFFIXES'):
+    os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])
 MEDIA = Path(os.environ.get('MEDIA_DIR') or _ENV.get('MEDIA_DIR') or ROOT / 'media').resolve()   # 本机历史视频（不进仓库）
 TOKEN = _ENV.get('COMPASS_AUTH_TOKEN', '')
 BASE = _ENV.get('COMPASS_BASE_URL', '').rstrip('/')
@@ -231,6 +246,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 if __name__ == '__main__':
     resume()
     port = int(os.environ.get('PORT', '8790'))
+    if os.environ.get('MYVIDEO_WORKER', '1') != '0':
+        import worker
+        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
+        if w:
+            threading.Thread(target=w.loop, daemon=True).start()
+            print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)
+        else:
+            print('取件员未启动：缺少 Turso / Blob 配置', flush=True)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
     print(f'MyAIS Studio: http://127.0.0.1:{port}/  （单次上限 ${MAX_JOB_USD}；Compass {"已配置" if TOKEN and BASE else "未配置，只能预览"}）', flush=True)
     srv.serve_forever()

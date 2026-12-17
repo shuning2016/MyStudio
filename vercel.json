@@ -40,13 +40,16 @@
   ],
   "functions": {
     "api/generate.py": {
-      "maxDuration": 60
+      "maxDuration": 30
     },
-    "api/status.py": {
-      "maxDuration": 60
+    "api/job.py": {
+      "maxDuration": 15
+    },
+    "api/tools.py": {
+      "maxDuration": 15
     },
     "api/health.py": {
-      "maxDuration": 30
+      "maxDuration": 15
     }
   },
   "regions": [
