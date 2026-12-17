@@ -8,7 +8,7 @@ from _auth import allowed, WORKER_STALE_S  # noqa: E402
 
 
 def read_job(db, jid):
-    from _queue import job_row_to_dict, worker_age
+    from _mvqueue import job_row_to_dict, worker_age
     rows, _ = db.q('SELECT id, created, updated, status, prompt, params, tasks, error FROM MyVideoJob WHERE id=?', [jid])
     if not rows:
         return None
@@ -23,6 +23,6 @@ class handler(BaseHTTPRequestHandler):
         if not allowed(self):
             return send(self, 401, {'error': '家庭口令不对'})
         jid = parse_qs(urlparse(self.path).query).get('id', [''])[0]
-        from _queue import turso_from_env
+        from _mvqueue import turso_from_env
         j = read_job(turso_from_env(), jid) if jid else None
         send(self, 200 if j else 404, j or {'error': '找不到这个任务'})

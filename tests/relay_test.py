@@ -8,14 +8,14 @@ os.environ['INTERNAL_HOST_SUFFIXES'] = 'corp-internal.example'
 from generate import enqueue          # noqa: E402  Vercel 端入队逻辑
 from job import read_job               # noqa: E402  Vercel 端查询逻辑
 import worker                          # noqa: E402  Mac 端取件员
-from _queue import check_tables        # noqa: E402
+from _mvqueue import check_tables        # noqa: E402
 
 SCHEMA = ["CREATE TABLE MyVideoJob (id TEXT PRIMARY KEY, created REAL NOT NULL, updated REAL NOT NULL, status TEXT NOT NULL, prompt TEXT NOT NULL, params TEXT NOT NULL, tasks TEXT NOT NULL, request_url TEXT, error TEXT)",
           "CREATE TABLE MyVideoWorker (id TEXT PRIMARY KEY, heartbeat REAL NOT NULL, info TEXT)"]
 
 
 class FakeDB:
-    """接口与 _queue.Turso.q 相同；沿用它的表名保护。"""
+    """接口与 _mvqueue.Turso.q 相同；沿用它的表名保护。"""
     def __init__(self):
         self.c = sqlite3.connect(':memory:', check_same_thread=False); self.c.row_factory = sqlite3.Row
         self.lock = threading.Lock()

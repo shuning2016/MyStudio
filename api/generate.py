@@ -50,7 +50,7 @@ class handler(BaseHTTPRequestHandler):
             req = body(self, LIMIT)
         except ValueError:
             return send(self, 413, {'error': '照片总大小超过 4MB，请减少张数'})
-        from _queue import turso_from_env, Blob
+        from _mvqueue import turso_from_env, Blob
         try:
             job = enqueue(req, turso_from_env(), Blob(os.environ['BLOB_READ_WRITE_TOKEN']))
         except (ValueError, KeyError, TypeError) as e:

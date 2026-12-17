@@ -11,7 +11,7 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         out = {'mode': 'relay' if configured() else 'preview', 'tools': TOOLS, 'max': MAX_JOB_USD}
         if configured():
-            from _queue import turso_from_env, worker_age
+            from _mvqueue import turso_from_env, worker_age
             try:
                 age = worker_age(turso_from_env())
                 out['worker_online'] = age is not None and age < WORKER_STALE_S

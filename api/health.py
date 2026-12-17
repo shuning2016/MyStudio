@@ -10,6 +10,6 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not allowed(self):
             return send(self, 401, {'configured': configured(), 'error': '需要口令'})
-        from _queue import turso_from_env, worker_age
+        from _mvqueue import turso_from_env, worker_age
         age = worker_age(turso_from_env())
         send(self, 200, {'configured': True, 'worker_age_s': None if age is None else round(age)})

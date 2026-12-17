@@ -176,7 +176,7 @@ class Worker:
 
 def from_env(env, base, token, outdir, log=print):
     """server.py 用：配置齐全才返回 Worker。"""
-    from _queue import turso_from_env, Blob
+    from _mvqueue import turso_from_env, Blob
     db = turso_from_env(env)
     bt = env.get('BLOB_READ_WRITE_TOKEN')
     if not (db and bt and base and token):

@@ -28,7 +28,7 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 | Vercel | `api/generate.py` / `job.py` | 校验口令与预算 → 照片存 Vercel Blob → 写进队列表 `MyVideoJob` |
 | Mac | `server.py` 自带的取件员 `worker.py` | 每 5 秒取一次队列 → 用本机 Compass 提交、查询 → 结果写回；Veo 等内网链接转存到 Blob（7 天自动删除） |
 
-- 队列表 `MyVideoJob` / `MyVideoWorker` 放在 Fuofuo 的 Turso 库里，代码只允许访问这两张表（`api/_queue.py: check_tables`）。
+- 队列表 `MyVideoJob` / `MyVideoWorker` 放在 Fuofuo 的 Turso 库里，代码只允许访问这两张表（`api/_mvqueue.py: check_tables`）。
 - Vercel 环境变量：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、`BLOB_READ_WRITE_TOKEN`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。**不放 Compass 密钥。**
 - Mac 的 `.env.local`：`COMPASS_BASE_URL`、`COMPASS_ENV_FILE`、`BLOB_READ_WRITE_TOKEN`、`FUOFUO_ENV_FILE`（只读其中的 TURSO_* 两项）。
 - Mac 不在线时，手机仍可提交，任务排队；页面会提示。
