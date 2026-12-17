@@ -1,0 +1,6 @@
+server.py
+jobs/
+outputs/
+media/
+.env*
+README.md

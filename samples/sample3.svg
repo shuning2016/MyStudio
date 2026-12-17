@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">
+  <title>示例 3：海边日落（插画）</title>
+  <rect width="1200" height="900" fill="#FBEAE4"/>
+  <circle cx="600" cy="470" r="120" fill="#E14B2A"/>
+  <rect y="470" width="1200" height="430" fill="#4FB3A9"/>
+  <g stroke="#FDFCF8" stroke-width="8" stroke-linecap="round" opacity=".8">
+    <path d="M480 520 H720"/><path d="M520 560 H680"/><path d="M200 620 Q260 600 320 620"/><path d="M860 660 Q920 640 980 660"/></g>
+  <path d="M0 780 Q300 720 600 790 T1200 760 V900 H0Z" fill="#EAF4EE"/>
+  <path d="M900 470 L960 330 L1040 470Z" fill="#2A3646" opacity=".7"/>
+</svg>

@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyAIS Studio · AI 视频制作工作台（界面设计稿）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Nunito:wght@400;600;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --xt-ink:#2A3646; --xt-cinnabar:#E14B2A; --xt-cinnabar-dark:#B23319;
+  --xt-teal:#4FB3A9; --xt-mint:#EAF4EE; --xt-paper:#FDFCF8; --xt-line:#DCE8DE;
+  --c-soft:#FBEAE4; --c-edge:#F6D3C7; --t-soft:#E8F4F2; --t-text:#2E8C82;
+  --g1:#F1F7F2; --g2:#E9F1EA; --g4:#C8D8CB; --g5:#93A1B3; --g6:#6E7E93; --g7:#55647A;
+  --shadow:0 2px 10px rgba(42,54,70,.06);
+  --display:'Fredoka','Nunito','Noto Sans SC',sans-serif;
+  --body:'Nunito','Noto Sans SC',sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--body);background:var(--xt-mint);color:var(--xt-ink);font-size:14px;line-height:1.55}
+h1,h2,h3,h4,button,.pill{font-family:var(--display)}
+button{cursor:pointer;border:none;background:none;color:inherit;font-size:inherit}
+
+/* ---------- 顶栏（屋檐） ---------- */
+.top{position:sticky;top:0;z-index:20;background:var(--xt-paper);border-top:4px solid var(--xt-cinnabar);border-bottom:2px solid var(--xt-line);
+  display:flex;align-items:center;gap:14px;padding:10px 20px;flex-wrap:wrap}
+.seal{width:36px;height:36px;border-radius:33%;background:var(--xt-cinnabar);color:#fff;display:grid;place-items:center;
+  font-family:var(--display);font-weight:600;font-size:15px;letter-spacing:.5px}
+.brand{font-family:var(--display);font-weight:600;font-size:18px}
+.brand small{display:block;font-family:var(--body);font-weight:600;font-size:11px;color:var(--g6)}
+.proj{display:flex;gap:8px;align-items:center;margin-left:8px;flex-wrap:wrap}
+.spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 11px;font-size:12px;font-weight:500;white-space:nowrap}
+.p-ink{background:var(--g2);color:var(--xt-ink)}
+.p-teal{background:var(--t-soft);color:var(--t-text)}
+.p-red{background:var(--c-soft);color:var(--xt-cinnabar-dark)}
+.p-grey{background:var(--g1);color:var(--g6);border:2px solid var(--xt-line)}
+.btn{border-radius:999px;padding:8px 18px;font-weight:600;font-size:14px}
+.btn-main{background:var(--xt-cinnabar);color:#fff;box-shadow:0 4px 0 var(--xt-cinnabar-dark);transition:.08s}
+.btn-main:hover{background:var(--xt-cinnabar-dark)}
+.btn-main:active{transform:translateY(3px);box-shadow:0 1px 0 var(--xt-cinnabar-dark)}
+.btn-sub{background:var(--xt-paper);border:2px solid var(--xt-line);color:var(--xt-ink)}
+.btn-sub:hover{border-color:var(--g4)}
+.btn-teal{background:var(--t-soft);color:var(--t-text)}
+.budget{min-width:190px}
+.modesw{display:flex;background:var(--g2);border-radius:999px;padding:3px}.modesw a,.modesw span{font-family:var(--display);font-size:13px;font-weight:500;padding:5px 14px;border-radius:999px;color:var(--g7);text-decoration:none}.modesw .on{background:var(--xt-paper);color:var(--xt-ink);box-shadow:var(--shadow)}
+.bar{height:8px;border-radius:999px;background:var(--g2);overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--xt-teal);border-radius:999px}
+.budget .lbl{display:flex;justify-content:space-between;font-size:11px;color:var(--g6);font-weight:600;margin-bottom:3px}
+
+/* ---------- 流程条 ---------- */
+.flow{display:flex;gap:6px;padding:14px 20px 4px;overflow-x:auto}
+.step{flex:0 0 auto;display:flex;align-items:center;gap:8px;background:var(--xt-paper);border:2px solid var(--xt-line);border-radius:999px;
+  padding:6px 14px 6px 6px;font-family:var(--display);font-weight:500;font-size:13px;color:var(--g7)}
+.step .n{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--g2);font-size:12px}
+.step.done .n{background:var(--xt-teal);color:#fff}
+.step.active{border-color:var(--xt-cinnabar);color:var(--xt-ink)}
+.step.active .n{background:var(--xt-cinnabar);color:#fff}
+.step .hand{font-size:11px;color:var(--xt-cinnabar-dark);background:var(--c-soft);border-radius:999px;padding:0 7px}
+.step:hover{border-color:var(--g4)}
+.arrow{flex:0 0 auto;align-self:center;color:var(--g4);font-weight:800}
+
+/* ---------- 标签页 ---------- */
+.tabs{display:flex;gap:4px;padding:12px 20px 0;flex-wrap:wrap}
+.tab{padding:8px 16px;border-radius:14px 14px 0 0;font-weight:500;color:var(--g6);border:2px solid transparent;border-bottom:none}
+.tab.on{background:var(--xt-paper);color:var(--xt-ink);border-color:var(--xt-line);box-shadow:inset 0 3px 0 var(--xt-cinnabar)}
+.page{display:none;padding:0 20px 40px}
+.page.on{display:block}
+.sheet{background:var(--xt-paper);border:2px solid var(--xt-line);border-radius:0 20px 20px 20px;padding:18px;box-shadow:var(--shadow)}
+
+.card{background:var(--xt-paper);border:2px solid var(--xt-line);border-radius:20px;box-shadow:var(--shadow);padding:16px}
+.card h3{font-size:15px;font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+.muted{color:var(--g6)}
+.tiny{font-size:12px}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:var(--g1);border:1px solid var(--xt-line);border-radius:6px;padding:0 5px;color:var(--g7);word-break:break-all}
+
+/* ---------- 工作台三栏 ---------- */
+.work{display:grid;grid-template-columns:270px 1fr 330px;gap:14px}
+.work>*{min-width:0}
+.shots{display:flex;flex-direction:column;gap:8px;max-height:640px;overflow:auto;padding-right:4px}
+.shot{border:2px solid var(--xt-line);border-radius:16px;padding:9px 11px;background:#fff;text-align:left;width:100%}
+.shot:hover{border-color:var(--g4)}
+.shot.sel{border-color:var(--xt-cinnabar);background:var(--c-soft)}
+.shot .row1{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.shot b{font-family:var(--display);font-weight:600;font-size:13px}
+.shot .meta{font-size:11px;color:var(--g6);margin-top:2px}
+.src{font-size:10px;font-weight:800;border-radius:6px;padding:0 5px}
+.src.ai{background:var(--c-soft);color:var(--xt-cinnabar-dark)}
+.src.raw{background:var(--t-soft);color:var(--t-text)}
+.src.mix{background:var(--g2);color:var(--g7)}
+
+.viewer{display:flex;flex-direction:column;gap:12px}
+.screen{background:var(--xt-ink);border-radius:20px;aspect-ratio:16/9;max-height:72vh;margin:0 auto;width:100%;overflow:hidden;position:relative;display:grid;place-items:center;color:#fff}
+.screen video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#1d2633}
+.screen .ph{text-align:center;opacity:.85;padding:20px}
+.screen .ph b{font-family:var(--display);font-size:20px;display:block;margin-bottom:6px}
+.badge-on{position:absolute;left:12px;top:12px}
+.versions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.ver.off{opacity:.55}
+.ver{border:2px solid var(--xt-line);border-radius:14px;padding:8px;background:#fff;text-align:left}
+.ver.pick{border-color:var(--xt-teal);background:var(--t-soft)}
+.ver .thumb{height:52px;border-radius:9px;background:linear-gradient(135deg,var(--g2),var(--g4));margin-bottom:6px;display:grid;place-items:center;font-size:11px;color:var(--g7);font-weight:800}
+.ver .nm{font-family:var(--display);font-size:12px;font-weight:600}
+.ver .sc{font-size:11px;color:var(--g6)}
+.prompt{background:var(--g1);border:2px solid var(--xt-line);border-radius:14px;padding:10px 12px;font-size:13px;color:var(--g7)}
+.picker{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.picker select{flex:1;min-width:0;font-family:var(--body);font-size:13px;padding:7px 12px;border:2px solid var(--xt-line);border-radius:999px;background:#fff;color:var(--xt-ink)}
+.prompt .lab{font-family:var(--display);font-size:12px;color:var(--xt-ink);font-weight:600;margin-bottom:4px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+
+.side{display:flex;flex-direction:column;gap:12px}
+.score{display:grid;grid-template-columns:92px 1fr 34px;gap:8px;align-items:center;font-size:12px;margin:5px 0}
+.score .bar>i.low{background:var(--xt-cinnabar)}
+.issue{display:flex;gap:8px;align-items:flex-start;font-size:12px;padding:7px 9px;border-radius:12px;background:var(--c-soft);color:var(--xt-cinnabar-dark);margin-top:6px}
+.issue.ok{background:var(--t-soft);color:var(--t-text)}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12px}
+.kv dt{color:var(--g6)}
+
+/* 时间线 */
+.timeline{margin-top:14px}
+.track{display:grid;grid-template-columns:54px minmax(0,1fr);gap:8px;align-items:center;margin:5px 0;font-size:11px;color:var(--g6);font-weight:800}
+.lane{display:flex;gap:3px;height:26px}
+.clip{min-width:0;border-radius:7px;font-size:10px;color:#fff;display:flex;align-items:center;padding:0 6px;overflow:hidden;white-space:nowrap;font-weight:800}
+.clip.ai{background:var(--xt-cinnabar)} .clip.raw{background:var(--xt-teal)} .clip.mix{background:var(--g6)}
+.clip.vo{background:var(--g5)} .clip.mu{background:var(--g7)} .clip.sfx{background:var(--g4);color:var(--xt-ink)}
+.clip.gap{background:transparent;border:2px dashed var(--g4)}
+
+/* ---------- 表格 ---------- */
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+th{white-space:nowrap;font-family:var(--display);font-weight:600;text-align:left;font-size:12px;color:var(--g7);background:var(--g1);padding:9px 10px;border-bottom:2px solid var(--xt-line);position:sticky;top:0}
+td{padding:9px 10px;border-bottom:2px solid var(--g1);vertical-align:top}
+tr:hover td{background:#fff}
+.tablewrap{overflow-x:auto;border:2px solid var(--xt-line);border-radius:16px}
+.grp td{background:var(--g2);font-family:var(--display);font-weight:600;color:var(--xt-ink)}
+.who{font-size:11px;font-weight:800;border-radius:999px;padding:1px 8px;white-space:nowrap}
+.who.h{background:var(--c-soft);color:var(--xt-cinnabar-dark)}
+.who.a{background:var(--t-soft);color:var(--t-text)}
+.who.l{background:var(--g2);color:var(--g7)}
+
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.note{border-left:4px solid var(--xt-cinnabar);background:var(--c-soft);border-radius:0 14px 14px 0;padding:10px 14px;font-size:13px;margin:12px 0}
+.note.t{border-color:var(--xt-teal);background:var(--t-soft)}
+.gate{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:2px dashed var(--g2)}
+.gate:last-child{border:none}
+.gate .num{flex:0 0 28px;height:28px;border-radius:50%;background:var(--xt-cinnabar);color:#fff;display:grid;place-items:center;font-family:var(--display);font-weight:600}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--g6);margin:8px 0 12px}
+.legend span{display:inline-flex;gap:5px;align-items:center}
+.dot{width:10px;height:10px;border-radius:3px;display:inline-block}
+
+@media (max-width:1100px){.work{grid-template-columns:1fr}.shots{max-height:none;flex-direction:row;overflow-x:auto}.shot{min-width:200px}.grid3{grid-template-columns:1fr}}
+@media (max-width:700px){.grid2{grid-template-columns:1fr}.versions{grid-template-columns:repeat(2,1fr)}.top{padding:8px 12px}.page,.flow,.tabs{padding-left:12px;padding-right:12px}.budget{min-width:0;flex:1 1 100%;order:5}.spacer{display:none}}
+</style>
+</head>
+<body>
+
+<!-- ================= 顶栏 ================= -->
+<header class="top">
+  <div class="seal">AIS</div>
+  <div class="brand">MyAIS Studio<small>AI 视频制作工作台 · 界面设计稿 v0.1</small></div>
+  <div class="proj">
+    <span class="pill p-ink">📁 日本自由行 2026 · 家庭纪录片</span>
+    <span class="pill p-grey">60 秒 · 9 镜头 · 16:9 · 1080p</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="budget">
+    <div class="lbl"><span>Compass 预算</span><span>$15.14 / $35</span></div>
+    <div class="bar"><i style="width:43%"></i></div>
+  </div>
+  <div class="modesw"><a href="simple.html">简单版</a><span class="on">专业版</span></div>
+  <button class="btn btn-sub">预览全片</button>
+  <button class="btn btn-main">导出 MP4</button>
+</header>
+
+<!-- ================= 流程条 ================= -->
+<nav class="flow" id="flow"></nav>
+
+<!-- ================= 标签 ================= -->
+<div class="tabs">
+  <button class="tab on" data-page="work">🎬 镜头工作台</button>
+  <button class="tab" data-page="route">🧭 模型路由（每一步用哪个模型）</button>
+  <button class="tab" data-page="human">✋ 人在哪里参与</button>
+  <button class="tab" data-page="bench">⚖️ 模型擂台</button>
+  <button class="tab" data-page="cost">💰 成本账本</button>
+</div>
+
+<!-- ================= 1. 镜头工作台 ================= -->
+<section class="page on" id="work">
+ <div class="sheet">
+  <div class="work">
+    <!-- 左：分镜列表 -->
+    <div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h3 style="font-size:15px">分镜 · 9 个镜头</h3>
+        <span class="tiny muted">点镜头切换 →</span>
+      </div>
+      <div class="shots" id="shots"></div>
+    </div>
+
+    <!-- 中：预览 + 版本 + 提示词 -->
+    <div class="viewer">
+      <div class="screen" id="screen"></div>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <h3 style="font-size:14px">同一镜头 · 多模型版本对比（点卡片切换）</h3>
+          <span class="tiny muted">选中的版本进入时间线；其他版本保留可回退</span>
+        </div>
+        <div class="versions" id="versions"></div>
+      </div>
+      <div class="prompt" id="prompt"></div>
+    </div>
+
+    <!-- 右：AI 审片 + 操作 -->
+    <div class="side">
+      <div class="card">
+        <h3>🔍 AI 审片报告 <span class="pill p-grey" style="margin-left:auto">gemini-3.8-flash</span></h3>
+        <div id="scores"></div>
+        <div id="issues"></div>
+      </div>
+      <div class="card">
+        <h3>🎛 这一镜头怎么改</h3>
+        <div class="actions">
+          <button class="btn btn-main" style="font-size:13px">按审片意见重生成</button>
+          <button class="btn btn-sub" style="font-size:13px">换模型对比</button>
+          <button class="btn btn-sub" style="font-size:13px">只改提示词</button>
+          <button class="btn btn-teal" style="font-size:13px">✓ 锁定此版本</button>
+          <button class="btn btn-sub" style="font-size:13px">改用原片</button>
+        </div>
+        <p class="tiny muted" style="margin-top:8px">提交前显示预估费用；同一镜头未查询完任务状态前不能再次提交（防 HTTP 500 后重复扣费）。</p>
+      </div>
+      <div class="card">
+        <h3>🧾 生成记录</h3>
+        <dl class="kv" id="rec"></dl>
+      </div>
+    </div>
+  </div>
+
+  <!-- 时间线 -->
+  <div class="timeline card" style="margin-top:14px">
+    <h3>⏱ 时间线 <span class="tiny muted" style="font-weight:400">— 剪辑由本地 FFmpeg/Remotion 完成，不调用模型</span></h3>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--xt-cinnabar)"></i>AI 生成</span>
+      <span><i class="dot" style="background:var(--xt-teal)"></i>原始素材</span>
+      <span><i class="dot" style="background:var(--g6)"></i>原片 + AI 延展</span>
+      <span><i class="dot" style="border:2px dashed var(--g4)"></i>待生成</span>
+    </div>
+    <div class="track"><span>画面</span><div class="lane" id="laneV"></div></div>
+    <div class="track"><span>旁白</span><div class="lane"><div class="clip gap" style="flex:5"></div><div class="clip vo" style="flex:15">“那年秋天，我们三个人…”</div><div class="clip gap" style="flex:14"></div><div class="clip vo" style="flex:14">“大佛还在那里…”</div><div class="clip gap" style="flex:12"></div></div></div>
+    <div class="track"><span>配乐</span><div class="lane"><div class="clip mu" style="flex:20">钢琴 · 温暖 72bpm</div><div class="clip mu" style="flex:28">弦乐进入</div><div class="clip mu" style="flex:12">收尾</div></div></div>
+    <div class="track"><span>环境声</span><div class="lane"><div class="clip sfx" style="flex:5">机场</div><div class="clip sfx" style="flex:15">风 · 河水 · 脚步</div><div class="clip sfx" style="flex:14">落叶</div><div class="clip sfx" style="flex:14">海浪</div><div class="clip sfx" style="flex:12">家人原声</div></div></div>
+    <div class="track"><span>字幕</span><div class="lane"><div class="clip gap" style="flex:60;justify-content:center;color:var(--g6)">由旁白稿 + ASR 自动对齐</div></div></div>
+  </div>
+ </div>
+</section>
+
+<!-- ================= 2. 模型路由 ================= -->
+<section class="page" id="route">
+ <div class="sheet">
+  <div class="note"><b>怎么读这张表：</b>Compass 返回 287 个条目，其中 LLM/嵌入占大多数，真正与视频制作相关的约 60 个。每一步给一个<b>主力</b>、一个<b>对照</b>和一个<b>第三家对照</b>——都是各厂商在 Compass 上<b>最好的</b>那个，不用 Flash / mini / 旧版本省钱。
+  <br>Compass 的 <code>/models</code> 只返回 id 和厂商，<b>没有价格和能力说明</b>。下面的分工是按厂商公开能力定的初版，状态列写明哪些已在 Compass 上实测过。</div>
+  <div class="legend">
+    <span><span class="who h">人</span> 需要你拍板</span>
+    <span><span class="who a">AI</span> 自动完成</span>
+    <span><span class="who l">本地</span> 不调模型（FFmpeg / Python）</span>
+    <span><span class="pill p-teal">✓ 已实测</span> 在 Compass 上跑通</span>
+    <span><span class="pill p-grey">待实测</span> 在列表里，未调用</span>
+  </div>
+  <div class="tablewrap"><table id="routeTable">
+    <thead><tr><th>具体工作</th><th>谁做</th><th>主力模型</th><th>对照模型</th><th>第三家对照</th><th>为什么这么选</th><th>状态</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+
+  <h3 style="margin:18px 0 8px">视频生成：按镜头类型路由（不是一个模型包打天下）</h3>
+  <div class="tablewrap"><table>
+    <thead><tr><th>镜头类型</th><th>例子（日本行）</th><th>主力</th><th>对照</th><th>关键参数</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td><b>真人照片 → 动起来</b></td><td>鸭川三人背影、银杏下姐妹</td><td><code>dreamina-seedance-2-5-260628</code></td><td><code>kling-v4-tokenhub</code> ✓</td><td>首帧锁定 · ratio=adaptive · 不回头不加人</td><td><span class="pill p-teal">✓ 已实测</span></td></tr>
+      <tr><td><b>多张参考图保人物一致</b></td><td>同一人跨 3 个城市出现</td><td><code>kling-v3-omni-tokenhub</code></td><td><code>meta/muse-video-2/reference-to-video</code></td><td>人物库正/侧/背 3 张参考</td><td><span class="pill p-grey">待实测</span></td></tr>
+      <tr><td><b>无人空镜 · 电影感</b></td><td>清水寺红叶、湘南海浪、东京夜景</td><td><code>veo-3.1-generate-001</code></td><td><code>sora-2-pro</code></td><td>文生/图生 · 原生环境声</td><td><span class="pill p-grey">待实测</span></td></tr>
+      <tr><td><b>原片太短 → 往后延</b></td><td>2 秒的大阪城视频延到 6 秒</td><td><code>meta/muse-video-2/continue-video</code></td><td><code>dreamina-seedance-2-5-260628</code>（尾帧作首帧）</td><td>保留原片前段不动</td><td><span class="pill p-grey">待实测</span></td></tr>
+      <tr><td><b>原片重绘 / 统一风格</b></td><td>手机抖动片段统一成电影色调</td><td><code>meta/muse-video-2/video-to-video</code></td><td><code>wand-vega-video-1.5-pro</code></td><td>低重绘强度，保动作</td><td><span class="pill p-grey">待实测</span></td></tr>
+      <tr><td><b>参数规则</b></td><td>所有镜头</td><td colspan="2">每家只用最好的模型；分辨率开到该模型最高档（Seedance 2.5 已确认收 1080p / 4k）</td><td>Flash / Fast / 旧版本只在你明确要求时用</td><td><span class="pill p-teal">已定</span></td></tr>
+    </tbody>
+  </table></div>
+ </div>
+</section>
+
+<!-- ================= 3. 人在哪里参与 ================= -->
+<section class="page" id="human">
+ <div class="sheet">
+  <div class="grid2">
+    <div class="card">
+      <h3>✋ 你只在 5 个节点拍板</h3>
+      <div class="gate"><div class="num">1</div><div><b>创作简报</b><br><span class="muted">选方向（家庭纪录片 / 日系电影 / 视觉大片）、时长、情绪；标出“必须出现”的素材和人。</span></div></div>
+      <div class="gate"><div class="num">2</div><div><b>三选一剧本</b><br><span class="muted">AI 给 3 个故事结构，你挑一个并改关键台词。AI 不能编造没发生过的家庭经历。</span></div></div>
+      <div class="gate"><div class="num">3</div><div><b>关键帧“像不像本人”</b><br><span class="muted">涉及家人的参考图，必须你确认像本人才允许进入视频生成——这是最贵的错误，越早拦越省钱。</span></div></div>
+      <div class="gate"><div class="num">4</div><div><b>重点镜头挑版本</b><br><span class="muted">AI 先把明显废片过滤掉，只把 2–3 个合格版本放到你面前对比。</span></div></div>
+      <div class="gate"><div class="num">5</div><div><b>终审</b><br><span class="muted">看整片，点任意镜头“打回”，只重做那一个，其他已锁定镜头不动。</span></div></div>
+    </div>
+    <div class="card">
+      <h3>🤖 AI 全自动的部分</h3>
+      <div class="tablewrap"><table>
+        <thead><tr><th>工作</th><th>为什么可以放心交给 AI</th></tr></thead>
+        <tbody>
+          <tr><td>素材去重、按时间地点归类</td><td>有 EXIF 时间和 GPS，可核对</td></tr>
+          <tr><td>家人原声转写、找出好句子</td><td>转写错了你在剧本环节能看到</td></tr>
+          <tr><td>分镜 → 各模型专用提示词</td><td>不同模型提示词“方言”不同，机器更细致</td></tr>
+          <tr><td>提交、轮询、下载、防重复扣费</td><td>纯工程，规则写死</td></tr>
+          <tr><td>审片打分、过滤废片</td><td>只做初筛，身份判断仍交给你</td></tr>
+          <tr><td>去路人、超分、去水印</td><td>修复类，原片可对比</td></tr>
+          <tr><td>旁白、配乐、环境声、字幕对齐</td><td>你在终审能听到，可整轨替换</td></tr>
+          <tr><td>剪辑拼接、转场、调色、导出</td><td>本地确定性处理，可复现</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+  <div class="note t" style="margin-top:14px"><b>和成熟工具的区别：</b>Runway / Google Flow / Seedance 网页版都是“一个模型 + 一次一个镜头”，由你自己记住哪个版本好。MyAIS Studio 把<b>整部片</b>当项目管：剧本、人物库、每个镜头的所有版本、审片分数和花费都留档，换模型不丢进度；人只在第 1–5 步出手。</div>
+ </div>
+</section>
+
+<!-- ================= 4. 模型擂台 ================= -->
+<section class="page" id="bench">
+ <div class="sheet">
+  <div class="note">先用 6 个日本行代表镜头给视频模型打擂台，跑出来的分数写回“模型路由”。下表是<b>评测框架</b>，除鸭川 × Seedance 2.5 外都还没跑，分数格是空的，不是估计值。</div>
+  <div class="tablewrap"><table>
+    <thead><tr><th>测试镜头</th><th>考什么</th><th>Seedance 2.5</th><th>Kling V4</th><th>Veo 3.1</th><th>Sora 2 Pro</th><th>Muse Video 2</th></tr></thead>
+    <tbody>
+      <tr><td><b>鸭川三人背影</b></td><td>身高比例、步态、不回头</td><td><span class="pill p-teal">已生成 · 待你评分</span></td><td><span class="pill p-teal">已生成 · 待你评分</span></td><td><span class="pill p-teal">已生成 · 待你评分</span></td><td><span class="pill p-grey">Compass 未开通</span></td><td><span class="pill p-teal">已生成 · 待你评分</span></td></tr>
+      <tr><td><b>姐妹银杏合影</b></td><td>人脸身份、微动作</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td><b>清水寺红叶</b></td><td>建筑不变形、树叶运动</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td><b>镰仓大佛</b></td><td>主体锁定、天光变化</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td><b>湘南海岸</b></td><td>海浪物理、逆光</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td><b>东京街头</b></td><td>人群、招牌文字</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+  <div class="grid3" style="margin-top:14px">
+    <div class="card"><h3>📏 评分权重</h3>
+      <div class="score"><span>人物一致性</span><div class="bar"><i style="width:30%"></i></div><b>30%</b></div>
+      <div class="score"><span>动作自然</span><div class="bar"><i style="width:20%"></i></div><b>20%</b></div>
+      <div class="score"><span>画面稳定</span><div class="bar"><i style="width:15%"></i></div><b>15%</b></div>
+      <div class="score"><span>听不听话</span><div class="bar"><i style="width:15%"></i></div><b>15%</b></div>
+      <div class="score"><span>美感</span><div class="bar"><i style="width:10%"></i></div><b>10%</b></div>
+      <div class="score"><span>成本速度</span><div class="bar"><i style="width:10%"></i></div><b>10%</b></div>
+    </div>
+    <div class="card"><h3>⚖️ 谁来打分</h3>
+      <p class="tiny">1. <code>gemini-3.8-flash</code> 看整段视频打分并列问题<br>2. <code>Qwen2.5-VL-72B-Instruct</code> 逐帧抽查（手指、多人、文字）<br>3. 两个 AI 意见冲突或涉及家人身份 → 交给你</p>
+      <p class="tiny muted" style="margin-top:6px">家人身份明显变了直接判 0 分，不看总分。</p>
+    </div>
+    <div class="card"><h3>💵 擂台预算</h3>
+      <p class="tiny">6 镜头 × 5 模型 × 5 秒 ≈ 150 秒视频。<br>只有 Seedance 2.5 有历史价（约 $0.23/秒）。其他模型价格 Compass 未公开，<b>先各跑 1 条记录实价</b>，超 $15 自动暂停。</p>
+    </div>
+  </div>
+ </div>
+</section>
+
+<!-- ================= 5. 成本账本 ================= -->
+<section class="page" id="cost">
+ <div class="sheet">
+  <div class="grid3">
+    <div class="card"><h3>已花费</h3><div style="font-family:var(--display);font-size:30px;font-weight:600">$15.14</div><p class="tiny muted">另有一笔误建的 Veo 任务未能查询，估计 ≤ $3.20</p></div>
+    <div class="card"><h3>本片预算</h3><div style="font-family:var(--display);font-size:30px;font-weight:600">$35</div><div class="bar" style="margin-top:6px"><i style="width:43%"></i></div><p class="tiny muted" style="margin-top:4px">到 80% 提醒，到 100% 停止提交</p></div>
+    <div class="card"><h3>每秒成片成本</h3><div style="font-family:var(--display);font-size:30px;font-weight:600">$0.04–0.60</div><p class="tiny muted">Muse $0.04 · 可灵 $0.19 · Seedance 1080p $0.57 · Veo 4k $0.60（每秒）</p></div>
+  </div>
+  <div class="tablewrap" style="margin-top:14px"><table>
+    <thead><tr><th>时间</th><th>镜头</th><th>模型</th><th>任务 ID</th><th>时长</th><th>状态</th><th>费用</th></tr></thead>
+    <tbody>
+      <tr><td>12-17 20:42</td><td>#03 鸭川同行</td><td><code>dreamina-seedance-2-5-260628</code></td><td><code>cgt-…</code></td><td>10 秒</td><td><span class="pill p-teal">成功 · 已下载</span></td><td>≈ $2.32</td></tr>
+      <tr><td>12-17 21:06</td><td>#03 鸭川同行</td><td><code>kling-v4-tokenhub</code></td><td><code>…a8fa1c47</code></td><td>10 秒</td><td><span class="pill p-teal">成功 · 已下载</span></td><td>$1.90</td></tr>
+      <tr><td>12-17 21:26</td><td>#03 鸭川同行</td><td><code>dreamina-seedance-2-5-260628</code> 1080p</td><td><code>cgt-…rkida</code></td><td>10 秒</td><td><span class="pill p-teal">成功 · 已下载</span></td><td>$5.72</td></tr>
+      <tr><td>12-17 21:26</td><td>#03 鸭川同行</td><td><code>veo-3.1-generate-001</code> 4k</td><td><code>…2696fe37</code></td><td>8 秒</td><td><span class="pill p-teal">成功 · 已下载</span></td><td>$4.80</td></tr>
+      <tr><td>12-17 21:26</td><td>#03 鸭川同行</td><td><code>meta/muse-video-2/image-to-video</code></td><td><code>…d52cc653</code></td><td>10 秒</td><td><span class="pill p-teal">成功 · 已下载</span></td><td>$0.40</td></tr>
+      <tr><td>12-17 21:20</td><td>接口探测（误建 Veo 文生视频）</td><td><code>veo-3.1-generate-001</code></td><td><code>…e607c375</code></td><td>默认</td><td><span class="pill p-red">ID 未记全 · 无法查询</span></td><td>≤ $3.20（估）</td></tr>
+      <tr><td>12-17 21:18</td><td>接口探测（误建 3 个空任务）</td><td><code>meta/muse-video-2/image-to-video</code></td><td>—</td><td>—</td><td><span class="pill p-grey">fal 校验失败</span></td><td>$0</td></tr>
+      <tr><td>12-17 21:04</td><td>接口探测（误建空任务）</td><td><code>kling-v4-tokenhub</code></td><td><code>…b08f9c12</code></td><td>—</td><td><span class="pill p-red">排队中 · 无法取消</span></td><td>暂无计费</td></tr>
+      <tr><td>—</td><td>#04 清水寺</td><td><code>veo-3.1-generate-001</code></td><td>—</td><td>6 秒</td><td><span class="pill p-grey">未提交 · 预估待实测</span></td><td>?</td></tr>
+    </tbody>
+  </table></div>
+  <div class="note"><b>防重复扣费规则（写死在工具里）：</b>提交前先写本地占位；返回 HTTP 500 时<b>不重试</b>，先查任务列表；同一镜头同一参数 10 分钟内只允许一个任务。</div>
+ </div>
+</section>
+
+<script>
+/* ---------- 流程步骤 ---------- */
+const steps=[
+  ['创作简报',1,'done'],['素材理解',0,'done'],['剧本',1,'done'],['分镜',0,'done'],
+  ['关键帧',1,''],['视频生成',0,'active'],['AI 审片',1,''],['修复增强',0,''],['声音',0,''],['剪辑',0,''],['终审',1,'']
+];
+document.getElementById('flow').innerHTML=steps.map((s,i)=>
+  `${i?'<span class="arrow">›</span>':''}<button class="step ${s[2]}" data-tab="route"><span class="n">${s[2]==='done'?'✓':i+1}</span>${s[0]}${s[1]?' <span class="hand">✋</span>':''}</button>`).join('');
+document.querySelectorAll('.step').forEach(b=>b.onclick=()=>show('route'));
+
+/* ---------- 标签切换 ---------- */
+function show(id){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.page===id));
+  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id===id));
+}
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>show(t.dataset.page));
+
+/* ---------- 模型路由表 ---------- */
+const route=[
+ ['① 创作简报'],
+ ['方向、时长、情绪','h','你填写；AI 只给选项','—','—','—','这一步决定成片好坏，不交给 AI',''],
+ ['② 素材理解'],
+ ['看懂照片和视频：地点、人物、动作、好镜头','a','gemini-3.8-flash','Qwen2.5-VL-72B-Instruct','—','Gemini 系能直接读长视频；Qwen-VL 做第二意见','待实测'],
+ ['家人原声转写 + 区分说话人','a','gpt-4o-transcribe-diarize','gemini-3.5-transcribe-preview','—','要分清是谁在说话，diarize 版直接给说话人','待实测'],
+ ['素材检索（“找姐妹笑的镜头”）','a','multimodalembedding@001','gemini-embedding-2','—','图片/视频与文字同一向量空间','待实测'],
+ ['去重、EXIF 时间地点排序','l','本地 Python','—','—','确定性工作，不需要模型','—'],
+ ['③ 剧本'],
+ ['3 个故事结构 + 中文旁白稿','a','claude-fable-5-2','gpt-6.3-astra','gemini-3.8-flash','中文叙事和克制的情感表达；GPT 出另一套作对照','待实测'],
+ ['你选一个、改台词','h','—','—','—','防止编造没发生的经历',''],
+ ['④ 分镜'],
+ ['景别、运镜、时长、转场','a','gpt-6.3-astra','claude-fable-5-2','gemini-3.8-flash','导演与编剧用不同模型，互相挑错','待实测'],
+ ['翻译成各视频模型的提示词','a','claude-fable-5-2','—','—','Seedance / Veo / Kling 的提示写法不同，按模型模板改写','待实测'],
+ ['⑤ 关键帧 / 人物库'],
+ ['基于真实照片补镜头、改构图、保人脸','a','gemini-3-pro-image','gpt-image-2.6-sunburst','dola-seedream-5-5-261028','以图改图时保身份是重点','待实测'],
+ ['与 Seedance 同家族的参考图','a','dola-seedream-5-5-261028','kling-image-v4','gpt-image-2.6-sunburst','同厂商的图喂同厂商视频模型，风格更衔接','待实测'],
+ ['关键帧超分','a','imagen-4.0-upscale-preview','—','—','手机照片放大到 1080p 首帧','待实测'],
+ ['确认“像不像本人”','h','—','—','—','最贵的错误，必须在生成视频前拦下',''],
+ ['⑥ 视频生成'],
+ ['按镜头类型路由（见下表）','a','dreamina-seedance-2-5-260628','kling-v4-tokenhub / veo-3.1-generate-001','—（只用各家最好的）','真人用 Seedance / 可灵二选一，空镜用 Veo，多参考用 Kling Omni','Seedance ✓ 可灵 ✓'],
+ ['⑦ AI 审片'],
+ ['整段打分、列问题、建议重生成提示词','a','gemini-3.8-flash','gemini-omni-flash-preview','—','需要原生读视频的模型','待实测'],
+ ['逐帧抽查：手指、多人、乱码文字','a','Qwen2.5-VL-72B-Instruct','gpt-6.3-astra（抽帧）','—','与主审不同家族，减少同类盲区','待实测'],
+ ['重点镜头挑版本','h','—','—','—','AI 只淘汰废片，好坏由你定',''],
+ ['⑧ 修复增强'],
+ ['去掉闯入的路人、杂物','a','byteplus-precision-erasure','—','—','精确擦除，不重绘整段','待实测'],
+ ['去掉原片字幕 / 水印','a','ark-erase-video-subtitle-pro-free','—','—','旧版成片里有烧录字幕','待实测'],
+ ['画质增强、超分到 1080p','a','byteplus-video-quality-enhancement','—','本地 FFmpeg','AI 生成多为 720p','待实测'],
+ ['⑨ 声音'],
+ ['中文旁白','a','seed-tts-3-0','gemini-2.5-pro-tts','—','中文语气自然度优先','待实测'],
+ ['配乐（按情绪段落）','a','lyria-3-pro-preview','mureka-music-v9.5-tokenhub','—','可控时长和情绪，避开版权音乐','待实测'],
+ ['环境声 / 音效','a','dola-seed-audio-1-5-261128','seed-audio-1.0','视频模型原生音轨','脚步、河水、风；Seedance 生成时已带一部分','待实测'],
+ ['⑩ 剪辑合成'],
+ ['拼接、转场、调色、字幕、混音、导出','l','FFmpeg + Remotion','—','—','可复现、零费用','—'],
+ ['⑪ 终审'],
+ ['看整片，打回任意镜头','h','—','—','—','只重做被打回的镜头',''],
+];
+const tb=document.querySelector('#routeTable tbody');
+tb.innerHTML=route.map(r=>{
+  if(r.length===1) return `<tr class="grp"><td colspan="7">${r[0]}</td></tr>`;
+  const who={h:'<span class="who h">人</span>',a:'<span class="who a">AI</span>',l:'<span class="who l">本地</span>'}[r[1]];
+  const m=x=>/^[\w.@\/-]+$/.test(x)?`<code>${x}</code>`:x.replace(/([\w.@\/-]*\d[\w.@\/-]*)/g,s=>s.length>6?`<code>${s}</code>`:s);
+  const st=r[7]?(r[7].includes('✓')?`<span class="pill p-teal">${r[7]}</span>`:r[7]==='—'?'—':`<span class="pill p-grey">${r[7]}</span>`):'';
+  return `<tr><td>${r[0]}</td><td>${who}</td><td>${m(r[2])}</td><td>${m(r[3])}</td><td>${m(r[4])}</td><td class="tiny">${r[5]}</td><td>${st}</td></tr>`;
+}).join('');
+
+/* ---------- 镜头数据 ---------- */
+const shots=[
+ {id:'01',t:'出发前夜 · 机场',d:5,src:'raw',st:'锁定',model:'原片',vid:null},
+ {id:'02',t:'大阪城 · 金色银杏',d:6,src:'mix',st:'待生成',model:'meta/muse-video-2/continue-video'},
+ {id:'03',t:'京都鸭川 · 三人同行',d:10,src:'ai',st:'待你评分',model:'dreamina-seedance-2-5-260628',vid:'/media/River.mp4',real:true},
+ {id:'04',t:'清水寺 · 秋风红叶',d:7,src:'ai',st:'待生成',model:'veo-3.1-generate-001'},
+ {id:'05',t:'姐妹在银杏树下',d:7,src:'ai',st:'待确认关键帧',model:'dreamina-seedance-2-5-260628'},
+ {id:'06',t:'镰仓大佛 · 天光流动',d:6,src:'ai',st:'待生成',model:'veo-3.1-generate-001'},
+ {id:'07',t:'湘南海岸 · 电车',d:8,src:'mix',st:'待生成',model:'sora-2-pro'},
+ {id:'08',t:'家人互动 · 原声',d:6,src:'raw',st:'锁定',model:'原片'},
+ {id:'09',t:'回程 · 全家合影',d:5,src:'raw',st:'锁定',model:'原片'},
+];
+const srcName={ai:'AI',raw:'原片',mix:'原片+AI'};
+const stPill=s=>s==='锁定'?'p-teal':s.startsWith('待你')||s.startsWith('待确认')?'p-red':'p-grey';
+document.getElementById('shots').innerHTML=shots.map((s,i)=>`
+  <button class="shot ${i===2?'sel':''}" data-i="${i}">
+    <div class="row1"><b>#${s.id} ${s.t}</b><span class="src ${s.src}">${srcName[s.src]}</span></div>
+    <div class="meta">${s.d} 秒 · <span class="pill ${stPill(s.st)}" style="padding:0 7px;font-size:10px">${s.st}</span></div>
+  </button>`).join('');
+document.getElementById('laneV').innerHTML=shots.map(s=>
+  `<div class="clip ${s.st==='待生成'||s.st==='待确认关键帧'?'gap':s.src}" style="flex:${s.d};${s.st.startsWith('待生成')||s.st==='待确认关键帧'?'color:var(--g6)':''}">${s.id}</div>`).join('');
+
+// 预览框跟随视频真实比例（Seedance ratio=adaptive 会输出 4:3 等非 16:9 画幅），不裁切
+// 家庭视频只保存在本机，在线预览打不开时给说明
+function noMedia(v){v.parentElement.innerHTML='<div class="ph"><b>视频只保存在本机</b>家庭影像不上传到网上。在本机运行 <code style="background:#fff">python3 server.py</code> 后可播放。</div>';}
+function fitScreen(v){
+  const scr=v.parentElement, r=v.videoWidth/v.videoHeight;
+  if(!r) return;
+  scr.style.aspectRatio=v.videoWidth+'/'+v.videoHeight;
+  // 受 max-height 限制时按高度反推宽度，避免高度被截后画面上下出界
+  const maxH=innerHeight*0.72;
+  scr.style.width = (scr.parentElement.clientWidth/r>maxH) ? (maxH*r)+'px' : '100%';
+}
+/* ---------- 视频模型目录（来自 Compass 287 个条目里的视频生成模型） ---------- */
+const VIDEO_MODELS=[ // 2026-12-17 用户选定：只用这三家（各自最好的型号）
+ {grp:'字节 Seedance',id:'dreamina-seedance-2-5-260628',nm:'Seedance 2.5',tip:'真人图生视频；4–30 秒；支持 4k',tested:true},
+ {grp:'快手 可灵',id:'kling-v4-tokenhub',nm:'可灵 V4',tip:'人物全程稳定；首帧 / 首尾帧',tested:true},
+ {grp:'Google Veo',id:'veo-3.1-generate-001',nm:'Veo 3.1',tip:'4k 最清晰；最长 8 秒；只有 16:9 / 9:16',tested:true},
+];
+const mById=id=>VIDEO_MODELS.find(m=>m.id===id)||{nm:id,id};
+
+/* 鸭川镜头的真实版本：两条都是在 Compass 上实际生成的 */
+shots[2].versions=[
+ {model:'dreamina-seedance-2-5-260628',nm:'Seedance 2.5 · 1080p',vid:'/media/River_seedance.mp4',st:'已生成 · 1664×1248',
+  rec:{耗时:'约 2 分 20 秒',输出:'1664×1248 · 10.04 秒 · 有音轨',Token:'488,748',费用:'$5.72（实际计费）',抽帧:'结尾三人都在'}},
+ {model:'kling-v4-tokenhub',nm:'可灵 V4',vid:'/media/River_kling.mp4',st:'已生成 · 1660×1244',
+  rec:{耗时:'5 分 22 秒',输出:'1660×1244 · 10.04 秒 · 有音轨',费用:'$1.90（实际计费）',抽帧:'三人始终都在'}},
+ {model:'veo-3.1-generate-001',nm:'Veo 3.1 · 4k',vid:'/media/River_veo.mp4',st:'已生成 · 3840×2160',
+  rec:{耗时:'约 7 分钟',输出:'3840×2160 · 8 秒（Veo 上限）· 有音轨',费用:'$4.80（实际计费）',首帧:'原图裁成 16:9（Veo 不支持 4:3），去掉了顶部天空',抽帧:'推进幅度最大，三人都在'}},
+ {model:'meta/muse-video-2/image-to-video',nm:'Muse Video 2',vid:'/media/River_muse.mp4',st:'已生成 · 960×720',
+  rec:{耗时:'约 1 分 20 秒',输出:'960×720 · 10 秒 · 有音轨（只有 720p 一档）',费用:'$0.40（实际计费，fal 年底前五折）',抽帧:'三人都在，人物偏小'}},
+ {model:'dreamina-seedance-2-5-260628',nm:'Seedance 2.5 · 720p（旧）',vid:'/media/River.mp4',st:'第一次 · 1112×834',
+  rec:{耗时:'4 分 29 秒',输出:'1112×834 · 10.04 秒 · 有音轨',Token:'218,266',费用:'≈ $2.32（估算）',抽帧:'结尾只剩 2 个人'}},
+];
+shots[2].cur=0;
+
+function versionCards(s){
+  if(s.src==='raw') return `<button class="ver pick"><div class="thumb">▶</div><div class="nm">原片</div><div class="sc">已锁定</div></button>`;
+  const vs=s.versions||[{model:s.model,st:'未生成'}];
+  return vs.map((v,k)=>`<button class="ver ${k===(s.cur??-1)?'pick':''} ${v.vid?'':'off'}" data-v="${k}">
+     <div class="thumb">${v.vid?'▶':'✕'}</div><div class="nm">${v.nm||mById(v.model).nm}</div><div class="sc">${v.st}</div></button>`).join('')
+   + `<button class="ver" data-add="1"><div class="thumb">＋</div><div class="nm">再加一个模型</div><div class="sc">在下方选择</div></button>`;
+}
+function picker(s){
+  if(s.src==='raw') return '';
+  const cur=(s.versions&&s.versions[s.cur])?s.versions[s.cur].model:s.model;
+  const groups=[...new Set(VIDEO_MODELS.map(m=>m.grp))];
+  return `<div class="picker">
+    <label class="tiny" style="font-weight:800">🎥 用哪个模型生成这个镜头</label>
+    <select id="modelSel">${groups.map(g=>`<optgroup label="${g}">${VIDEO_MODELS.filter(m=>m.grp===g).map(m=>
+      `<option value="${m.id}" ${m.id===cur?'selected':''}>${m.nm}${m.tested?'  ✓已实测':''} — ${m.tip}</option>`).join('')}</optgroup>`).join('')}</select>
+    <button class="btn btn-main" id="genBtn" style="font-size:13px;padding:7px 14px">生成这个版本</button>
+    <div class="tiny muted" id="pickHint" style="flex-basis:100%"></div></div>`;
+}
+function hint(s){
+  const id=document.getElementById('modelSel')?.value; if(!id) return;
+  const has=(s.versions||[]).findIndex(v=>v.model===id&&v.vid);
+  if(id==='sora-2-pro'){document.getElementById('pickHint').innerHTML='Sora 2 Pro 在 Compass 的视频接口返回 404，当前账号未开通，暂时不能生成。';return;}
+  document.getElementById('pickHint').innerHTML = has>=0
+    ? `这个模型已有版本，点上方卡片就能看；再生成会新增一个版本，原版本保留。`
+    : `同一张首帧、同一份分镜，换成 <code>${id}</code> 生成。提交前会显示预估费用，确认后才扣费。`;
+}
+function showVersion(s){
+  const scr=document.getElementById('screen');
+  scr.style.aspectRatio='16/9'; scr.style.width='100%';
+  const v=s.versions&&s.versions[s.cur];
+  scr.innerHTML = v&&v.vid
+    ? `<video src="${v.vid}" controls loop muted autoplay playsinline onloadedmetadata="fitScreen(this)" onerror="noMedia(this)"></video><span class="pill p-teal badge-on">真实生成 · ${v.nm||mById(v.model).nm}</span>`
+    : `<div class="ph"><b>#${s.id} ${s.t}</b>${s.src==='raw'?'使用原始素材（不调用模型）':'尚未生成 · 计划模型 <code style="background:#fff">'+s.model+'</code>'}</div>`;
+  document.getElementById('rec').innerHTML = v&&v.vid
+    ? `<dt>模型</dt><dd><code>${v.model}</code></dd><dt>接口</dt><dd><code>${v.model.startsWith('veo')?'/models/'+v.model+':predictLongRunning':'/contents/generations/tasks'}</code></dd>`+Object.entries(v.rec||{}).map(([k,x])=>`<dt>${k}</dt><dd>${x}</dd>`).join('')
+    : `<dt>计划模型</dt><dd><code>${s.model}</code></dd><dt>时长</dt><dd>${s.d} 秒</dd><dt>状态</dt><dd>${s.st}</dd>`;
+}
+function pick(i){
+  const s=shots[i];
+  document.querySelectorAll('.shot').forEach(b=>b.classList.toggle('sel',+b.dataset.i===i));
+  showVersion(s);
+  document.getElementById('versions').innerHTML=versionCards(s);
+  document.getElementById('versions').querySelectorAll('.ver').forEach(b=>b.onclick=()=>{
+    if(b.dataset.add){document.getElementById('modelSel')?.focus();return;}
+    if(!s.versions||!s.versions[+b.dataset.v]||!s.versions[+b.dataset.v].vid) return;
+    s.cur=+b.dataset.v; pick(i);
+  });
+  document.getElementById('prompt').innerHTML = picker(s) + (s.real
+    ? `<div class="lab" style="margin-top:10px">分镜指令 <span class="pill p-grey">导演 gpt-6.3-astra</span> → 提示词 <span class="pill p-grey">改写 claude-fable-5-2</span> <span class="pill p-red">本次为手写，尚未接入</span></div>
+       京都鸭川秋日下午，真实家庭纪录片，单个连续长镜头。三人保持原有身高比例、衣服和背包，始终背向镜头沿小路向前自然步行……摄影机以步行速度从后方平稳跟拍。无人回头，不增减人物，不变焦，无转场，无文字。
+       <div class="tiny muted" style="margin-top:6px">首帧：<code>day5-03-kamogawa-walk.jpg</code> · 两个版本用同一张首帧和同一段提示词 · 10 秒</div>`
+    : s.src==='raw'?'<span class="muted">原片镜头，不调用模型。</span>':`<div class="lab" style="margin-top:10px">分镜指令</div><span class="muted">确认关键帧后，自动改写成所选模型的提示词格式。</span>`);
+  const sel=document.getElementById('modelSel');
+  if(sel){ sel.onchange=()=>{const k=(s.versions||[]).findIndex(v=>v.model===sel.value&&v.vid); if(k>=0){s.cur=k;pick(i);} else hint(s);}; hint(s);
+    document.getElementById('genBtn').onclick=()=>{document.getElementById('pickHint').innerHTML=`<span style="color:var(--xt-cinnabar-dark);font-weight:800">设计稿：真正提交由后端执行。将用 ${mById(sel.value).nm} 生成 ${s.d} 秒，先显示预估费用，你确认后再扣费。</span>`;}; }
+  const sc = s.real ? [['人物一致性'],['动作自然'],['画面稳定'],['听不听话']] : null;
+  document.getElementById('scores').innerHTML = sc
+    ? sc.map(x=>`<div class="score"><span>${x[0]}</span><div class="bar"><i style="width:0"></i></div><b class="muted">—</b></div>`).join('')
+      + '<p class="tiny muted" style="margin-top:4px">审片模型还没接入，分数是空位，不是结果。</p>'
+    : '<p class="tiny muted">该镜头还没有可审的版本。</p>';
+  document.getElementById('issues').innerHTML = s.real
+    ? `<div class="issue">✋ 请你判断：5 个版本里哪个最像你们、最自然</div><div class="issue ok">人工抽帧：4 个新版本三人始终都在；只有旧 Seedance 720p 结尾丢了 1 人</div>`
+    : s.st==='待确认关键帧' ? '<div class="issue">✋ 涉及家人人脸：先确认关键帧像本人，才会提交视频生成</div>' : '';
+}
+document.querySelectorAll('.shot').forEach(b=>b.onclick=()=>pick(+b.dataset.i));
+const qv=new URLSearchParams(location.search).get('v'); if(qv!==null) shots[2].cur=+qv;
+pick(2);
+if(location.hash) show(location.hash.slice(1));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">
+  <title>示例 2：红叶山寺（插画）</title>
+  <rect width="1200" height="900" fill="#FDFCF8"/>
+  <path d="M0 560 Q300 420 600 520 T1200 470 V900 H0Z" fill="#C8D8CB"/>
+  <path d="M0 680 Q350 600 700 690 T1200 650 V900 H0Z" fill="#DCE8DE"/>
+  <g fill="#E14B2A"><circle cx="230" cy="430" r="110"/><circle cx="330" cy="380" r="90"/><circle cx="960" cy="420" r="120"/><circle cx="1060" cy="470" r="90" fill="#B23319"/></g>
+  <g fill="#2A3646"><rect x="270" y="480" width="16" height="150"/><rect x="990" y="500" width="16" height="150"/></g>
+  <path d="M470 330 L600 250 L730 330 Z" fill="#B23319"/>
+  <path d="M440 335 H760 L730 360 H470Z" fill="#2A3646"/>
+  <rect x="500" y="360" width="200" height="150" fill="#FBEAE4" stroke="#B23319" stroke-width="6"/>
+  <rect x="575" y="420" width="50" height="90" fill="#2A3646"/>
+  <path d="M560 900 L585 510 H615 L640 900Z" fill="#E9F1EA"/>
+</svg>
