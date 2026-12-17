@@ -13,7 +13,7 @@
 
 | 入口 | 网址 |
 |---|---|
-| Fuofuo 星球「AI 视频」 | https://mystudio.fuofuo.com （PWA，可加到主屏幕） |
+| Fuofuo 星球「AI 视频」 | https://myvideo.fuofuo.com （PWA，可加到主屏幕） |
 | Vercel 原始网址 | 需登录 Vercel（项目开了访问保护，自定义域名除外） |
 
 PWA：`manifest.webmanifest` + `sw.js`（页面网络优先、离线回退；接口和视频不缓存）。检查：`python3 tests/pwa_check.py <网址>`。
