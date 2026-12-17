@@ -20,11 +20,16 @@ PWA：`manifest.webmanifest` + `sw.js`（页面网络优先、离线回退；接
 
 ## 两种运行方式
 
-| | 在线预览（Vercel） | 本机 |
+| | 云端（myvideo.fuofuo.com） | 本机 |
 |---|---|---|
 | 看界面、预估费用 | ✅ | ✅ |
-| 生成视频 | ❌（密钥不上云） | ✅ |
+| 生成视频 | ✅ 需家庭口令（Vercel 环境变量 `VIDEO_ACCESS_CODE`） | ✅ |
+| 任务记录 | 存在手机浏览器（localStorage） | 存在 `jobs/` |
+| 视频 | 厂商临时链接，需及时下载 | 下载到 `outputs/` 永久保存 |
 | 启动 | 推送到 main 自动部署 | `python3 server.py` → http://127.0.0.1:8790/ |
+
+云端环境变量（只在 Vercel，不进仓库）：`COMPASS_BASE_URL`、`COMPASS_AUTH_TOKEN`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。
+提交与查询逻辑在 `api/_compass.py`，本机和云端共用；Vercel 函数每次只做一次网络往返，轮询由页面负责。
 
 本机生成需要：`cp .env.example .env.local`，填好 `COMPASS_BASE_URL` 和 `COMPASS_AUTH_TOKEN`；依赖只有 `requests`；图片裁切用 macOS 自带的 `sips`。
 

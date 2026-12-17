@@ -1,0 +1,145 @@
+"""调用 Compass 的提交 / 查询逻辑。本机 server.py 与 Vercel 函数共用。
+每个函数只做一次网络往返（适配 Vercel 函数的时长限制）；轮询由调用方负责。
+接口格式（2026-12-17 实测）：
+  seedance  POST /contents/generations/tasks  {model, content:[text, image_url(role)], duration, ratio, resolution, generate_audio}
+  kling     POST /contents/generations/tasks  {model, contents:[prompt, first_frame, last_frame], options:{duration}}
+  veo       POST /models/{m}:predictLongRunning（Vertex 格式）；查询 POST /models/{m}:fetchPredictOperation
+"""
+import base64, io, json, os, shutil, subprocess, tempfile
+import requests
+
+from _core import TOOLS, RATIO_VAL
+
+RUNNING = ('queued', 'running', 'in_progress', 'submitted', 'processing')
+DONE = ('succeeded', 'completed', 'completed_billed')
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def image_size(data: bytes):
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            return im.size
+    except Exception:
+        pass
+    with tempfile.NamedTemporaryFile(suffix='.jpg') as f:   # macOS 后备（本机 Pillow 不可用时）
+        f.write(data); f.flush()
+        o = subprocess.run(['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', f.name], capture_output=True, text=True).stdout
+        w = int(o.split('pixelWidth:')[1].split()[0]); h = int(o.split('pixelHeight:')[1].split()[0])
+        return w, h
+
+
+def crop_to(data: bytes, ratio: float) -> bytes:
+    """居中裁切到目标宽高比，输出 JPEG。"""
+    w, h = image_size(data)
+    if abs(w / h - ratio) < 0.01:
+        return data
+    nw, nh = (int(h * ratio), h) if w / h > ratio else (w, int(w / ratio))
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            l, t = (w - nw) // 2, (h - nh) // 2
+            out = io.BytesIO(); im.convert('RGB').crop((l, t, l + nw, t + nh)).save(out, 'JPEG', quality=92)
+            return out.getvalue()
+    except ImportError:
+        if not shutil.which('sips'):
+            raise
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = os.path.join(d, 'a.jpg'), os.path.join(d, 'b.jpg')
+            open(src, 'wb').write(data)
+            subprocess.run(['sips', '-s', 'format', 'jpeg', '-c', str(nh), str(nw), src, '--out', dst], capture_output=True)
+            return open(dst, 'rb').read()
+
+
+def submit(base, token, task, prompt, ratio_req, images):
+    """提交一个任务。返回 (task_id 或 None, 错误说明 或 None, 实际比例)。images 为 JPEG 字节列表（已按顺序）。"""
+    H = {'Authorization': 'Bearer ' + token}
+    t = task['tool']; cap = TOOLS[t]; ratio = task['ratio']
+    url = lambda d: 'data:image/jpeg;base64,' + b64(d)
+    if t == 'seedance':
+        content = [dict(type='text', text=prompt)]
+        if len(images) == 1:
+            content.append(dict(type='image_url', image_url={'url': url(images[0])}, role='first_frame'))
+        elif len(images) == 2:
+            content += [dict(type='image_url', image_url={'url': url(images[0])}, role='first_frame'),
+                        dict(type='image_url', image_url={'url': url(images[1])}, role='last_frame')]
+        elif images:
+            content += [dict(type='image_url', image_url={'url': url(d)}, role='reference_image') for d in images[:9]]
+        body = dict(model=cap['model'], content=content, duration=task['duration'], resolution=task['resolution'],
+                    ratio=ratio, generate_audio=True)
+        r = requests.post(base + '/contents/generations/tasks', headers=H, json=body, timeout=55)
+        key = 'id'
+    elif t == 'kling':
+        if not images:
+            return None, '可灵需要至少 1 张照片', ratio
+        v = RATIO_VAL.get(ratio_req)
+        if v:
+            images = [crop_to(d, v) for d in images]
+        contents = [dict(type='prompt', text=prompt), dict(type='first_frame', url=url(images[0]))]
+        if len(images) >= 2:
+            contents.append(dict(type='last_frame', url=url(images[-1])))
+        body = dict(model=cap['model'], contents=contents, options={'duration': task['duration']})
+        r = requests.post(base + '/contents/generations/tasks', headers=H, json=body, timeout=55)
+        key = 'id'
+    elif t == 'veo':
+        inst = {'prompt': prompt}
+        if ratio == 'auto':
+            if images:
+                w, h = image_size(images[0]); ratio = '9:16' if h > w else '16:9'
+            else:
+                ratio = '16:9'
+        if images:
+            v = 16 / 9 if ratio == '16:9' else 9 / 16
+            cimgs = [crop_to(d, v) for d in images]
+            inst['image'] = {'bytesBase64Encoded': b64(cimgs[0]), 'mimeType': 'image/jpeg'}
+            if len(cimgs) >= 2:
+                inst['lastFrame'] = {'bytesBase64Encoded': b64(cimgs[-1]), 'mimeType': 'image/jpeg'}
+        body = {'instances': [inst], 'parameters': {'durationSeconds': task['duration'], 'resolution': task['resolution'],
+                                                    'aspectRatio': ratio, 'generateAudio': True, 'sampleCount': 1,
+                                                    'personGeneration': 'allow_all'}}
+        r = requests.post(f'{base}/models/{cap["model"]}:predictLongRunning', headers=H, json=body, timeout=55)
+        key = 'name'
+    else:
+        return None, '不支持的工具', ratio
+    try:
+        d = r.json()
+    except ValueError:
+        d = {}
+    tid = d.get(key)
+    if r.status_code != 200 or not tid:
+        return None, f'提交被拒（HTTP {r.status_code}）：{r.text[:300]}', ratio
+    return tid, None, ratio
+
+
+def check(base, token, tool, task_id):
+    """查一次状态。返回 dict(status=running|done|failed, video_url, usd, error)。"""
+    H = {'Authorization': 'Bearer ' + token}
+    model = TOOLS[tool]['model']
+    if tool == 'veo':
+        d = requests.post(f'{base}/models/{model}:fetchPredictOperation', headers=H, json={'operationName': task_id}, timeout=55).json()
+        if not d.get('done'):
+            return {'status': 'running'}
+        vids = (d.get('response') or {}).get('videos') or []
+        if not vids:
+            return {'status': 'failed', 'usd': d.get('priceCostUsd'),
+                    'error': json.dumps(d.get('error') or d.get('response') or d, ensure_ascii=False)[:300]}
+        v = vids[0]
+        u = v.get('gcsUri') or v.get('uri')
+        if not u:
+            return {'status': 'failed', 'usd': d.get('priceCostUsd'), 'error': '结果没有下载地址（只返回了视频数据）', 'inline': bool(v.get('bytesBase64Encoded'))}
+        return {'status': 'done', 'video_url': u, 'usd': d.get('priceCostUsd')}
+    d = requests.get(f'{base}/contents/generations/tasks/{task_id}?model={model}', headers=H, timeout=55).json()
+    st = d.get('status')
+    if st in RUNNING:
+        return {'status': 'running'}
+    raw = d.get('raw_response') or {}
+    outs = [o for x in (raw.get('data') if isinstance(raw.get('data'), list) else []) for o in x.get('outputs', [])]
+    u = ((d.get('content') or {}).get('video_url') or (raw.get('content') or {}).get('video_url')
+         or (raw.get('video') or {}).get('url') or (outs[0]['url'] if outs else None))
+    if st in DONE and u:
+        return {'status': 'done', 'video_url': u, 'usd': d.get('price_cost')}
+    return {'status': 'failed', 'usd': d.get('price_cost'),
+            'error': json.dumps(d.get('error') or raw.get('error') or d, ensure_ascii=False)[:300]}

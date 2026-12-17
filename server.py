@@ -48,81 +48,11 @@ LOCK = threading.Lock()
 SEEN_REQ = set()
 
 
-# ---------------- 图片处理 ----------------
+from _compass import submit as compass_submit, check as compass_check  # noqa: E402  与 Vercel 共用
+
+
 def decode_data_url(u):
-    head, b = u.split(',', 1)
-    return base64.b64decode(b)
-
-
-def img_size(path):
-    o = subprocess.run(['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', str(path)], capture_output=True, text=True).stdout
-    w = int(re.search(r'pixelWidth: (\d+)', o).group(1)); h = int(re.search(r'pixelHeight: (\d+)', o).group(1))
-    return w, h
-
-
-def crop_to(path, ratio_v, out):
-    """居中裁切到目标宽高比（sips -c 为居中裁切）。"""
-    w, h = img_size(path)
-    if abs(w / h - ratio_v) < 0.01:
-        return path
-    if w / h > ratio_v:
-        nw, nh = int(h * ratio_v), h
-    else:
-        nw, nh = w, int(w / ratio_v)
-    subprocess.run(['sips', '-s', 'format', 'jpeg', '-c', str(nh), str(nw), str(path), '--out', str(out)], capture_output=True)
-    return out
-
-
-def b64file(p):
-    return base64.b64encode(Path(p).read_bytes()).decode()
-
-
-# ---------------- 提交 ----------------
-def submit(job, task, imgs):
-    t = task['tool']; cap = TOOLS[t]; prompt = job['prompt']
-    if t == 'seedance':
-        content = [dict(type='text', text=prompt)]
-        url = lambda p: 'data:image/jpeg;base64,' + b64file(p)
-        if len(imgs) == 1:
-            content.append(dict(type='image_url', image_url={'url': url(imgs[0])}, role='first_frame'))
-        elif len(imgs) == 2:
-            content += [dict(type='image_url', image_url={'url': url(imgs[0])}, role='first_frame'),
-                        dict(type='image_url', image_url={'url': url(imgs[1])}, role='last_frame')]
-        else:
-            content += [dict(type='image_url', image_url={'url': url(p)}, role='reference_image') for p in imgs[:9]]
-        body = dict(model=cap['model'], content=content, duration=task['duration'], resolution=task['resolution'],
-                    ratio=task['ratio'], generate_audio=True)
-        r = requests.post(BASE + '/contents/generations/tasks', headers=H, json=body, timeout=180)
-        return r, r.json().get('id') if r.headers.get('content-type', '').startswith('application/json') else None
-    if t == 'kling':
-        v = RATIO_VAL.get(job['ratio'])
-        if v:
-            imgs = [crop_to(p, v, Path(p).with_name(Path(p).stem + f'_k.jpg')) for p in imgs]
-        contents = [dict(type='prompt', text=prompt), dict(type='first_frame', url='data:image/jpeg;base64,' + b64file(imgs[0]))]
-        if len(imgs) >= 2:
-            contents.append(dict(type='last_frame', url='data:image/jpeg;base64,' + b64file(imgs[-1])))
-        body = dict(model=cap['model'], contents=contents, options={'duration': task['duration']})
-        r = requests.post(BASE + '/contents/generations/tasks', headers=H, json=body, timeout=180)
-        return r, r.json().get('id') if r.headers.get('content-type', '').startswith('application/json') else None
-    if t == 'veo':
-        inst = {'prompt': prompt}
-        ratio = task['ratio']
-        if imgs:
-            if ratio == 'auto':
-                w, h = img_size(imgs[0]); ratio = '9:16' if h > w else '16:9'
-            v = 16 / 9 if ratio == '16:9' else 9 / 16
-            cimgs = [crop_to(p, v, Path(p).with_name(Path(p).stem + '_v.jpg')) for p in imgs]
-            inst['image'] = {'bytesBase64Encoded': b64file(cimgs[0]), 'mimeType': 'image/jpeg'}
-            if len(cimgs) >= 2:
-                inst['lastFrame'] = {'bytesBase64Encoded': b64file(cimgs[-1]), 'mimeType': 'image/jpeg'}
-        elif ratio == 'auto':
-            ratio = '16:9'
-        task['ratio'] = ratio
-        body = {'instances': [inst], 'parameters': {'durationSeconds': task['duration'], 'resolution': task['resolution'],
-                                                    'aspectRatio': ratio, 'generateAudio': True, 'sampleCount': 1,
-                                                    'personGeneration': 'allow_all'}}
-        r = requests.post(f'{BASE}/models/{cap["model"]}:predictLongRunning', headers=H, json=body, timeout=180)
-        return r, r.json().get('name') if r.headers.get('content-type', '').startswith('application/json') else None
+    return base64.b64decode(u.split(',', 1)[1])
 
 
 def save_job(job):
@@ -134,10 +64,11 @@ def run_task(job, task, imgs):
     try:
         if not task.get('task_id'):
             task['status'] = 'submitting'; save_job(job)
-            r, tid = submit(job, task, imgs)
-            if r.status_code != 200 or not tid:
-                task['status'] = 'failed'; task['error'] = f'提交被拒（HTTP {r.status_code}）：{r.text[:300]}'
-                save_job(job); return
+            data = [Path(p).read_bytes() for p in imgs]
+            tid, err, ratio = compass_submit(BASE, TOKEN, task, job['prompt'], job['ratio'], data)
+            task['ratio'] = ratio
+            if not tid:
+                task['status'] = 'failed'; task['error'] = err; save_job(job); return
             task['task_id'] = tid; task['status'] = 'running'; task['submitted_at'] = time.time(); save_job(job)
         poll(job, task)
     except Exception as e:   # 不自动重提：任务 id 若已落盘，重启服务会继续轮询
@@ -146,47 +77,25 @@ def run_task(job, task, imgs):
 
 
 def poll(job, task):
-    for attempt in range(20):   # 网络/接口临时错误：等一下再查，不重新提交
-        try:
-            return _poll(job, task)
-        except (requests.RequestException, ValueError, KeyError) as e:
-            task['error'] = f'查询暂时出错，稍后重试：{type(e).__name__}'; save_job(job); time.sleep(30)
-    task['status'] = 'unknown'; save_job(job)
-
-
-def _poll(job, task):
-    t = task['tool']; model = TOOLS[t]['model']; out = OUTS / f'{job["id"]}_{t}_{task["n"]}.mp4'
+    out = OUTS / f'{job["id"]}_{task["tool"]}_{task["n"]}.mp4'
+    errors = 0
     for _ in range(240):   # 最长约 1 小时
-        if t == 'veo':
-            d = requests.post(f'{BASE}/models/{model}:fetchPredictOperation', headers=H,
-                              json={'operationName': task['task_id']}, timeout=300).json()
-            if not d.get('done'):
-                time.sleep(15); continue
-            task['usd_actual'] = d.get('priceCostUsd')
-            vids = (d.get('response') or {}).get('videos') or []
-            if not vids:
-                task['status'] = 'failed'; task['error'] = json.dumps(d.get('error') or d.get('response') or d, ensure_ascii=False)[:300]
-                save_job(job); return
-            v = vids[0]
-            data = base64.b64decode(v['bytesBase64Encoded']) if v.get('bytesBase64Encoded') else requests.get(v.get('gcsUri') or v.get('uri'), timeout=600).content
-            out.write_bytes(data)
-        else:
-            d = requests.get(f'{BASE}/contents/generations/tasks/{task["task_id"]}?model={model}', headers=H, timeout=60).json()
-            st = d.get('status')
-            if st in ('queued', 'running', 'in_progress', 'submitted', 'processing'):
-                time.sleep(15); continue
-            task['usd_actual'] = d.get('price_cost')
-            raw = d.get('raw_response') or {}
-            outs = [o for x in (raw.get('data') if isinstance(raw.get('data'), list) else []) for o in x.get('outputs', [])]
-            url = ((d.get('content') or {}).get('video_url') or (raw.get('content') or {}).get('video_url')
-                   or (outs[0]['url'] if outs else None))
-            if st not in ('succeeded', 'completed', 'completed_billed') or not url:
-                task['status'] = 'failed'; task['error'] = json.dumps(d.get('error') or raw.get('error') or d, ensure_ascii=False)[:300]
-                save_job(job); return
-            out.write_bytes(requests.get(url, timeout=600).content)
+        try:
+            r = compass_check(BASE, TOKEN, task['tool'], task['task_id'])
+        except (requests.RequestException, ValueError, KeyError) as e:   # 临时错误：稍后再查，不重新提交
+            errors += 1; task['error'] = f'查询暂时出错，稍后重试：{type(e).__name__}'; save_job(job)
+            if errors > 20:
+                break
+            time.sleep(30); continue
+        if r['status'] == 'running':
+            time.sleep(15); continue
+        task['usd_actual'] = r.get('usd')
+        if r['status'] == 'failed':
+            task['status'] = 'failed'; task['error'] = r.get('error'); save_job(job); return
+        out.write_bytes(requests.get(r['video_url'], timeout=600).content)   # 本机版下载存档，链接过期也不怕
         task.pop('error', None); task['status'] = 'done'; task['video'] = f'/outputs/{out.name}'; task['finished_at'] = time.time()
         save_job(job); return
-    task['status'] = 'timeout'; save_job(job)
+    task['status'] = 'unknown' if errors > 20 else 'timeout'; save_job(job)
 
 
 def start_job(req):
