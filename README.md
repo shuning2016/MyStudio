@@ -23,12 +23,12 @@ PWA：`manifest.webmanifest` + `sw.js`（页面网络优先、离线回退；接
 | | 云端（myvideo.fuofuo.com） | 本机 |
 |---|---|---|
 | 看界面、预估费用 | ✅ | ✅ |
-| 生成视频 | ✅ 需家庭口令（Vercel 环境变量 `VIDEO_ACCESS_CODE`） | ✅ |
+| 生成视频 | ❌ Compass 网关拒绝公网服务器提交任务（2026-12-17 实测美国、新加坡机房都是 403，只放行查询） | ✅ |
 | 任务记录 | 存在手机浏览器（localStorage） | 存在 `jobs/` |
 | 视频 | 厂商临时链接，需及时下载 | 下载到 `outputs/` 永久保存 |
 | 启动 | 推送到 main 自动部署 | `python3 server.py` → http://127.0.0.1:8790/ |
 
-云端环境变量（只在 Vercel，不进仓库）：`COMPASS_BASE_URL`、`COMPASS_AUTH_TOKEN`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。
+云端生成的代码保留（`api/generate.py`、`status.py`），但 Compass 密钥已从 Vercel 删除；除非公司网关放行公网提交，否则云端只做预览。排查用 `GET /api/health?probe=1`（需口令，必败提交：400=能到 Compass，403=被网关拦）。
 提交与查询逻辑在 `api/_compass.py`，本机和云端共用；Vercel 函数每次只做一次网络往返，轮询由页面负责。
 
 本机生成需要：`cp .env.example .env.local`，填好 `COMPASS_BASE_URL` 和 `COMPASS_AUTH_TOKEN`；依赖只有 `requests`；图片裁切用 macOS 自带的 `sips`。
