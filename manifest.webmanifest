@@ -1,0 +1,21 @@
+{
+  "name": "MyAIS Studio · AI 视频",
+  "short_name": "AI 视频",
+  "description": "按顺序加照片、写一句话，用 Seedance / 可灵 / Veo 生成视频并对比。",
+  "id": "/",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#EAF4EE",
+  "theme_color": "#FDFCF8",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "专业版工作台", "url": "/studio.html", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

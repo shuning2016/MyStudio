@@ -12,6 +12,8 @@ import base64, http.server, json, os, re, subprocess, sys, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlparse
 import requests
+import mimetypes
+mimetypes.add_type('application/manifest+json', '.webmanifest')
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
@@ -263,6 +265,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             j = json.loads(f.read_text()); j.pop('images', None); return self._json(200, j)
         # 只开放页面、示例图和视频；脚本、任务记录（含照片）、密钥文件一律不对外
         ok = (re.fullmatch(r'/[\w-]+\.html', path) or re.fullmatch(r'/samples/[\w-]+\.svg', path)
+              or path in ('/manifest.webmanifest', '/sw.js', '/pwa.js') or re.fullmatch(r'/icons/[\w-]+\.(png|svg)', path)
               or re.fullmatch(r'/(outputs|media)/[\w.-]+\.(mp4|jpg)', path))
         if '..' in path or not ok:
             self.send_error(404); return
