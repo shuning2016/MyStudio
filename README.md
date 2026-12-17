@@ -9,6 +9,15 @@
 
 支持的工具：Seedance 2.5、可灵 V4、Veo 3.1（经 Compass 调用）。
 
+## 地址
+
+| 入口 | 网址 |
+|---|---|
+| Fuofuo 星球「AI 视频」 | https://mystudio.fuofuo.com （PWA，可加到主屏幕） |
+| Vercel 原始网址 | 需登录 Vercel（项目开了访问保护，自定义域名除外） |
+
+PWA：`manifest.webmanifest` + `sw.js`（页面网络优先、离线回退；接口和视频不缓存）。检查：`python3 tests/pwa_check.py <网址>`。
+
 ## 两种运行方式
 
 | | 在线预览（Vercel） | 本机 |
