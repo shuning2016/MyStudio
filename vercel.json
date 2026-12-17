@@ -48,5 +48,8 @@
     "api/health.py": {
       "maxDuration": 30
     }
-  }
+  },
+  "regions": [
+    "sin1"
+  ]
 }
