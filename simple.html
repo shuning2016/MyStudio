@@ -284,8 +284,10 @@ function payload(withImages){
 }
 
 /* ---------- 生成 ---------- */
-$('go').onclick=()=>{
+$('go').onclick=async()=>{
   if(!$('prompt').value.trim()){alert('请先写提示词');$('prompt').focus();return;}
+  // 每次生成前重新确认服务器现在的模式（页面可能是很久以前打开的）
+  if(ONLINE){try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();if(d.mode&&d.mode!==MODE)setMode(d.mode);}catch(e){}}
   if(S.tools.includes('kling')&&!S.photos.length){alert('可灵需要至少 1 张照片；不加照片请取消勾选可灵');return;}
   const ps=S.tools.map(k=>plan[k]).filter(Boolean);
   $('planTable').innerHTML=`<tr><th>工具</th><th>实际参数</th><th>预估</th></tr>`+ps.map(p=>`<tr><td><b>${p.name}</b> ×${p.count}</td>
