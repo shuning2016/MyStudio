@@ -19,22 +19,25 @@ from _core import TOOLS, RATIO_VAL, plan, estimate  # noqa: E402
 
 JOBS = ROOT / 'jobs'
 OUTS = ROOT / 'outputs'
-MEDIA = Path(os.environ.get('MEDIA_DIR', ROOT / 'media')).resolve()   # 本机历史视频（不进仓库）
 JOBS.mkdir(exist_ok=True); OUTS.mkdir(exist_ok=True)
 
 
 def _load_env():
     env = {}
-    for f in [ROOT / '.env.local', os.environ.get('COMPASS_ENV_FILE')]:
+    def read(f):
         if f and Path(f).exists():
             for l in Path(f).read_text().splitlines():
                 if '=' in l and not l.lstrip().startswith('#'):
-                    k, v = l.split('=', 1); env[k.strip()] = v.strip().strip('"\'')
+                    k, v = l.split('=', 1); env.setdefault(k.strip(), v.strip().strip('"\''))
+    read(ROOT / '.env.local')
+    # .env.local 里可以只写 COMPASS_ENV_FILE 指向已有的密钥文件，避免把密钥再复制一份
+    read(os.environ.get('COMPASS_ENV_FILE') or (Path(env['COMPASS_ENV_FILE']).expanduser() if env.get('COMPASS_ENV_FILE') else None))
     env.update({k: v for k, v in os.environ.items() if k.startswith('COMPASS_')})
     return env
 
 
 _ENV = _load_env()
+MEDIA = Path(os.environ.get('MEDIA_DIR') or _ENV.get('MEDIA_DIR') or ROOT / 'media').resolve()   # 本机历史视频（不进仓库）
 TOKEN = _ENV.get('COMPASS_AUTH_TOKEN', '')
 BASE = _ENV.get('COMPASS_BASE_URL', '').rstrip('/')
 H = {'Authorization': 'Bearer ' + TOKEN}
