@@ -114,6 +114,12 @@ def submit(base, token, task, prompt, ratio_req, images):
     return tid, None, ratio
 
 
+def is_internal(url):
+    """Compass 转存在公司内网存储的链接：手机在外网打不开。"""
+    from urllib.parse import urlparse
+    return urlparse(url or '').hostname.endswith('shopee.io') if url else False
+
+
 def check(base, token, tool, task_id):
     """查一次状态。返回 dict(status=running|done|failed, video_url, usd, error)。"""
     H = {'Authorization': 'Bearer ' + token}
@@ -130,16 +136,17 @@ def check(base, token, tool, task_id):
         u = v.get('gcsUri') or v.get('uri')
         if not u:
             return {'status': 'failed', 'usd': d.get('priceCostUsd'), 'error': '结果没有下载地址（只返回了视频数据）', 'inline': bool(v.get('bytesBase64Encoded'))}
-        return {'status': 'done', 'video_url': u, 'usd': d.get('priceCostUsd')}
+        return {'status': 'done', 'video_url': u, 'usd': d.get('priceCostUsd'), 'internal': is_internal(u)}
     d = requests.get(f'{base}/contents/generations/tasks/{task_id}?model={model}', headers=H, timeout=55).json()
     st = d.get('status')
     if st in RUNNING:
         return {'status': 'running'}
     raw = d.get('raw_response') or {}
     outs = [o for x in (raw.get('data') if isinstance(raw.get('data'), list) else []) for o in x.get('outputs', [])]
-    u = ((d.get('content') or {}).get('video_url') or (raw.get('content') or {}).get('video_url')
-         or (raw.get('video') or {}).get('url') or (outs[0]['url'] if outs else None))
+    # 优先用厂商原始链接（公网可访问）；Compass 转存的 *.shopee.io 链接只有公司网络能打开
+    u = ((raw.get('content') or {}).get('video_url') or (raw.get('video') or {}).get('url')
+         or (outs[0]['url'] if outs else None) or (d.get('content') or {}).get('video_url'))
     if st in DONE and u:
-        return {'status': 'done', 'video_url': u, 'usd': d.get('price_cost')}
+        return {'status': 'done', 'video_url': u, 'usd': d.get('price_cost'), 'internal': is_internal(u)}
     return {'status': 'failed', 'usd': d.get('price_cost'),
             'error': json.dumps(d.get('error') or raw.get('error') or d, ensure_ascii=False)[:300]}

@@ -189,7 +189,7 @@ const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,tools:['seedance'
 const TOOLS={
   seedance:{name:'Seedance 2.5',d:'字节 · 4–30 秒 · 支持 4K · 多图可作参考图'},
   kling:{name:'可灵 V4',d:'快手 · 3–15 秒 · 首帧 / 首尾帧 · 人物稳定'},
-  veo:{name:'Veo 3.1',d:'Google · 最长 8 秒 · 支持 4K · 只有 16:9 / 9:16'},
+  veo:{name:'Veo 3.1',d:'Google · 最长 8 秒 · 支持 4K · 只有 16:9 / 9:16',cloudNote:'结果存在公司内网：手机要连公司网络才能播放'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http'); // 能调接口（本机或在线预览）
@@ -250,6 +250,7 @@ function renderTools(){
   $('tools').innerHTML=Object.entries(TOOLS).map(([k,t])=>{const p=plan[k];
     return `<button class="tool ${S.tools.includes(k)?'on':''}" data-k="${k}"><span class="chk">${S.tools.includes(k)?'✓':''}</span>
       <b>${t.name}</b><div class="d">${t.d}</div>
+      ${MODE==='cloud'&&t.cloudNote?`<div class="adj">⚠ ${t.cloudNote}</div>`:''}
       ${p&&S.tools.includes(k)?`<div class="cost">约 $${p.usd.toFixed(2)} · ${p.resolution} · ${p.duration}s</div>${p.notes.map(n=>`<div class="adj">· ${esc(n)}</div>`).join('')}`:''}</button>`}).join('');
   $('tools').querySelectorAll('.tool').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
     S.tools=S.tools.includes(k)?S.tools.filter(x=>x!==k):[...S.tools,k];renderAll();});
@@ -344,7 +345,7 @@ async function cloudRefresh(id){ // 只问还没结束的任务；结果写回�
     if(r.status===401){localStorage.removeItem('mv.code');throw new Error('口令失效');}
     const d=await r.json();
     for(const s of d.tasks||[]){const t=j.tasks.find(x=>x.task_id===s.task_id);if(!t)continue;
-      t.status=s.status; if(s.video_url){t.video=s.video_url;t.finished_at=Date.now()/1000;}
+      t.status=s.status; if(s.video_url){t.video=s.video_url;t.internal=!!s.internal;t.finished_at=Date.now()/1000;}
       if(s.usd!=null)t.usd_actual=s.usd; t.error=s.error||null;}
     LS.save(js);
   }
@@ -362,6 +363,7 @@ function renderJob(j){
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${j.count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
       <div class="muted">${t.resolution} · ${t.duration}s · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 $'+(+t.usd_actual).toFixed(2):'预估 $'+t.usd_est.toFixed(2)}</div>
       ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='cloud'?'<span class="tiny muted"> · 云端链接会过期，请及时下载</span>':''}`:''}
+      ${t.internal?`<div class="err">⚠ 这个视频存在公司内网：手机要连公司网络才能播放 / 下载</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}</div></div>`}).join('');
 }
 async function loadHistory(){
