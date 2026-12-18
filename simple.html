@@ -317,6 +317,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
 
 <main class="wrap">
   <div class="banner" id="offline" hidden></div>
+  <div class="banner" id="loadNote" role="status" hidden></div>
 
   <!-- 结果 -->
   <section class="card" id="resCard" hidden>
@@ -1298,8 +1299,15 @@ async function fetchTools(){
   }
   return null;
 }
+// 打开后到内容出来之前要说一声，否则看起来像「东西都没了」
+function loadNote(t,retry){const b=$('loadNote');b.hidden=!t;b.textContent=t||'';
+  if(retry){const r=document.createElement('button');r.className='pill p-teal';r.textContent='重试';r.style.marginLeft='6px';r.onclick=()=>connect(1);b.append(r);}}
 async function connect(manual){
   clearTimeout(retryT);
+  if(location.protocol.startsWith('http')&&(!connected||manual))loadNote('正在读取你的视频…');
+  try{await connectNow(manual);}finally{if(!$('loadNote').querySelector('button'))loadNote('');}
+}
+async function connectNow(manual){
   if(!location.protocol.startsWith('http')){ONLINE=false;setMode('offline');return;}
   const d=await fetchTools();
   if(!d){ONLINE=false;setMode('offline');retryT=setTimeout(connect,15000);return;}
@@ -1318,7 +1326,7 @@ async function connect(manual){
       // 手机上历史按最后查看时间排列，包括已完成但仍可复核的成片。
       const js=await myJobs();
       id=js[0]?.id;
-    }catch{return;}
+    }catch{loadNote('没能读到你的视频，内容都还在。',true);return;}
   }
   if(!id||watching)return;
   await watch(id);
