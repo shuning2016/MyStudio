@@ -13,20 +13,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
 from _compass import submit as compass_submit, check as compass_check  # noqa: E402
-from pipeline import Pipeline, blob_publisher  # noqa: E402
+from pipeline import Pipeline, blob_publisher, TASK_FINAL  # noqa: E402
 from planner import Planner, PlanError  # noqa: E402
 from _core import confirm_plan  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
 
 
+def http_bytes(u):
+    import requests
+    r = requests.get(u, timeout=600)
+    r.raise_for_status()   # 链接过期时返回的是错误页，不能当成视频存下来
+    return r.content
+
+
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
-                 poll_s=5, check_s=15, log=print, planner=None, max_usd=None):
-        import requests
+                 poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5):
+        self.retry_s = retry_s
         self.db, self.blob, self.base, self.token = db, blob, base, token
         self.out = Path(outdir); self.out.mkdir(exist_ok=True)
-        self.get = http_get or (lambda u: requests.get(u, timeout=600).content)
+        self.get = http_get or http_bytes
         self.submit, self.check = submit, check
         self.poll_s, self.check_s, self.log = poll_s, check_s, log
         self.active = set(); self.lock = threading.Lock(); self.last_beat = 0
@@ -37,16 +44,30 @@ class Worker:
                              make_music=lambda prompt, sec: self.planner.music(prompt, sec))
 
     # ---------- 数据库 ----------
+    def _write(self, sql, args):
+        """写库失败（断网、Turso 抖动）就重试，最长约 1 小时：任务 ID 和状态丢了会造成重复扣费或卡死。"""
+        for i in range(60):
+            try:
+                return self.db.q(sql, args)
+            except PermissionError:
+                raise
+            except Exception as e:
+                if i == 59:
+                    raise
+                if i in (0, 10):
+                    self.log('写库失败，重试中', type(e).__name__)
+                time.sleep(min(60, self.retry_s * (i + 1)))
+
     def save(self, job):
         job['updated'] = time.time()
         st = job['status']
-        self.db.q('UPDATE MyVideoJob SET status=?, tasks=?, updated=?, error=? WHERE id=?',
+        self._write('UPDATE MyVideoJob SET status=?, tasks=?, updated=?, error=? WHERE id=?',
                   [st, json.dumps(job['tasks'], ensure_ascii=False), job['updated'], job.get('error'), job['id']])
 
     def save_all(self, job):
         """分镜阶段：参数（含分镜）也要写回。"""
         job['updated'] = time.time()
-        self.db.q('UPDATE MyVideoJob SET status=?, params=?, tasks=?, updated=?, error=? WHERE id=?',
+        self._write('UPDATE MyVideoJob SET status=?, params=?, tasks=?, updated=?, error=? WHERE id=?',
                   [job['status'], json.dumps(job['params'], ensure_ascii=False), json.dumps(job['tasks'], ensure_ascii=False),
                    job['updated'], job.get('error'), job['id']])
 
@@ -68,8 +89,7 @@ class Worker:
         """接着处理重启前没做完的任务：写分镜到一半的重写（只花几分钱）；生成中的交给 pipeline（段落级防重提）。"""
         rows, _ = self.db.q("SELECT id, status FROM MyVideoJob WHERE status IN ('claimed','running','planning')", [])
         for r in rows:
-            job = self.load(r['id'])
-            self.start(job, images=None, kind='plan' if r['status'] == 'planning' else 'gen')
+            self.start(r['id'], 'plan' if r['status'] == 'planning' else 'gen')
 
     def tick(self):
         self.heartbeat()
@@ -78,10 +98,8 @@ class Worker:
             for r in rows:
                 _, n = self.db.q(f"UPDATE MyVideoJob SET status='{new}', updated=? WHERE id=? AND status='{st}'", [time.time(), r['id']])
                 if n == 1:
-                    job = self.load(r['id'])
-                    self.log('取到分镜任务' if kind == 'plan' else '取到生成任务', job['id'],
-                             [t['name'] for t in job['tasks']] if kind == 'gen' else job['params'].get('n_images'))
-                    self.start(job, images=self.fetch_images(job), kind=kind)
+                    self.log('取到分镜任务' if kind == 'plan' else '取到生成任务', r['id'])
+                    self.start(r['id'], kind)   # 读任务、取照片都在线程里做，出错会重试并写回结局
 
     def cache_dir(self, job):
         return self.out / '.req' / job['id']
@@ -113,35 +131,49 @@ class Worker:
                 if time.time() - d.stat().st_mtime > days * 86400:
                     shutil.rmtree(d, ignore_errors=True)
 
-    def start(self, job, images, kind='gen'):
+    def start(self, jid, kind='gen'):
         with self.lock:
-            if job['id'] in self.active:
+            if jid in self.active:
                 return
-            self.active.add(job['id'])
-        threading.Thread(target=self.run_job, args=(job, images, kind), daemon=True).start()
+            self.active.add(jid)
+        threading.Thread(target=self.run_job, args=(jid, kind), daemon=True).start()
 
-    def run_job(self, job, images, kind='gen'):
+    def run_job(self, jid, kind='gen'):
+        """意外出错重试 3 次；仍不行就写明失败，绝不让手机一直转圈。"""
+        job = None
         try:
-            if kind == 'plan':
-                self.make_plan(job, images)
-            else:
-                self.process(job, images)
-        except Exception as e:
-            job['error'] = f'Mac 处理出错：{type(e).__name__}: {e}'[:300]
-            self.log(traceback.format_exc())
-            try:
-                self.save(job)
-            except Exception:
-                pass
+            for i in range(3):
+                try:
+                    job = job or self.load(jid)
+                    # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
+                    if kind == 'plan' and not job['tasks']:
+                        self.make_plan(job)
+                    else:
+                        self.process(job)
+                    return
+                except Exception as e:
+                    self.log(traceback.format_exc())
+                    err = f'Mac 处理出错：{type(e).__name__}: {e}'[:300]
+                    if i < 2:
+                        time.sleep(self.retry_s * (i + 1))
+            if job is None:
+                st = 'plan_failed' if kind == 'plan' else 'failed'
+                self._write('UPDATE MyVideoJob SET status=?, error=?, updated=? WHERE id=?', [st, err, time.time(), jid]); return
+            for t in job['tasks']:
+                if t['status'] not in TASK_FINAL:
+                    t.update(status='unknown', error=err)
+            job.update(status='failed' if job['tasks'] else 'plan_failed', error=err)
+            self.save_all(job)
+        except Exception:
+            self.log('任务状态没能写回', jid, traceback.format_exc())
         finally:
             with self.lock:
-                self.active.discard(job['id'])
+                self.active.discard(jid)
 
     # ---------- 分镜 ----------
-    def make_plan(self, job, images):
+    def make_plan(self, job):
         p = job['params']
-        if images is None:
-            images = self.fetch_images(job)
+        images = self.fetch_images(job)
         if images is None:
             job.update(status='plan_failed', error='照片已经不在了，请重新提交'); self.save_all(job); return
         try:
@@ -163,14 +195,13 @@ class Worker:
             job.update(status='plan_failed', error=str(e)); self.save_all(job); return
         job.update(params=newp, tasks=tasks, status='running', error=None); self.save_all(job)
         self.log('跳过分镜，直接生成', job['id'], [t['name'] for t in tasks])
-        self.process(job, images)
+        self.process(job)
 
     # ---------- 生成 ----------
-    def process(self, job, images):
+    def process(self, job):
         p = job['params']
         d = self.cache_dir(job)
-        if images is None and d.exists():   # 重启：从 Mac 本地缓存取回照片
-            images = [f.read_bytes() for f in sorted(d.glob('img*.jpg'))]
+        images = self.fetch_images(job)   # 首次从云端取，之后（确认分镜、重启）用 Mac 本地缓存
         job['status'] = 'running'
         music = None
         if p.get('sound') == 'music':
@@ -185,9 +216,13 @@ class Worker:
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
 
     def loop(self, stop=None):
-        self.heartbeat(force=True)
-        self.cleanup_cache()
-        self.resume()
+        while not (stop and stop.is_set()):   # 开机时可能还没网：一直试到连上，不能让线程退出
+            try:
+                self.heartbeat(force=True); self.cleanup_cache(); self.resume()
+                break
+            except Exception as e:
+                self.log('启动时连不上队列，稍后重试', type(e).__name__)
+                time.sleep(max(self.poll_s, .05))
         while not (stop and stop.is_set()):
             try:
                 self.tick()

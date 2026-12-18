@@ -114,10 +114,24 @@ def submit(base, token, task, prompt, ratio_req, images):
     return tid, None, ratio
 
 
+def balance_msg(text):
+    """402 是 Compass 对“这把密钥所属团队”的余额检查，不是 token 上限。带上团队和项目，方便核对是不是用错了项目。"""
+    team = re.search(r'Team:\s*([^,"]+)', text or ''); proj = re.search(r'ProjectId:\s*(\w+)', text or '')
+    who = '，'.join(x for x in (f'团队 {team.group(1).strip()}' if team else '', f'项目 {proj.group(1)[:8]}…' if proj else '') if x)
+    return f'Compass 拒绝了请求：余额不足（HTTP 402{"，" + who if who else ""}）。这是团队余额的限制，不是 token 上限；这次没有扣费'
+
+
+def _ok_json(r):
+    """查询接口本身报错（402/5xx/限流）不等于视频失败：抛异常，让上层稍后再查，付过费的视频不能误判。"""
+    if r.status_code != 200:
+        raise RuntimeError(f'查询接口 HTTP {r.status_code}: {r.text[:120]}')
+    return r.json()
+
+
 def friendly_reject(tool, status, text):
     """把厂商的拒绝原因翻成中文；认不出的保留原文前 300 字。"""
     if status == 402 or 'balance not enough' in text:
-        return 'Compass 账号余额不足（公司团队额度用完了），请找管理员充值；这次没有扣费'
+        return balance_msg(text)
     if 'SensitiveContent' in text or 'PrivacyInformation' in text:
         idx = sorted({int(n) for n in re.findall(r"content\[(\d+)\]", text)})
         # content[0] 是文字，content[1] 起才是照片；Seedance 的下标从照片 1 开始对应
@@ -142,7 +156,7 @@ def check(base, token, tool, task_id):
     H = {'Authorization': 'Bearer ' + token}
     model = TOOLS[tool]['model']
     if tool == 'veo':
-        d = requests.post(f'{base}/models/{model}:fetchPredictOperation', headers=H, json={'operationName': task_id}, timeout=55).json()
+        d = _ok_json(requests.post(f'{base}/models/{model}:fetchPredictOperation', headers=H, json={'operationName': task_id}, timeout=55))
         if not d.get('done'):
             return {'status': 'running'}
         vids = (d.get('response') or {}).get('videos') or []
@@ -154,7 +168,7 @@ def check(base, token, tool, task_id):
         if not u:
             return {'status': 'failed', 'usd': d.get('priceCostUsd'), 'error': '结果没有下载地址（只返回了视频数据）', 'inline': bool(v.get('bytesBase64Encoded'))}
         return {'status': 'done', 'video_url': u, 'usd': d.get('priceCostUsd'), 'internal': is_internal(u)}
-    d = requests.get(f'{base}/contents/generations/tasks/{task_id}?model={model}', headers=H, timeout=55).json()
+    d = _ok_json(requests.get(f'{base}/contents/generations/tasks/{task_id}?model={model}', headers=H, timeout=55))
     st = d.get('status')
     if st in RUNNING:
         return {'status': 'running'}
@@ -165,5 +179,7 @@ def check(base, token, tool, task_id):
          or (outs[0]['url'] if outs else None) or (d.get('content') or {}).get('video_url'))
     if st in DONE and u:
         return {'status': 'done', 'video_url': u, 'usd': d.get('price_cost'), 'internal': is_internal(u)}
+    if st not in DONE and not re.search('fail|cancel|expire|reject|error', str(st or ''), re.I):
+        raise RuntimeError(f'查询返回了不认识的状态：{st}')
     return {'status': 'failed', 'usd': d.get('price_cost'),
             'error': json.dumps(d.get('error') or raw.get('error') or d, ensure_ascii=False)[:300]}

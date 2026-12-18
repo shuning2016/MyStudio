@@ -36,7 +36,7 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 
 ## 简单版流程（2026-12-18：看图 → 分镜确认 → 生成 → 配乐）
 
-1. 手机 `POST /api/plan`：照片进 Blob，状态 `plan_queued`（几乎免费）。
+1. 手机 `POST /api/plan`：照片进 Blob，状态 `plan_queued`（这一步约 $0.05）。
 2. Mac `worker.py` → `planner.py`：Claude（claude-fable-5-2）看图（描述、有无人物、横竖）→ 推荐工具（有人物=可灵，风景=Veo）→ 按分段写每段分镜。状态 `planned`。
 3. 手机展示分镜卡，可改每段文字和配乐描述；`POST /api/confirm`（条件更新，只受理一次）→ `queued`。
 4. Mac 按段无声生成、拼接，全部出片后用 Lyria 3 Pro 生成一首配乐统一混入（失败就发布无声版并说明）。

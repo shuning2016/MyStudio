@@ -22,6 +22,7 @@ from _compass import image_size, is_internal
 TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
 SEG_BAD = ('failed', 'unknown')
 SEG_TIMEOUT_S = 90 * 60
+ERROR_TIMEOUT_S = 24 * 3600   # 查询/下载一直出错（断网、Compass 余额不足）时最多等这么久：视频已付费，不轻易放弃
 
 
 # ---------------- ffmpeg ----------------
@@ -155,11 +156,11 @@ class Pipeline:
     def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None):
         """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
         music: 配乐描述；给了就在所有工具出完片后生成一首，统一配到每条成片上。"""
-        self.music_prompt = music
         n_img = len(images) if images is not None else (n_img or 0)
         for t in tasks:
             ensure_segs(t, n_img)
             t.setdefault('audio', audio)
+            t['want_music'] = bool(music)   # 记在任务上：多单同时跑时共用一个 Pipeline，不能存在 self 上
             if t['status'] == 'scoring':   # 配乐途中重启：回到“等配乐”，重新生成一次
                 t['status'] = 'mixing'
             for s in t['segs']:
@@ -178,25 +179,26 @@ class Pipeline:
                 if t['status'] in TASK_FINAL or t['status'] in ('mixing', 'scoring'):
                     continue
                 busy = True
-                changed |= self._step(job_id, t, prompt, ratio_req, images)
+                changed |= self._step(job_id, t, prompt, ratio_req, images, save)
             if changed:
                 save()
             if not busy:
                 if any(t['status'] == 'mixing' for t in tasks):
-                    self._music_phase(tasks, save)
+                    self._music_phase(tasks, save, music)
                 return
             if any(s['status'] == 'running' for t in tasks for s in t.get('segs', [])):
-                self.sleep(self.check_s)
+                slow = all(s.get('check_errors', 0) > 20 for t in tasks for s in t.get('segs', []) if s['status'] == 'running')
+                self.sleep(self.check_s * (20 if slow else 1))   # 一直出错就放慢到约 5 分钟查一次
 
     # ---- 单个工具的一轮推进 ----
-    def _step(self, job_id, t, prompt, ratio_req, images):
+    def _step(self, job_id, t, prompt, ratio_req, images, save):
         segs = t['segs']; changed = False
         bad = [s for s in segs if s['status'] in SEG_BAD]
         for s in segs:
             if s['status'] == 'running':
                 changed |= self._poll(job_id, t, s)
             elif s['status'] == 'queued' and not bad and self._ready(t, s):
-                self._submit(t, s, prompt, ratio_req, images); changed = True
+                self._submit(t, s, prompt, ratio_req, images, save); changed = True
                 if s['status'] in SEG_BAD:
                     bad.append(s)
         bad = [s for s in segs if s['status'] in SEG_BAD]
@@ -223,7 +225,7 @@ class Pipeline:
         prev = t['segs'][s['i'] - 1]
         return prev['status'] == 'done' and prev.get('local') and Path(prev['local']).exists()
 
-    def _submit(self, t, s, prompt, ratio_req, images):
+    def _submit(self, t, s, prompt, ratio_req, images, save):
         segs = t['segs']
         try:
             imgs = []
@@ -245,6 +247,11 @@ class Pipeline:
         s['status'] = 'submitting'
         t['status'] = 'running'
         try:
+            save()   # 必须先写库再提交：否则提交途中重启会当成“还没提交”而重复扣费
+        except Exception:
+            s['status'] = 'queued'   # 还没提交，可以安全重来
+            raise
+        try:
             tid, err, ratio = self.submit(self.base, self.token, sub, segment_prompt(prompt, segs, s, t.get('style')),
                                           t.get('ratio_req', ratio_req), imgs)
         except Exception as e:   # 网络异常：是否已建任务未知，不重提
@@ -257,21 +264,18 @@ class Pipeline:
             t.setdefault('submitted_at', now); t.setdefault('task_id', tid)
         else:
             s.update(status='failed', error=err)
+        save()   # 任务 ID 立刻写库
 
     def _poll(self, job_id, t, s):
         try:
             r = self.check(self.base, self.token, t['tool'], s['task_id'])
         except Exception as e:
-            s['check_errors'] = s.get('check_errors', 0) + 1
-            if s['check_errors'] > 40:
-                s.update(status='unknown', error=f'连续查询失败，状态未知：{type(e).__name__}')
-                return True
-            return False
-        s['check_errors'] = 0
+            return self._trouble(t, s, '查询进度', e)
         if r['status'] == 'running':
             if time.time() - (s.get('submitted_at') or time.time()) > SEG_TIMEOUT_S:
                 s.update(status='unknown', error='生成超过 90 分钟仍未完成，请到 Compass 核对')
                 return True
+            s['check_errors'] = 0; t.pop('warn', None)
             return False
         s['usd_actual'] = r.get('usd')
         if r['status'] == 'failed':
@@ -279,24 +283,49 @@ class Pipeline:
         k = len(t['segs'])
         name = f'{job_id}_{t["tool"]}_{t["n"]}' + (f'_seg{s["i"] + 1}' if k > 1 else '_raw')
         local = self.out / f'{name}.mp4'
-        local.write_bytes(self.get(r['video_url']))
+        try:
+            part = local.with_suffix('.part')
+            part.write_bytes(self.get(r['video_url']))
+            if not probe(part)['dur']:
+                raise RuntimeError('下载到的不是视频')
+            part.replace(local)
+        except Exception as e:
+            return self._trouble(t, s, '下载视频', e)
+        s['check_errors'] = 0; t.pop('warn', None)
         s.update(status='done', local=str(local), src=r['video_url'], finished_at=time.time(), error=None)
         return True
+
+    def _trouble(self, t, s, what, e):
+        """查询/下载暂时出错：视频已经付费，保持 running 稍后再试，超过 24 小时才放弃（任务 ID 仍保留）。"""
+        n = s['check_errors'] = s.get('check_errors', 0) + 1
+        if time.time() - (s.get('submitted_at') or time.time()) > ERROR_TIMEOUT_S:
+            s.update(status='unknown', error=f'{what}连续 24 小时出错，请到 Compass 核对：{str(e)[:120]}')
+            return True
+        if n in (3, 21):
+            t['warn'] = f'{what}暂时出错，正在自动重试（视频已提交，不会重复扣费）'
+            self.log(what + '出错', s.get('task_id'), str(e)[:160])
+            return True
+        return False
 
     def _finish(self, job_id, t):
         segs = t['segs']
         final = self.out / f'{job_id}_{t["tool"]}_{t["n"]}.mp4'
         src = None
+        tmp = final.with_name(final.stem + '_tmp.mp4')   # 先写临时文件再改名：成片要么完整、要么不存在
         try:
-            if len(segs) > 1:
+            if final.exists() and not all(Path(s['local']).exists() for s in segs):
+                for s in segs:   # 上次已拼好、写库前重启了：直接用成片
+                    Path(s['local']).unlink(missing_ok=True)
+            elif len(segs) > 1:
                 t['status'] = 'stitching'
-                stitch([s['local'] for s in segs], final, audio=t.get('audio', True))
+                stitch([s['local'] for s in segs], tmp, audio=t.get('audio', True))
+                tmp.replace(final)
                 for s in segs:   # 拼好后删掉分段文件，只留成片
                     Path(s['local']).unlink(missing_ok=True)
             else:
                 raw = Path(segs[0]['local'])
                 if not t.get('audio', True) and probe(raw)['audio']:
-                    strip_audio(raw, final); raw.unlink(missing_ok=True)
+                    strip_audio(raw, tmp); tmp.replace(final); raw.unlink(missing_ok=True)
                 else:
                     raw.replace(final); src = segs[0].get('src')
                 segs[0]['local'] = str(final)
@@ -305,7 +334,7 @@ class Pipeline:
             self.log('拼接失败', job_id, t['tool'], str(e)[:200])
             return
         t['local'] = str(final)
-        if self.music_prompt:   # 等所有工具都出片后统一配乐再发布
+        if t.get('want_music'):   # 等所有工具都出片后统一配乐再发布
             t['status'] = 'mixing'
             return
         self._publish(t, final, src)
@@ -320,7 +349,7 @@ class Pipeline:
         t.update(status='done', local=str(final), finished_at=time.time(), error=None,
                  actual_duration=round(info['dur'], 1) if info['dur'] else None)
 
-    def _music_phase(self, tasks, save):
+    def _music_phase(self, tasks, save, prompt):
         """整单一首配乐，几条成片共用；失败就发布无声版并说明（视频已经付过钱，不能因为配乐丢掉）。"""
         mixing = [t for t in tasks if t['status'] == 'mixing']
         for t in mixing:
@@ -331,7 +360,7 @@ class Pipeline:
         try:
             if not self.make_music:
                 raise RuntimeError('没有配置配乐生成')
-            audio = self.make_music(self.music_prompt, longest)
+            audio = self.make_music(prompt, longest)
         except Exception as e:
             err = str(e)[:200]
             self.log('配乐失败', err)

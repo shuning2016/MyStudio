@@ -11,6 +11,7 @@
 import base64, io, json, re
 import requests
 
+from _compass import balance_msg
 from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_words
 
 CHAT_MODEL = 'claude-fable-5-2'          # 看图和写中文分镜（Anthropic 最好的）
@@ -23,7 +24,7 @@ class PlanError(Exception):
 
 def friendly_http(status, text):
     if status == 402 or '40200' in text or 'balance not enough' in text:
-        return 'Compass 账号余额不足（公司团队额度用完了），请找管理员充值；这次没有扣费'
+        return balance_msg(text)
     if status in (401, 403):
         return f'Compass 拒绝访问（HTTP {status}）：请确认 Mac 连着公司网络、密钥有效'
     return f'Compass 出错（HTTP {status}）：{text[:200]}'

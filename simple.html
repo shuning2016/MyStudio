@@ -168,7 +168,7 @@ details.adv>summary b{white-space:nowrap}
     <div style="display:flex;align-items:baseline;gap:4px 10px;margin-bottom:10px;flex-wrap:wrap">
       <h2 style="font-size:16px;white-space:nowrap">生成结果</h2><span class="tiny muted" id="jobInfo"></span>
     </div>
-    <div id="results"><div class="empty"><b>还没有视频</b>加照片、写一句想法，点「下一步：看分镜」。AI 先免费写好分镜给你看，确认后才生成和扣费。</div></div>
+    <div id="results"><div class="empty"><b>还没有视频</b>加照片、写一句想法，点「下一步：看分镜」。AI 先写好分镜给你看（约 $0.05），确认后才生成视频。</div></div>
   </section>
 
   <!-- ① 素材 -->
@@ -344,7 +344,7 @@ function update(){
   estTimer=setTimeout(async()=>{
     try{const d=await estimate(payload(false)); EST=d; plan={}; (d.plan||[]).forEach(p=>plan[p.tool]=p);
       const v=d.range?(d.range[0]===d.range[1]?money(d.range[0]):`${money(d.range[0])}–${money(d.range[1])}`):money(d.total);
-      $('est').textContent=`看分镜免费 · 生成约 ${v}`+(d.total>d.max?`（超过单次上限 $${d.max}）`:'');
+      $('est').textContent=`看分镜约 ${money(d.plan_usd||0)} · 生成约 ${v}`+(d.total>d.max?`（超过单次上限 $${d.max}）`:'');
       renderTools();
     }catch(e){$('est').textContent='';}
   },250);
@@ -444,7 +444,10 @@ function renderStoryboard(j){
     $('sbInfo').textContent='';
     $('sbBody').innerHTML=`<div class="warn" style="margin-top:8px">分镜没写成：${esc(j.error||'未知原因')}</div>
       <div class="bar"><button class="btn btn-sub" id="sbRetry">重新看分镜</button></div>`;
-    $('sbRetry').onclick=()=>submitPlan(false);
+    $('sbRetry').onclick=()=>{ // 页面刷新过照片就不在了：别悄悄变成“没有照片”提交
+      if(!$('prompt').value.trim()) $('prompt').value=j.prompt||'';
+      if((p.n_images||0)>S.photos.length){alert(`这份分镜有 ${p.n_images} 张照片，页面刷新后照片已不在，请先重新加照片。`);$('photos').scrollIntoView({behavior:'smooth',block:'center'});return;}
+      submitPlan(false);};
     return;
   }
   if(SBDONE===j.id) return; // 已经渲染过，别冲掉正在改的文字

@@ -1,4 +1,4 @@
-"""POST /api/plan — 第一步（几乎免费）：照片存 Blob → 排队等 Mac 看图、选工具、写分镜（status=plan_queued）。
+"""POST /api/plan — 第一步（约 $0.05）：照片存 Blob → 排队等 Mac 看图、选工具、写分镜（status=plan_queued）。
 auto=true 时 Mac 写完分镜直接开始生成（“跳过分镜”），所以这里先按推荐范围的最高价做预算检查。"""
 import base64, json, os, sys, time, uuid
 from http.server import BaseHTTPRequestHandler

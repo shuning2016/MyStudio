@@ -71,8 +71,13 @@ LOCAL_DB = LocalDB(JOBS / 'local.db')
 LOCAL_BLOB = LocalBlob(JOBS / 'req', OUTS)
 
 
+def worker_http(u):
+    from worker import http_bytes
+    return http_bytes(u)
+
+
 def local_get(u):
-    return LOCAL_BLOB.get(u) if u.startswith('local:') else requests.get(u, timeout=600).content
+    return LOCAL_BLOB.get(u) if u.startswith('local:') else worker_http(u)
 
 
 def local_job(jid):
