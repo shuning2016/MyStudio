@@ -107,6 +107,8 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - 用 fuofuo.com 的账号，不再用家庭口令。fuofuo 的登录 cookie 设在 `.fuofuo.com`，`myvideo.fuofuo.com` 收得到；
   `api/_auth.py` 拿它去问 `https://fuofuo.com/api/auth/session`（同 FamilyBalance 网关的做法，不需要 Fuofuo 的密钥），结果缓存 60 秒。
 - 只有家人（admin / member）能用；没登录的页面由 `pwa.js` 跳到 `fuofuo.com/login?callbackUrl=…`，登录完回来。
+- 核对登录出错（fuofuo.com 超时 / 5xx）不算没登录：`_auth._ask` 重试 3 次，还不行 `/api/tools` 回 503，页面自己重试，不送去输密码。
+  已登录的人被送到 `fuofuo.com/login` 时，fuofuo 会直接跳回来，不显示密码框。
 - 任务、文件夹、素材按 `owner`（fuofuo 用户 id）分开：Vercel 接口一律用 `api/_owner.Owned(db, 用户id)`，自动加 owner 条件；Mac 取件员和素材库处理用原始 db，处理所有人的。
 - 本机页面（127.0.0.1）只有 Mac 主人用，素材库按 `.env.local` 的 `LOCAL_OWNER` 读写。
 - 「我的视频」来自云端（`/api/jobs`，可删除），换手机也在。测试：`tests/auth_test.py`。

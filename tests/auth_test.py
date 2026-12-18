@@ -56,6 +56,44 @@ check('没登录 → 401，并告诉页面去哪登录', r1 is None and sent[0][
 check('不是家人 → 403', r2 is None and sent[1][0] == 403)
 check('家人 → 通过', r3 and r3['id'] == 'U2' and len(sent) == 2)
 
+# 1b 核对登录出错 ≠ 没登录：重试，还不行就 503（页面会自己重试），不送去重新输密码
+import requests as _rq, tools as _tools          # noqa: E402
+class _R:
+    def __init__(self, code, body=None): self.status_code, self._b = code, body
+    def json(self): return self._b
+seq = []
+real_get, real_sleep = _rq.get, _auth.time.sleep
+def fake_get(url, headers=None, timeout=None):
+    r = seq.pop(0)
+    if isinstance(r, Exception): raise r
+    return r
+_rq.get, _auth.time.sleep = fake_get, (lambda s: None)
+try:
+    seq[:] = [_rq.ConnectionError('x'), _R(502), _R(200, {'user': {'id': 'U1', 'role': 'admin'}})]
+    got = _auth._ask(f'{C}=tok')
+    check('fuofuo 偶尔连不上 / 502：自动重试后认出本人', got and got['id'] == 'U1' and seq == [])
+    seq[:] = [_rq.Timeout('x')] * 3
+    check('连试 3 次都不行才报错', 'Timeout' in err(lambda: _auth._ask(f'{C}=tok')) and seq == [])
+    seq[:] = [_R(200, {})]
+    check('fuofuo 明确说没登录：None（这时才该去登录）', _auth._ask(f'{C}=tok') is None)
+
+    class TH(_tools.handler):
+        def __init__(self, cookie): self.headers = {'Cookie': cookie}
+    out = []
+    real_send, real_user_of = _tools.send, _tools.user_of
+    _tools.send = lambda h, code, body: out.append((code, body))
+    try:
+        _tools.user_of = lambda c: (_ for _ in ()).throw(RuntimeError('down'))
+        TH(f'{C}=tok').do_GET()
+        check('/api/tools 核对出错 → 503，不返回 login（页面不会跳去输密码）', out[-1][0] == 503 and out[-1][1].get('mode') != 'login')
+        _tools.user_of = lambda c: None
+        TH('').do_GET()
+        check('/api/tools 真没登录 → mode=login', out[-1][0] == 200 and out[-1][1]['mode'] == 'login' and not out[-1][1]['denied'])
+    finally:
+        _tools.send, _tools.user_of = real_send, real_user_of
+finally:
+    _rq.get, _auth.time.sleep = real_get, real_sleep
+
 # 2 每人一套数据
 db = LocalDB(':memory:'); A, B = Owned(db, 'U1'), Owned(db, 'U2')
 class Blob:

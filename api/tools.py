@@ -14,7 +14,8 @@ class handler(BaseHTTPRequestHandler):
             try:
                 u = user_of(self.headers.get('Cookie', ''))
             except Exception:
-                u = None; out['login_error'] = '暂时连不上 fuofuo.com 核对登录'
+                # 核对不了不等于没登录：别把人送去重新输密码，让页面过一会儿自己重试
+                return send(self, 503, {'error': '暂时连不上 fuofuo.com 核对登录，请稍后再试'})
             if not u or not has_full_access(u['role']):
                 out.update(mode='login', login=LOGIN_URL, denied=bool(u))
                 return send(self, 200, out)

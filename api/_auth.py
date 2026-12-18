@@ -31,12 +31,21 @@ def session_cookies(header):
     return '; '.join(sorted(out))
 
 
-def _ask(cookie):
+def _ask(cookie, tries=3):
+    """问 fuofuo.com 这个 cookie 是谁。连不上或出错就再试，最多 3 次（每次 4 秒，合计不超过接口的 15 秒上限）；都不行才报错（调用方回 503，不当成没登录）。"""
     import requests
-    r = requests.get(SESSION_URL, headers={'Cookie': cookie, 'Accept': 'application/json'}, timeout=8)
-    if r.status_code != 200:
-        raise RuntimeError(f'fuofuo.com 返回 {r.status_code}')
-    return (r.json() or {}).get('user')
+    last = None
+    for i in range(tries):
+        if i:
+            time.sleep(0.6 * i)
+        try:
+            r = requests.get(SESSION_URL, headers={'Cookie': cookie, 'Accept': 'application/json'}, timeout=4)
+            if r.status_code == 200:
+                return (r.json() or {}).get('user')
+            last = RuntimeError(f'fuofuo.com 返回 {r.status_code}')
+        except Exception as e:  # 超时、断网、返回的不是 JSON
+            last = e
+    raise last
 
 
 def user_of(header, ask=None):
