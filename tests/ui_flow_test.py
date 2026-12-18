@@ -47,10 +47,19 @@ try:
     ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/simple.html')
     cdp.wait(ws, "document.readyState==='complete'", 20); time.sleep(1)
     check('本机模式', cdp.ev(ws, 'MODE') == 'local', cdp.ev(ws, 'MODE'))
+    check('空白页隐藏结果和保存按钮', cdp.ev(ws, "$('resCard').hidden && !$('savePrompt').offsetWidth"))
+    for width in [320, 375, 768, 1280, 390]:
+        ws.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=True)
+        for expanded in [True, False]:
+            cdp.ev(ws, f"$('adv').open={str(expanded).lower()}")
+            check(f'{width}px 高级设置展开={expanded} 无横向溢出', cdp.ev(ws, 'document.documentElement.scrollWidth<=innerWidth'))
+        if width in (390, 1280):
+            shot(ws, f'empty_{width}')
+    ws.call('Emulation.setDeviceMetricsOverride', width=390, height=1400, deviceScaleFactor=2, mobile=True)
     cdp.ev(ws, 'loadDemo()'); cdp.wait(ws, 'S.photos.length===3', 20)
     cdp.ev(ws, "const t=$('prompt');t.value='二十秒，三幅图转景自然：河边小路，红叶山寺，海边日落';t.dispatchEvent(new Event('input'));1")
     time.sleep(1.5)
-    check('工具默认 AI 推荐，按钮写着看分镜', cdp.ev(ws, "$('toolsum').textContent") == '工具：AI 推荐' and '看分镜' in cdp.ev(ws, "$('go').textContent"))
+    check('工具默认 AI 推荐，显示比例和预览分镜', cdp.ev(ws, "$('toolsum').textContent") == 'AI 推荐模型 · 3:4' and '预览分镜' in cdp.ev(ws, "$('go').textContent"))
     check('看分镜前显示价格区间', '–' in cdp.ev(ws, "$('est').textContent"), cdp.ev(ws, "$('est').textContent"))
     shot(ws, '1_edit')
     cdp.ev(ws, "$('go').click();1")
@@ -59,7 +68,7 @@ try:
     check('分镜卡列出导演 skill（人物表演）', '人物表演' in cdp.ev(ws, "$('sbBody').textContent"))
     check('照片标签：有人物', cdp.ev(ws, "document.querySelectorAll('.chip .p-red').length") == 3)
     check('确认前没有提交任何视频', vid.calls == [])
-    check('流程条停在「确认分镜」', cdp.ev(ws, "document.querySelector('#steps .on').textContent") == '③ 确认分镜')
+    check('分镜标题显示「确认分镜」', cdp.ev(ws, "$('sbTitle').textContent") == '确认分镜')
     cdp.wait(ws, "!$('sbGo').disabled", 10)
     # 看完图后改设置：分镜卡的价格、段落立刻跟着变，不重新看图
     go = lambda: cdp.ev(ws, "$('sbGo').textContent")
@@ -141,6 +150,9 @@ try:
     cdp.ev(ws, "document.querySelector('[data-fix]').scrollIntoView();1"); time.sleep(.3); shot(ws, '9_fix')
     cdp.ev(ws, "document.querySelector('[data-fixedit]').click();document.querySelector('[data-fixp]').value+=' MORE GOLD LIGHT';document.querySelector('[data-fixedit]').click();1")
     check('自己改的字也标成“新加的”', cdp.ev(ws, "[...document.querySelectorAll('[data-dfbox] ins')].some(x=>x.textContent.includes('MORE GOLD LIGHT'))"))
+    cdp.ev(ws, "renderJob(CUR);1")
+    check('刷新结果后保留手改内容和高亮', cdp.ev(ws, "document.querySelector('[data-fixp]').value.includes('MORE GOLD LIGHT') && [...document.querySelectorAll('[data-dfbox] ins')].some(x=>x.textContent.includes('MORE GOLD LIGHT'))"))
+    cdp.wait(ws, "!document.querySelector('[data-fixgo]').disabled", 10)
     d = json.loads(cdp.ev(ws, '''JSON.stringify((()=>{const t=document.createElement('div');t.innerHTML=diffHtml("ACTION\\nThe monk turns fast and walks to the pond.\\nSame line.\\nLIGHT\\nWarm sun.","ACTION\\nThe monk turns slowly and walks to the pond.\\nSame line.\\nLIGHT\\nWarm sun.\\nNew line <i>x</i>.");
       return {ins:[...t.querySelectorAll('ins')].map(x=>x.textContent),del:[...t.querySelectorAll('del')].map(x=>x.textContent),txt:t.textContent,tag:!!t.querySelector('i')}})())'''))
     check('对比：只标出变了的词和新加的行', d['ins'] == ['slowly', 'New line <i>x</i>.'] and d['del'] == ['fast'] and '改了 2 处' in d['txt'] and not d['tag'], str(d))

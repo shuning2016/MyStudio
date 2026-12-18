@@ -1,6 +1,6 @@
 // MyAIS Studio Service Worker
 // 页面：网络优先、离线回退缓存；图标/示例图：缓存优先；接口、视频、生成结果：永远走网络、不缓存。
-const VERSION = 'v15-2026-12-18-my-issues-diff';
+const VERSION = 'v16-2026-12-18-simple-flow';
 const CACHE = 'mystudio-' + VERSION;
 const SHELL = ['/simple.html', '/studio.html', '/library.html', '/lib.js', '/lib.css', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/apple-touch-icon.png',
