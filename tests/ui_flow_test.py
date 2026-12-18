@@ -122,8 +122,16 @@ try:
     check('没勾选时按钮不能点', cdp.ev(ws, "document.querySelector('[data-fixopen]').disabled"))
     cdp.ev(ws, "document.querySelector('[data-iss=\"0,0\"]').closest('details').open=true;document.querySelector('[data-iss=\"0,0\"]').click();document.querySelector('[data-iss=\"0,1\"]').click();document.querySelector('.rv [data-iss]').closest('.rv').scrollIntoView();1")
     check('勾两条 → 按钮写明条数', '2 条' in cdp.ev(ws, "document.querySelector('[data-fixopen]').textContent")); time.sleep(.3); shot(ws, '7_pick')
+    # 自己加一条：取视频当前位置
+    cdp.ev(ws, "document.querySelector('#results video').currentTime=3;1"); cdp.wait(ws, "document.querySelector('#results video').currentTime>=3", 5)
+    cdp.ev(ws, "document.querySelector('[data-addiss]').click();1")
+    check('加问题时自动带上视频现在的位置和所在段', cdp.ev(ws, "document.querySelector('[data-issform] [data-t]').value+'|'+document.querySelector('[data-issform] [data-s]').value") == '3.0|1')
+    cdp.ev(ws, "document.querySelector('[data-issform] [data-d]').value='转身太快 <b>看不清</b>';document.querySelector('[data-issform]').scrollIntoView({block:'center'});1"); time.sleep(.2); shot(ws, '7b_add')
+    cdp.ev(ws, "document.querySelector('[data-issform] [data-ok]').click();1")
+    check('加上后自动勾选，按钮变成 3 条，文字不当网页代码', cdp.wait(ws, "document.querySelector('[data-fixopen]')?.textContent.includes('3 条')", 10) and cdp.ev(ws, "document.querySelector('.mine').textContent.includes('<b>看不清</b>')"))
+    cdp.ev(ws, "document.querySelector('.mine').scrollIntoView({block:'center'});1"); time.sleep(.2); shot(ws, '7c_mine')
     cdp.ev(ws, "document.querySelector('[data-fixopen]').click();1")
-    check('对话框只带有问题的第 2 段，勾选带过来，两个价格都有', cdp.wait(ws, "!$('rdWrite').disabled", 10) and cdp.ev(ws, "document.querySelectorAll('#rdDlg [data-k]:checked').length") == 2
+    check('对话框只带有问题的第 2 段，勾选带过来，两个价格都有', cdp.wait(ws, "!$('rdWrite').disabled", 10) and cdp.ev(ws, "document.querySelectorAll('#rdDlg [data-k]:checked').length") == 3
           and '第 2 段' in cdp.ev(ws, "document.querySelector('#rdBody h2').textContent") and '$' in cdp.ev(ws, "$('rdWrite').textContent+$('rdGo').textContent"))
     cdp.ev(ws, "document.querySelectorAll('#rdDlg [data-k]').forEach(c=>c.click());1"); time.sleep(.6)
     check('全不选、也没写要求 → 两个按钮都锁住', cdp.ev(ws, "$('rdWrite').disabled&&$('rdGo').disabled"))
@@ -131,6 +139,15 @@ try:
     cdp.ev(ws, "$('rdWrite').click();1")
     check('新提示词写好、可以改，还没重做视频', cdp.wait(ws, "!!document.querySelector('[data-fixp]')&&!document.querySelector('[data-fixgo]').disabled", 60) and len(vid.calls) == n0)
     cdp.ev(ws, "document.querySelector('[data-fix]').scrollIntoView();1"); time.sleep(.3); shot(ws, '9_fix')
+    cdp.ev(ws, "document.querySelector('[data-fixedit]').click();document.querySelector('[data-fixp]').value+=' MORE GOLD LIGHT';document.querySelector('[data-fixedit]').click();1")
+    check('自己改的字也标成“新加的”', cdp.ev(ws, "[...document.querySelectorAll('[data-dfbox] ins')].some(x=>x.textContent.includes('MORE GOLD LIGHT'))"))
+    d = json.loads(cdp.ev(ws, '''JSON.stringify((()=>{const t=document.createElement('div');t.innerHTML=diffHtml("ACTION\\nThe monk turns fast and walks to the pond.\\nSame line.\\nLIGHT\\nWarm sun.","ACTION\\nThe monk turns slowly and walks to the pond.\\nSame line.\\nLIGHT\\nWarm sun.\\nNew line <i>x</i>.");
+      return {ins:[...t.querySelectorAll('ins')].map(x=>x.textContent),del:[...t.querySelectorAll('del')].map(x=>x.textContent),txt:t.textContent,tag:!!t.querySelector('i')}})())'''))
+    check('对比：只标出变了的词和新加的行', d['ins'] == ['slowly', 'New line <i>x</i>.'] and d['del'] == ['fast'] and '改了 2 处' in d['txt'] and not d['tag'], str(d))
+    pair = Path('/tmp/mvtest/pair.json')
+    if pair.exists():   # 有真实改写样本时截图看效果
+        cdp.ev(ws, "window._b=document.querySelector('[data-dfbox]').innerHTML;const[a,b]=" + pair.read_text() + ";document.querySelector('[data-dfbox]').innerHTML=diffHtml(a,b);bindDiff(document);document.querySelector('[data-fix]').scrollIntoView();1"); time.sleep(.3); shot(ws, '9b_real')
+        print('   真实样本：', cdp.ev(ws, "document.querySelector('[data-dfbox]').textContent.slice(0,40)"))
     cdp.ev(ws, "document.querySelector('[data-fixp]').value+=' USER EDIT';document.querySelector('[data-fixgo]').click();1")
     check('用改过的提示词重做', cdp.wait(ws, "CUR.status==='done'&&CUR.tasks[0].segs[1].takes.length===3&&!CUR.tasks[0].fix", 90) and vid.calls[-1]['prompt'].endswith('USER EDIT') and len(vid.calls) == n0 + 1)
     cdp.wait(ws, "document.querySelector('#results').textContent.includes('版本3')", 10)

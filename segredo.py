@@ -12,6 +12,7 @@ from pathlib import Path
 from _compass import is_draft
 from _redo import BUSY, MODES, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC
+import skillbook
 from pipeline import frame_at, last_frame, mix_music, nearest_ratio, probe, stitch
 
 SEG_TIMEOUT_S = 90 * 60
@@ -19,9 +20,10 @@ ERROR_TIMEOUT_S = 24 * 3600
 
 
 class Redo:
-    def __init__(self, *, base, token, submit, check, get, planner, publish, outdir, share=None, unshare=None,
+    def __init__(self, *, base, token, submit, check, get, planner, publish, outdir, share=None, unshare=None, skills_of=lambda: [],
                  log=print, check_s=15, sleep=time.sleep):
         """share(字节)->公网链接（Seedance 只改几秒时要把原片交给它）；unshare(链接) 用完删掉。"""
+        self.skills_of = skills_of   # 用户从素材库选的 skill，重做时也要带上
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
         self.planner, self.publish, self.out = planner, publish, Path(outdir)
         self.share, self.unshare, self.log, self.check_s, self.sleep = share, unshare, log, check_s, sleep
@@ -95,12 +97,15 @@ class Redo:
         """带上原来的提示词和要改的问题，让导演模型只重写这一段。"""
         first, last, prev, nxt = anchors; s = t['segs'][i]
         seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=dur, beat=s.get('beat') or '')
-        ppl = any(p.get('people') for p in (job['params'].get('storyboard') or {}).get('photos') or [])
-        caps = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl),
-                dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl)]
+        photos = (job['params'].get('storyboard') or {}).get('photos') or []
+        ppl = any(p.get('people') for p in photos); chars = skillbook.has_characters(photos)   # 首尾帧是截图，有没有角色沿用看图的结论
+        caps = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl, characters=chars),
+                dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl, characters=chars)]
         imgs = [first] + ([last] if last else [])
         sb = dict((job['params'].get('storyboard') or {}), photos=caps[:len(imgs)])
-        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', revise={'redo': dict(prompt=prompt_of(s)[:7000], note=note)})
+        extra = self.skills_of()
+        self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra)
+        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=prompt_of(s)[:7000], note=note)})
         return prompts['redo']
 
     def _write_prompts(self, job, t, fix, save):
@@ -110,7 +115,8 @@ class Redo:
         try:
             for x in fix['items']:
                 if not x.get('prompt'):
-                    x['prompt'] = self._compile(job, t, x['seg'], tool, x['dur'], x['note'], self._anchors(t, x['seg'])); save()
+                    x['old'] = prompt_of(t['segs'][x['seg']])   # 页面拿它标出改了哪里
+                    x['prompt'] = self._compile(job, t, x['seg'], tool, x['dur'], x['note'], self._anchors(t, x['seg'])); fix['skills_used'] = self.used; save()
             fix['status'] = 'ready'
         except Exception as e:
             fix.update(status='failed', error=f'新提示词没写成，没有提交视频：{str(e)[:200]}')

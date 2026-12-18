@@ -285,6 +285,7 @@ class Worker:
         r = Redo(base=self.base, token=self.token, submit=self.submit, check=self.check, get=self.get, planner=self.planner,
                  publish=self.pipe.publish, outdir=self.out, log=self.log, check_s=self.check_s,
                  share=self.share or share_with(self.blob),
+                 skills_of=lambda: self.skills_of(job['params']),
                  unshare=self.unshare or (lambda u: self.blob.delete([u])))
         job['status'] = 'redoing'
         r.run(job, save=lambda: self.save(job))
@@ -350,7 +351,8 @@ class Worker:
                     x['prompt_en'] = prompts[x['key']]
                     if problems.get(x['key']):
                         x['prompt_lint'] = problems[x['key']]
-                t['skills'] = [d['name'] for d in sb.get('skills') or []]
+                t['skills_used'] = self.planner.skills_for(job['prompt'], sb.get('photos'), len(images or []), self.skills_of(p))
+                t['skills'] = [d['name'] for d in t['skills_used']]
             self.log('导演提示词写好', job['id'], tool, f'{len(prompts)} 段', f'{len(problems)} 段仍有小问题' if problems else '全部过检')
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
         if todo:

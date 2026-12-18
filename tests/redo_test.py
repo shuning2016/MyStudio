@@ -114,6 +114,14 @@ check('新版本和原片都有预览链接', all(x.get('url') for x in s0['take
 check('重做费用单独记账', t.get('usd_redo') == 0.5, str(t.get('usd_redo')))
 check('有新版本就重新复核', j['params']['ai_usage'][-1]['step'] == '成片复核')
 
+calls = []
+w.library = type('L', (), {'skill': lambda self, i: (calls.append(i), ('我的镜头规则', 'MY OWN SKILL TEXT'))[1]})()
+jj = read_job(db, jid); jj['params']['skill_assets'] = [{'id': 'sk1', 'name': '我的镜头规则'}]
+db.q('UPDATE MyVideoJob SET params=? WHERE id=?', [json.dumps(jj['params']), jid])
+R(db, jid, op='prompts', segs=[0], mode='kling', note='x'); drain(w); fx = read_job(db, jid)['tasks'][0]['fix']
+check('重做时也带上从素材库自选的 skill', calls and 'MY OWN SKILL TEXT' in ai.texts[-1] and any(x['name'] == '我的镜头规则' for x in fx['skills_used']), str(fx)[:200])
+R(db, jid, op='drop_fix'); j = read_job(db, jid)
+
 # 3 换回原片：免费，不提交、不复核
 n0 = len(vid.full); u0 = len(j['params']['ai_usage'])
 R(db, jid, op='pick', seg=0, take=0); drain(w)

@@ -171,6 +171,16 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
 .rv input[type=checkbox]:checked,#rdDlg input[type=checkbox]:checked{background:var(--red);border-color:var(--red)}
 .rv input[type=checkbox]:checked::after,#rdDlg input[type=checkbox]:checked::after{content:'✓';color:#fff;font-size:13px}
 .rv textarea{min-height:170px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.5;margin-top:4px}
+.mine{border-top:2px solid var(--g1);margin-top:6px;padding-top:6px}
+.addiss{border:2px dashed var(--teal);border-radius:12px;background:#fff;padding:8px 10px;margin-top:6px}
+.addiss select,.addiss input{border:2px solid var(--line);border-radius:10px;padding:6px 8px;font-size:15px;font-family:var(--body);color:var(--ink);background:#fff}
+.addiss input{width:76px}.rv .addiss textarea{min-height:60px;font-family:var(--body);font-size:14px}
+.df{border:2px solid var(--line);border-radius:12px;background:#fff;padding:8px 10px;margin-top:4px;max-height:420px;overflow:auto;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.df p{min-height:.6em;margin:0}.df ins{background:#CFE8E3;color:var(--ink);text-decoration:none;border-radius:4px;padding:1px 2px;font-weight:700}
+.df del{background:var(--c-soft);color:var(--red-d);border-radius:4px;padding:1px 2px}
+.df .eq{display:none}.df .fold{display:block;color:var(--g6);font-family:var(--body);font-size:12px;padding:2px 0}
+.df.all .eq{display:block}.df.all .fold{display:none}
+.key{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:4px}.key ins{background:#CFE8E3;text-decoration:none;border-radius:4px;padding:0 4px}.key del{background:var(--c-soft);color:var(--red-d);border-radius:4px;padding:0 4px}
 .btn-s{padding:6px 14px;font-size:13px}
 .modes button:disabled{opacity:.55}
 .modes{display:grid;gap:6px;margin-top:6px}
@@ -638,7 +648,7 @@ function renderJob(j){
       ${t.video?`<button class="linkbtn tiny" data-save="${ti}">存进素材库</button>`:''}${hdHtml(j,t,ti)}${reviewHtml(j,t,ti)}${fixHtml(j,t,ti)}${segsHtml(j,t,ti)}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
-      ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>查看发给模型的提示词${t.skills?.length?'（'+t.skills.map(x=>SKN[x]||x).join(' · ')+'）':''}</summary>${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div><pre>${esc(promptOf(x))}</pre>`).join('')}</details>`:''}</div></div>`}).join('');
+      ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>查看发给模型的提示词${t.skills?.length?'（'+t.skills.map(x=>SKN[x]||x).join(' · ')+'）':''}</summary>${skillsHtml(t.skills_used)}${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div>${x.pick&&x.prompt_en&&takeOf(x)?.prompt?'<div class="tiny muted">和原片的提示词相比：</div>'+diffHtml(x.prompt_en,promptOf(x)):`<pre>${esc(promptOf(x))}</pre>`}`).join('')}</details>`:''}</div></div>`}).join('');
   $('results').querySelectorAll('[data-redo]').forEach(b=>b.onclick=()=>{const[ti,i]=b.dataset.redo.split(',').map(Number);openRedo(j,ti,[i]);});
   bindJob(j);
   $('results').querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{const[ti,i,k]=b.dataset.pick.split(',').map(Number);
@@ -651,7 +661,7 @@ const TKS={queued:'排队中',submitting:'提交中',running:'生成中',failed:
 const RB=j=>['redo_queued','redoing'].includes(j.status);
 function segsHtml(j,t,ti){
   if(t.status!=='done'||!(t.segs||[]).length) return '';
-  let a=0; const busy=RB(j), iss=t.review?.issues||[];
+  let a=0; const busy=RB(j), iss=allIss(t);
   const rows=t.segs.map((s,i)=>{const tk=s.takes||[{label:'原片',status:'done'}], pk=s.pick||0, d=+(tk[pk]?.dur||s.duration), from=a; a+=d;
     const mine=iss.filter(x=>+x.seg===i+1), hi=mine.some(x=>x.severity==='high');
     return `<div class="segv"><div class="hd"><b>第 ${i+1} 段</b><span class="muted">${from.toFixed(1)}–${a.toFixed(1)} 秒</span>
@@ -671,16 +681,16 @@ const picks=(j,ti)=>{const k=j.id+':'+ti;if(!PICKS.has(k))PICKS.set(k,new Set())
 const can=()=>['local','relay'].includes(MODE);
 /* 重做一段或几段：勾选问题 → 先让 AI 写好新提示词看一眼（或直接重做） */
 function openRedo(j,ti,segs){
-  const t=j.tasks[ti], sb=j.params?.storyboard||{}, ppl=(sb.photos||[]).some(p=>p.people), iss=t.review?.issues||[], pre=picks(j,ti), one=segs.length===1;
+  const t=j.tasks[ti], sb=j.params?.storyboard||{}, ppl=(sb.photos||[]).some(p=>p.people), iss=allIss(t), pre=picks(j,ti), one=segs.length===1;
   const dur=s=>+(takeOf(s)?.dur||s.duration), from=i=>t.segs.slice(0,i).reduce((a,x)=>a+dur(x),0);
-  const of=i=>iss.map((x,k)=>({...x,k})).filter(x=>+x.seg===i+1);
-  const on=new Set(segs.flatMap(i=>{const m=of(i),c=m.filter(x=>pre.has(x.k));return (c.length||!one?c:m).map(x=>x.k);}));
-  const d=dur(t.segs[segs[0]]), m0=of(segs[0]).find(x=>on.has(x.k)), cur=takeOf(t.segs[segs[0]])?.tool||t.tool;
+  const of=i=>iss.filter(x=>x.seg===i+1);
+  const on=new Set(segs.flatMap(i=>{const m=of(i),c=m.filter(x=>pre.has(x.k));return (c.length||!one?c:m.filter(x=>!x.used)).map(x=>x.k);}));
+  const d=dur(t.segs[segs[0]]), m0=of(segs[0]).find(x=>on.has(x.k)&&x.t!=null), cur=takeOf(t.segs[segs[0]])?.tool||t.tool;
   const R={mode:MODES.some(m=>m[0]===cur)?cur:ppl?'kling':'veo',start:m0?Math.max(0,Math.round((m0.t-from(segs[0])-1)*10)/10):0,end:0};
   R.end=Math.min(d,Math.round((R.start+2.5)*10)/10);
   $('rdBody').innerHTML=`<h2 style="font-size:17px">重做第 ${segs.map(i=>i+1).join('、')} 段</h2>
     <p class="tiny muted">其余各段不动：新版本的开头接上一段的结尾、结尾接下一段的开头。原来的版本会留着，随时可以换回去。</p>
-    ${segs.map(i=>`<div class="rv tiny"><b>第 ${i+1} 段</b>（${from(i).toFixed(1)}–${(from(i)+dur(t.segs[i])).toFixed(1)} 秒）${of(i).length?'：勾选要改的':''}<ul class="ck">${of(i).map(x=>`<li><label><input type="checkbox" data-k="${x.k}" ${on.has(x.k)?'checked':''}><span>${+x.t} 秒：${esc(x.desc)}<span class="fix" style="display:block">改法：${esc(x.fix)}</span></span></label></li>`).join('')}</ul></div>`).join('')}
+    ${segs.map(i=>`<div class="rv tiny"><b>第 ${i+1} 段</b>（${from(i).toFixed(1)}–${(from(i)+dur(t.segs[i])).toFixed(1)} 秒）${of(i).length?'：勾选要改的':''}<ul class="ck">${of(i).map(x=>`<li><label><input type="checkbox" data-k="${x.k}" ${on.has(x.k)?'checked':''}><span>${x.mine?'<span class="pill p-teal">我加的</span> ':''}${x.t!=null?x.t+' 秒':'整段'}：${esc(x.desc)}${x.fix?`<span class="fix" style="display:block">改法：${esc(x.fix)}</span>`:''}</span></label></li>`).join('')}</ul></div>`).join('')}
     <label>补充要求 <span class="muted">（勾选了问题可以不写）</span></label><textarea id="rdNote" placeholder="例如：人数保持十位以上，镜头从侧面拍"></textarea>
     <label>用哪个模型</label><div class="modes" id="rdModes"></div>
     <div id="rdRange" hidden><label>只改这一段的第几秒到第几秒（这一段共 ${d.toFixed(1)} 秒）</label>
@@ -691,7 +701,7 @@ function openRedo(j,ti,segs){
   const draw=()=>{$('rdModes').innerHTML=MODES.filter(m=>one||m[0]!=='seedance_edit').map(([k,n,tip])=>`<button class="${R.mode===k?'on':''}" data-m="${k}"><b>${n}</b>${k===cur?' <span class="pill p-teal" style="display:inline-block">推荐：和现在同一个模型，画风最一致</span>':''}<span>${tip}</span></button>`).join('');
     $('rdModes').querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{R.mode=b.dataset.m;draw();quote();});const e=R.mode==='seedance_edit';$('rdRange').hidden=!e;$('rdWrite').hidden=e;};
   let seq=0,Q=null;
-  const req=()=>({id:j.id,n:ti,segs:active(),mode:R.mode,issues:[...on].filter(k=>active().includes(+iss[k].seg-1)),note:$('rdNote').value.trim(),start:+$('rdA').value,end:+$('rdB').value});
+  const req=()=>({id:j.id,n:ti,segs:active(),mode:R.mode,issues:[...on].filter(k=>active().includes(iss.find(x=>x.k===k).seg-1)),note:$('rdNote').value.trim(),start:+$('rdA').value,end:+$('rdB').value});
   async function quote(){const n=++seq;Q=null;$('rdGo').disabled=$('rdWrite').disabled=true;$('rdQ').className='hint';$('rdQ').textContent='计算费用…';
     const r=req(); if(!r.segs.length){$('rdQ').textContent='先勾选至少一条要改的问题，或者写一句补充要求';return;}
     try{const q=await api('/api/redo',{op:'quote',...r});if(n!==seq)return;Q=q;const e=q.mode==='seedance_edit';
@@ -701,7 +711,7 @@ function openRedo(j,ti,segs){
     catch(e){if(n!==seq)return;$('rdQ').className='warn';$('rdQ').textContent=e.message;}}
   const later=()=>{clearTimeout(quote.t);seq++;$('rdGo').disabled=$('rdWrite').disabled=true;quote.t=setTimeout(quote,300);};
   $('rdA').oninput=$('rdB').oninput=$('rdNote').oninput=later;
-  $('rdBody').querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{c.checked?on.add(+c.dataset.k):on.delete(+c.dataset.k);later();});
+  $('rdBody').querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{c.checked?on.add(issKey(c.dataset.k)):on.delete(issKey(c.dataset.k));later();});
   $('rdX').onclick=()=>$('rdDlg').close();
   const go=op=>async()=>{if(!Q)return;const q=Q;$('rdGo').disabled=$('rdWrite').disabled=true;
     try{await api('/api/redo',{op,...req(),expect:op==='prompts'?q.write_usd:q.usd});PICKS.delete(j.id+':'+ti);$('rdDlg').close();watch(j.id);}catch(e){alert(e.message);quote();}};
@@ -712,10 +722,10 @@ function openRedo(j,ti,segs){
 function fixHtml(j,t,ti){
   const x=t.fix;if(!x)return '';
   if(x.status==='failed')return `<div class="warn">${esc(x.error||'新提示词没写成')} <button class="linkbtn tiny" data-fixdrop="${ti}">知道了</button></div>`;
-  if(x.status!=='ready')return `<div class="rv tiny"><b>AI 正在按你选的问题重写提示词…</b> 每段约 1 分钟，写好后给你看，还不会重做视频。</div>`;
-  return `<div class="rv tiny" data-fix="${ti}"><b style="font-size:14px">新提示词写好了</b> <span class="pill p-teal">${esc(x.name)}</span><div class="muted">还没有重做视频。可以直接改下面的文字。</div>
-    ${x.items.map(it=>`<div style="margin-top:8px"><b>第 ${it.seg+1} 段 · ${it.dur} 秒</b><div class="fix" style="white-space:pre-line">${esc(it.note)}</div><textarea data-fixp="${it.seg}">${esc(it.prompt)}</textarea>
-      <details class="pr"><summary>对照原来的提示词</summary><pre>${esc(promptOf(t.segs[it.seg]))}</pre></details></div>`).join('')}
+  if(x.status!=='ready')return `<div class="rv tiny"><b>AI 正在按你选的问题重写提示词…</b> 每段约 1–2 分钟，写好后给你看，还不会重做视频。</div>`;
+  return `<div class="rv tiny" data-fix="${ti}"><b style="font-size:14px">新提示词写好了</b> <span class="pill p-teal">${esc(x.name)}</span><div class="muted">还没有重做视频。先看改了哪里，不满意可以自己再改。</div><div class="key"><ins>新加的</ins><del>删掉的</del></div>${skillsHtml(x.skills_used)}
+    ${x.items.map(it=>`<div style="margin-top:8px"><b>第 ${it.seg+1} 段 · ${it.dur} 秒</b><div class="fix" style="white-space:pre-line">${esc(it.note)}</div><div data-dfbox="${it.seg}">${diffHtml(it.old??promptOf(t.segs[it.seg]),it.prompt)}</div><textarea data-fixp="${it.seg}" hidden>${esc(it.prompt)}</textarea>
+      <button class="linkbtn tiny" data-fixedit="${it.seg}">我来改文字</button></div>`).join('')}
     <div class="muted" data-fixq style="margin-top:6px">计算费用…</div>
     <div class="bar"><button class="btn btn-main btn-s" data-fixgo disabled>用新提示词重做</button><button class="linkbtn tiny" data-fixdrop="${ti}">不要了</button></div></div>`;
 }
@@ -754,24 +764,105 @@ function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
   const R=$('results'), each=(s,f)=>R.querySelectorAll(s).forEach(f), busy=RB(j);
   each('[data-hd]',b=>b.onclick=()=>{const[ti,k]=b.dataset.hd.split(',');openHd(j,+ti,k);});
   each('[data-view]',b=>b.onclick=()=>{const[ti,v]=b.dataset.view.split(',');VIEW.set(j.id+':'+ti,v==='orig'?v:+v);renderJob(CUR?.id===j.id?CUR:j);});
-  const tally=ti=>{const n=picks(j,ti).size,b=R.querySelector(`[data-fixopen="${ti}"]`);if(b){b.disabled=!n||busy;b.textContent=n?`按选中的 ${n} 条改提示词、重做`:'勾选要改的问题';}};
-  each('[data-iss]',c=>{const[ti,k]=c.dataset.iss.split(',').map(Number);c.onchange=()=>{c.checked?picks(j,ti).add(k):picks(j,ti).delete(k);tally(ti);};});
-  each('[data-fixopen]',b=>{const ti=+b.dataset.fixopen;tally(ti);b.onclick=()=>openRedo(j,ti,[...new Set([...picks(j,ti)].map(k=>+j.tasks[ti].review.issues[k].seg-1))].sort((a,c)=>a-c));});
+  const tally=ti=>{const live=new Set(allIss(j.tasks[ti]).map(x=>x.k));picks(j,ti).forEach(k=>live.has(k)||picks(j,ti).delete(k));const n=picks(j,ti).size,b=R.querySelector(`[data-fixopen="${ti}"]`);if(b){b.disabled=!n||busy;b.textContent=n?`按选中的 ${n} 条改提示词、重做`:'勾选要改的问题';}};
+  each('[data-iss]',c=>{const[a,b]=c.dataset.iss.split(','),ti=+a,k=issKey(b);c.onchange=()=>{c.checked?picks(j,ti).add(k):picks(j,ti).delete(k);tally(ti);};});
+  each('[data-fixopen]',b=>{const ti=+b.dataset.fixopen;tally(ti);b.onclick=()=>openRedo(j,ti,[...new Set([...picks(j,ti)].map(k=>allIss(j.tasks[ti]).find(x=>x.k===k).seg-1))].sort((a,c)=>a-c));});
   each('[data-fixdrop]',b=>b.onclick=async()=>{if(j.tasks[+b.dataset.fixdrop].fix.status==='ready'&&!confirm('不要这份新提示词了？写它的钱不会退。'))return;try{await api('/api/redo',{op:'drop_fix',id:j.id,n:+b.dataset.fixdrop});watch(j.id);}catch(e){alert(e.message);}});
-  each('[data-fix]',box=>{const ti=+box.dataset.fix,x=j.tasks[ti].fix,go=box.querySelector('[data-fixgo]'),line=box.querySelector('[data-fixq]');let q=null;
+  bindDiff(R);
+  each('[data-addiss]',b=>b.onclick=()=>openIssue(j,+b.dataset.addiss));
+  each('[data-deliss]',b=>b.onclick=async e=>{e.preventDefault();const[ti,id]=b.dataset.deliss.split(',');if(!confirm('删掉这条？'))return;try{await api('/api/redo',{op:'issue_del',id:j.id,n:+ti,issue:id});picks(j,+ti).delete(id);watch(j.id);}catch(x){alert(x.message);}});
+  each('[data-fix]',box=>{box.querySelectorAll('[data-fixedit]').forEach(b=>b.onclick=()=>{const k=b.dataset.fixedit,a=box.querySelector(`[data-fixp="${k}"]`),d=box.querySelector(`[data-dfbox="${k}"]`);
+      a.hidden=!a.hidden;d.hidden=!a.hidden;b.textContent=a.hidden?'我来改文字':'改好了，看变化';if(a.hidden){const it=j.tasks[+box.dataset.fix].fix.items.find(y=>y.seg===+k);d.innerHTML=diffHtml(it.old??promptOf(j.tasks[+box.dataset.fix].segs[+k]),a.value);bindDiff(d);}else a.focus();});
+    const ti=+box.dataset.fix,x=j.tasks[ti].fix,go=box.querySelector('[data-fixgo]'),line=box.querySelector('[data-fixq]');let q=null;
     api('/api/redo',{op:'quote',fix:true,id:j.id,n:ti,segs:x.items.map(i=>i.seg),mode:x.mode}).then(r=>{q=r;line.innerHTML=`视频 ${r.dur} 秒 ${money(r.video_usd)} + AI 复核 ${money(r.review_usd)}${r.notes.map(y=>'<br>· '+esc(y)).join('')}`;go.textContent=`用新提示词重做 · ${money(r.usd)}`;go.disabled=!can()||busy;}).catch(e=>{line.textContent=e.message;});
     go.onclick=async()=>{go.disabled=true;const prompts={};box.querySelectorAll('[data-fixp]').forEach(a=>prompts[a.dataset.fixp]=a.value);
       try{await api('/api/redo',{op:'redo_fix',id:j.id,n:ti,prompts,expect:q.usd});watch(j.id);}catch(e){alert(e.message);go.disabled=false;}};});
 }
 const VD={good:['没发现明显问题','p-teal'],minor:['有小瑕疵','p-grey'],redo:['建议重做部分段落','p-red']};
+/* 问题 = AI 看出的（键是下标）+ 用户自己加的（键是编号 u…）；t 是整条视频的第几秒，没有就是整段 */
+const issKey=k=>/^\d+$/.test(k)?+k:k, segDur=s=>+(takeOf(s)?.dur||s.duration), segFrom=(t,i)=>t.segs.slice(0,i).reduce((a,x)=>a+segDur(x),0);
+function allIss(t){
+  return [...(t.my_issues||[]).map(x=>({...x,k:x.id,mine:true,seg:x.seg+1,t:x.at==null?null:+(segFrom(t,x.seg)+x.at).toFixed(1)})),
+    ...(t.review?.issues||[]).map((x,k)=>({...x,k,seg:+x.seg,t:+x.t}))];
+}
 function reviewHtml(j,t,ti){
   if(t.reviewing) return '<div class="rv tiny muted">AI 正在逐帧复核成片…（视频已经可以看）</div>';
-  const r=t.review; if(!r) return '';
-  if(r.error) return `<div class="rv tiny muted">AI 复核没做成：${esc(r.error)}（不影响视频）</div>`;
-  const[n,c]=VD[r.verdict]||VD.minor;
-  return `<div class="rv tiny"><b>AI 复核</b> <span class="pill ${c}">${n}</span><div>${esc(r.summary)}</div>${r.issues.length?`<details class="pr" ${r.verdict==='redo'||picks(j,ti).size?'open':''}><summary>看 ${r.issues.length} 个问题，勾选要改的</summary><ul class="ck">${r.issues.map((x,k)=>
-    `<li><label><input type="checkbox" data-iss="${ti},${k}" ${picks(j,ti).has(k)?'checked':''}><span><b>第 ${+x.seg} 段 ${+x.t} 秒</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}<span class="fix" style="display:block">改法：${esc(x.fix)}</span></span></label></li>`).join('')}</ul>
-    <button class="btn btn-main btn-s" data-fixopen="${ti}" style="margin:4px 0 8px" disabled>勾选要改的问题</button></details>`:''}<div class="muted">按抽帧看的，看不出动作是否流畅，以你自己看为准。</div></div>`;
+  if(t.status!=='done'||!(t.segs||[]).length) return '';
+  const r=t.review, iss=allIss(t), ai=iss.filter(x=>!x.mine), my=iss.filter(x=>x.mine), busy=RB(j);
+  const[n,c]=VD[r?.verdict]||VD.minor;
+  const li=x=>`<li><label><input type="checkbox" data-iss="${ti},${x.k}" ${picks(j,ti).has(x.k)?'checked':''}><span style="flex:1"><b>第 ${x.seg} 段 ${x.t!=null?x.t+' 秒':'整段'}</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}${x.used?` <span class="pill p-grey">已交给版本${+x.used}</span>`:''}${x.fix?`<span class="fix" style="display:block">改法：${esc(x.fix)}</span>`:''}</span>${x.mine&&!busy?`<button class="linkbtn tiny" data-deliss="${ti},${x.k}">删掉</button>`:''}</label></li>`;
+  return `<div class="rv tiny">${!r?'<b>哪里要改</b>':r.error?`<b>AI 复核</b> <span class="muted">没做成：${esc(r.error)}（不影响视频）</span>`:`<b>AI 复核</b> <span class="pill ${c}">${n}</span><div>${esc(r.summary)}</div>`}
+    ${ai.length?`<details class="pr" ${r.verdict==='redo'||my.length||picks(j,ti).size?'open':''}><summary>看 ${ai.length} 个问题，勾选要改的</summary><ul class="ck">${ai.map(li).join('')}</ul></details>`:''}
+    ${my.length?`<div class="mine"><b>我看出的问题</b><ul class="ck">${my.map(li).join('')}</ul></div>`:''}
+    <div data-issform="${ti}"></div>
+    <div class="bar" style="margin-top:6px"><button class="btn btn-sub btn-s" data-addiss="${ti}" ${busy?'disabled':''}>＋ 加上我看出的问题</button>${iss.length?`<button class="btn btn-main btn-s" data-fixopen="${ti}" disabled>勾选要改的问题</button>`:''}</div>
+    ${r&&!r.error?'<div class="muted" style="margin-top:6px">AI 是按抽帧看的，看不出动作是否流畅，以你自己看为准。</div>':''}</div>`;
+}
+function openIssue(j,ti){ // 用户自己加一条：默认取视频现在停在的位置
+  const t=j.tasks[ti], box=$('results').querySelector(`[data-issform="${ti}"]`), v=box.closest('.res').querySelector('video');
+  if(box.firstChild){box.innerHTML='';return;}
+  box.innerHTML=`<div class="addiss"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select data-s>${t.segs.map((s,i)=>`<option value="${i}">第 ${i+1} 段（${segFrom(t,i).toFixed(1)}–${(segFrom(t,i)+segDur(s)).toFixed(1)} 秒）</option>`).join('')}</select>
+      视频第 <input data-t inputmode="decimal" placeholder="整段"> 秒 <button class="linkbtn tiny" data-now>用视频现在的位置</button></div>
+    <textarea data-d maxlength="300" placeholder="哪里不对、想改成什么样。例如：菩萨转身太快，想慢一点" style="margin-top:6px"></textarea>
+    <div class="muted">秒数留空 = 整段都有这个问题</div>
+    <div class="bar" style="margin-top:6px"><button class="btn btn-main btn-s" data-ok>加上</button><button class="linkbtn tiny" data-no>取消</button></div></div>`;
+  const q=s=>box.querySelector(s), end=segFrom(t,t.segs.length), segAt=x=>{let i=0;while(i<t.segs.length-1&&x>=segFrom(t,i+1))i++;return i;};
+  const now=()=>{const x=Math.min(end,v?.currentTime||0);q('[data-t]').value=x.toFixed(1);q('[data-s]').value=segAt(x);};
+  if(v&&v.currentTime>0)now();
+  q('[data-now]').onclick=now; q('[data-no]').onclick=()=>box.innerHTML='';
+  q('[data-t]').onchange=()=>{const x=parseFloat(q('[data-t]').value);if(x>=0&&x<=end)q('[data-s]').value=segAt(x);};
+  q('[data-s]').onchange=()=>{const i=+q('[data-s]').value,x=parseFloat(q('[data-t]').value);if(!isNaN(x)&&segAt(x)!==i)q('[data-t]').value='';};
+  q('[data-ok]').onclick=async()=>{const desc=q('[data-d]').value.trim(),raw=q('[data-t]').value.trim(),x=parseFloat(raw),i=+q('[data-s]').value;
+    if(!desc){alert('写一句哪里有问题');q('[data-d]').focus();return;}
+    if(raw&&!(x>=0&&x<=end+.1)){alert(`秒数要在 0–${end.toFixed(1)} 之间，或者留空`);return;}
+    q('[data-ok]').disabled=true;
+    try{const r=await api('/api/redo',{op:'issue_add',id:j.id,n:ti,seg:i,at:raw?Math.max(0,+(x-segFrom(t,i)).toFixed(1)):null,desc});
+      picks(j,ti).add(r.tasks[ti].my_issues.slice(-1)[0].id);watch(j.id);}catch(e){alert(e.message);if(q('[data-ok]'))q('[data-ok]').disabled=false;}};
+  q('[data-d]').focus();
+}
+/* 用了哪些 skill：记录的是真正交给 AI 的内容 */
+function skillsHtml(u){return u?.length?`<div class="tiny muted" style="margin-top:4px">写这份提示词时，AI 读了这些 skill：${u.map(x=>`<span class="pill p-teal" title="${esc(x.why)}">${esc(SKN[x.name]||x.name)} · ${x.chars>=1000?(x.chars/1000).toFixed(1)+'k':x.chars} 字</span>`).join(' ')}</div>`:'';}
+/* ---------- 提示词对比：先按行对齐，改过的行再按词标出 ---------- */
+function lcs(a,b){ // → [['=',x]|['-',x]|['+',x]…]
+  const n=a.length,m=b.length,w=m+1,d=new Uint16Array((n+1)*w),out=[];
+  for(let i=n-1;i>=0;i--)for(let k=m-1;k>=0;k--)d[i*w+k]=a[i]===b[k]?d[(i+1)*w+k+1]+1:Math.max(d[(i+1)*w+k],d[i*w+k+1]);
+  let i=0,k=0;while(i<n||k<m){if(i<n&&k<m&&a[i]===b[k]){out.push(['=',a[i]]);i++;k++;}else if(i<n&&(k===m||d[(i+1)*w+k]>=d[i*w+k+1]))out.push(['-',a[i++]]);else out.push(['+',b[k++]]);}
+  return out;
+}
+const words=s=>s.match(/[\p{L}\p{N}'’.-]*[a-z0-9]|\s+|[^\s]/giu)||[];
+function wordDiff(x,y){
+  const o=lcs(words(x),words(y)),g=[]; for(const[c,v] of o){const l=g[g.length-1];l&&l[0]===c?l[1].push(v):g.push([c,[v]]);}
+  // 两处改动之间只隔一两个没变的词：并成一处，不然碎得没法看
+  const r=[]; g.forEach(([c,v],i)=>{const short=c==='='&&i>0&&i<g.length-1&&v.filter(z=>z.trim()).length<=2;short?r.push(['-',v],['+',v]):r.push([c,v]);});
+  let h='',del='',ins='',n=0; const flush=()=>{if(del.trim()||ins.trim()){n++;h+=(del.trim()?`<del>${esc(del)}</del>`:'')+(ins.trim()?`<ins>${esc(ins)}</ins>`:'');}else h+=esc(ins);del=ins='';};
+  for(const[c,v] of r){const z=v.join('');if(c==='='){flush();h+=esc(z);}else if(c==='-')del+=z;else ins+=z;} flush();
+  return {h,n,same:o.filter(z=>z[0]==='='&&z[1].trim()).length*2/(o.reduce((p,z)=>p+(z[1].trim()?(z[0]==='='?2:1):0),0)||1)};
+}
+function diffHtml(old,now){
+  if(!old) return `<div class="muted">原片没有保存提示词，没法对比</div><div class="df all"><p>${esc(now).replace(/\n/g,'</p><p>')}</p></div>`;
+  const ops=lcs(old.split('\n').map(x=>x.trimEnd()),now.split('\n').map(x=>x.trimEnd())), rows=[]; let i=0,n=0;
+  while(i<ops.length){
+    if(ops[i][0]==='='){rows.push({eq:1,x:ops[i++][1]});continue;}
+    const del=[],ins=[];while(i<ops.length&&ops[i][0]!=='='){(ops[i][0]==='-'?del:ins).push(ops[i][1]);i++;}
+    let from=0; // 同一处改动里，新旧两行足够像就配成一对，按词标
+    for(const y of ins){let hit=-1,w=null;if(y.trim())for(let k=from;k<del.length;k++){if(!del[k].trim())continue;const z=wordDiff(del[k],y);if(z.same>.35){hit=k;w=z;break;}}
+      if(hit<0){if(y.trim())n++;rows.push({h:y.trim()?`<ins>${esc(y)}</ins>`:''});continue;}
+      for(;from<hit;from++)if(del[from].trim()){n++;rows.push({h:`<del>${esc(del[from])}</del>`});}
+      from=hit+1;n+=w.n;rows.push({h:w.h});}
+    for(;from<del.length;from++)if(del[from].trim()){n++;rows.push({h:`<del>${esc(del[from])}</del>`});}
+  }
+  if(!n) return `<div class="muted">和原来的一样，没有变化</div><div class="df all"><p>${esc(now).replace(/\n/g,'</p><p>')}</p></div>`;
+  const head=x=>/^[A-Z][A-Z0-9 ,/&—–:-]{2,}$/.test(x), keep=new Set(); // 改动上方最近的小标题也留着，知道改的是哪一块
+  rows.forEach((r,k)=>{if(r.eq)return;for(let q=k-1;q>=0;q--)if(rows[q].eq&&head(rows[q].x)){keep.add(q);break;}});
+  let h='',k=0; while(k<rows.length){if(!rows[k].eq||keep.has(k)){h+=`<p>${rows[k].eq?`<b>${esc(rows[k].x)}</b>`:rows[k].h}</p>`;k++;continue;}
+    let run='',c=0;while(k<rows.length&&rows[k].eq&&!keep.has(k)){run+=`<p class="eq">${esc(rows[k].x)}</p>`;if(rows[k].x.trim())c++;k++;}
+    h+=(c?`<button class="fold">… ${c} 行没变 …</button>`:'')+run;}
+  const total=rows.filter(r=>r.eq?r.x.trim():r.h).length, same=rows.filter(r=>r.eq&&r.x.trim()).length;
+  return `<div class="muted">改了 ${n} 处${same/total<.2?'，几乎整份重写了（换了模型，或原来的写法差别很大）':''} · <button class="linkbtn tiny" data-dfall>看全文</button></div><div class="df">${h}</div>`;
+}
+function bindDiff(root){
+  root.querySelectorAll('.df').forEach(d=>{const b=d.previousElementSibling?.querySelector?.('[data-dfall]'),tog=()=>{d.classList.toggle('all');if(b)b.textContent=d.classList.contains('all')?'只看改动':'看全文';};
+    if(b)b.onclick=tog;d.querySelectorAll('.fold').forEach(f=>f.onclick=tog);});
 }
 const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型'};
 const HST={redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};

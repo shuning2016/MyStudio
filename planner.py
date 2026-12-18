@@ -219,7 +219,7 @@ class Planner:
 下面按顺序给你 {n} 张照片（图片1…图片{n}）。{"没有照片，只按文字想法。" if not n else ""}
 请只输出一个 JSON 对象，不要其他文字：
 {{
-  "photos": [{{"i": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "people_count": 2, "clear_faces": true,
+  "photos": [{{"i": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "characters": true, "people_count": 2, "clear_faces": true,
               "composition": "English, visible facts only: who stands where (left/right from camera), facing and gaze, shot size, camera height",
               "light": "English: light source and direction, white balance in Kelvin, time of day"}}],
   "title": "不超过 12 个字的标题",
@@ -227,7 +227,7 @@ class Planner:
   "music_zh": "配乐一句中文（情绪、乐器、速度），纯音乐不要人声",
   "music": "同一配乐的英文描述，给音乐模型用，纯音乐 instrumental"
 }}
-要求：people 指画面里有没有真人（含背影）；画像、佛像、雕塑、卡通不算真人。photos 数组必须正好 {n} 项。
+要求：people 指画面里有没有真人（含背影）；画像、佛像、雕塑、卡通不算真人。characters 指画面里有没有要动起来、要表演的角色：真人、画里的人物、佛菩萨、卡通、动物都算；纯风景才是 false。photos 数组必须正好 {n} 项。
 不要编造照片和用户想法里没有的人物或经历。'''
         content = [{'type': 'text', 'text': ask}]
         for b in images:
@@ -240,6 +240,8 @@ class Planner:
             ph['i'] = i + 1
             ph['composition'] = str(ph.get('composition') or '')[:400]; ph['light'] = str(ph.get('light') or '')[:200]
             ph['people'] = bool(ph.get('people'))
+            if 'characters' in ph:
+                ph['characters'] = bool(ph['characters']) or ph['people']
             if sizes[i]:
                 w, h = sizes[i]; ph['orientation'] = '竖' if h > w * 1.05 else '横' if w > h * 1.05 else '方'
         return dict(photos=photos, title=str(d.get('title') or '')[:30], style=str(d.get('style') or '')[:300],
@@ -311,6 +313,11 @@ class Planner:
         fixed = {k: v for k, v in (sb.get('beats') or {}).items() if v and k not in keys}
         return self.write_beats(idea, sb, [(k, key_desc(k)) for k in keys], extra, fixed=fixed)
 
+    def skills_for(self, idea, photos, n_img, extra=()):
+        """compile 实际会交给模型的 skill，给页面显示用：[{name, why, chars}]。"""
+        return [dict(name=k, why=w, chars=len(skillbook.skill_text(k, n_img, idea))) for k, w in skillbook.pick(idea, photos, n_img)] + \
+               [dict(name=k, why='你从素材库选的', chars=min(30000, len(t))) for k, t in extra or []]
+
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
     def compile(self, idea, sb, tool, segs, images, sound='music', extra=(), revise=None):
         """按 skills/ 里的导演 skill，把（用户确认过的）中文分镜写成发给视频模型的英文提示词。
@@ -318,6 +325,7 @@ class Planner:
         返回 ({段落键: 提示词}, {段落键: 仍未解决的问题})。一次调用写完这个工具的所有段落，保证人物、光线前后一致。"""
         photos = sb.get('photos') or []
         picked = skillbook.pick(idea, photos, len(images or []))
+        slack = skillbook.REVISE_SLACK if revise and tool != 'kling' else 0   # 可灵接口本身只收约 2500 字
         lines = []
         for s in segs:
             k = s.get('key')
@@ -328,10 +336,10 @@ class Planner:
         caps = '\n'.join(f'image {p["i"]}: {p.get("caption", "")} | composition: {p.get("composition", "")} | light: {p.get("light", "")}'
                           for p in photos) or '(no photos)'
         prefix = ('You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.\n\n'
-                  + skillbook.bundle(picked, len(images or [])))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
+                  + skillbook.bundle(picked, len(images or []), idea))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
         ask = f'''{own_skills(extra)}
 
-{skillbook.house_rules(tool, sound)}
+{skillbook.house_rules(tool, sound, slack)}
 
 The user's idea (Chinese): {idea}
 Overall look agreed with the user: {sb.get("style", "")}
@@ -350,14 +358,14 @@ Prompt that produced the flawed result:
 <previous_prompt>
 {r.get("prompt") or "(not available)"}
 </previous_prompt>
-Write a new prompt that fixes every point above. Turn each fix into concrete, visible, positive direction (who, how many, pose, proportions, where things come from and go) placed at the right moment.
-Keep everything that was not criticised. The attached first/last frames are the anchors for this new take; if the previous prompt disagrees with them, follow the frames.'''
+Edit the previous prompt so that it fixes every point above. Turn each fix into concrete, visible, positive direction (who, how many, pose, proportions, where things come from and go) placed at the right moment.
+This is an EDIT, not a rewrite: the user will compare the two versions word by word. Keep the same blocks in the same order and copy every sentence that is not affected by a fix exactly, character for character. Change only the sentences a fix needs (plus anything that breaks a house rule, the character budget, or contradicts the attached first/last frames). If an acting skill is included above and the previous prompt gives the characters no acting task, add one short block for the characters involved. If there is no previous prompt, write a full new one.'''
         content = [{'type': 'text', 'text': prefix}, {'type': 'text', 'text': ask}]
         for b in images or []:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})
         keys = [s.get('key') for s in segs]
         prompts = self._prompts(self.chat(content, max_tokens=16000, step=f'导演提示词·{tool}', cache_first=True), keys)
-        problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
+        problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool, slack) for s in segs}
         problems = {k: v for k, v in problems.items() if v}
         if problems:   # 不合格的段落让模型按问题清单改一次
             fix = ask + '\n\nYour previous prompts:\n' + json.dumps(prompts, ensure_ascii=False) + \
@@ -368,7 +376,7 @@ Keep everything that was not criticised. The attached first/last frames are the 
                                                                        step=f'导演提示词修正·{tool}', cache_first=True), keys).items() if v})
             except PlanError as e:
                 self.log('提示词修正失败，用第一版', str(e))
-            problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
+            problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool, slack) for s in segs}
             problems = {k: v for k, v in problems.items() if v}
         return prompts, problems
 

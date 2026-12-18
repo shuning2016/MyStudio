@@ -23,6 +23,10 @@ names = skillbook.available()
 check('skills/ 里 6 个 skill 都能读到', len(names) == 6, str(names))
 pk = lambda idea, people=True, n=1: [x[0] for x in skillbook.pick(idea, [{'people': people}] * n, n)]
 check('有人物：写法 + 表演 + 参考图', pk('我们三个在鸭川散步') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS])
+pic = lambda **k: [x[0] for x in skillbook.pick('三幅图转景', [dict(people=False, **k)], 1)]
+check('画里的菩萨不是真人，但要表演：加表演 skill', skillbook.ACTING in pic(characters=True) and skillbook.ACTING not in pic(characters=False, caption='没有人物的山'))
+check('旧分镜没有 characters：从描述里认出菩萨；纯风景不加', skillbook.ACTING in pic(caption='多位菩萨手捧花篮') and skillbook.ACTING not in pic(caption='红叶山寺', composition='wide shot of a temple'))
+check('提到咏春：带上咏春动作', 'Wing Chun' in skillbook.skill_text(skillbook.FIGHT, 0, '两人打咏春') and len(skillbook.skill_text(skillbook.FIGHT, 0, '咏春')) > len(skillbook.skill_text(skillbook.FIGHT, 0, '打斗')))
 check('风景：不加表演', skillbook.ACTING not in pk('红叶山寺', people=False))
 check('打斗：加动作编排', skillbook.FIGHT in pk('两个人功夫对打'))
 check('怪物：加造型设计', skillbook.CREATURE in pk('一只半海胆的仙子', people=False, n=0))
@@ -108,6 +112,9 @@ from fakes import Resp                               # noqa: E402
 from planner import PlanError                        # noqa: E402
 j, v, ai = run(FakeCompassAI())
 u = j['params'].get('ai_usage') or []
+su = j['tasks'][0].get('skills_used') or []
+sent = next(b for b in ai.bodies if 'Segments to write' in str(b))['messages'][0]['content'][0]['text']
+check('页面显示的 skill = 真正发给模型的：每个的原文都在请求里', len(su) == 3 and all(x['chars'] > 500 and skillbook.skill_text(x['name'], 3) in sent for x in su), str([(x['name'], x['chars']) for x in su]))
 check('用量分账：Claude 记个人，配乐记 Compass', [x['account'] for x in u] == ['personal'] * 3 + ['compass', 'personal'], str([(x['step'], x['account']) for x in u]))
 check('Claude 请求全部直连官方', sum(c == 'https://api.anthropic.com/v1/messages' for c in ai.calls) == 4)
 check('成片做了 AI 复核，模型是 Opus 5.5', j['tasks'][0].get('review', {}).get('verdict') in ('good', 'minor', 'redo') and u[-1]['model'] == 'claude-opus-5-5', str(j['tasks'][0].get('review')))
@@ -128,6 +135,6 @@ check('出错时也没有请求 Compass', all('compass' not in x for x in us))
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
 check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
-check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.2)
+check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.36)
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)
