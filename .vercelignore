@@ -4,3 +4,6 @@ outputs/
 media/
 .env*
 README.md
+worker.py
+pipeline.py
+tests/
