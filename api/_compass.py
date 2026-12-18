@@ -59,7 +59,12 @@ def submit(base, token, task, prompt, ratio_req, images):
     H = {'Authorization': 'Bearer ' + token}
     t = task['tool']; cap = TOOLS[t]; ratio = task['ratio']
     url = lambda d: 'data:image/jpeg;base64,' + b64(d)
-    if t == 'seedance':
+    if t == 'seedance' and task.get('ref_video'):   # 只改原片里的几秒（编辑）：输出和原片一样长
+        content = [dict(type='text', text=prompt), dict(type='video_url', video_url={'url': task['ref_video']}, role='reference_video')]
+        body = dict(model=cap['model'], content=content, duration=-1, resolution=task['resolution'], ratio='adaptive', generate_audio=False)
+        r = requests.post(base + '/contents/generations/tasks', headers=H, json=body, timeout=55)
+        key = 'id'
+    elif t == 'seedance':
         content = [dict(type='text', text=prompt)]
         if len(images) == 1:
             content.append(dict(type='image_url', image_url={'url': url(images[0])}, role='first_frame'))

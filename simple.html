@@ -160,6 +160,17 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
 .rv{border:2px solid var(--line);border-radius:12px;background:var(--paper);padding:8px 10px;margin-top:6px}
 .rv li{margin:5px 0 0 16px}
 .rv .fix{color:var(--g6)}
+.segv{border-top:2px solid var(--g1);padding:7px 0}.segv:first-of-type{border-top:none}
+.segv .hd{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.segv .tk{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.segv .tk button.pill{border:2px solid var(--line);cursor:pointer}.segv .tk button.pill:disabled{cursor:default}
+.modes{display:grid;gap:6px;margin-top:6px}
+.modes button{border:2px solid var(--line);border-radius:14px;background:#fff;padding:8px 10px;text-align:left}
+.modes button.on{border-color:var(--red);background:var(--c-soft)}
+.modes b{font-family:var(--display);font-size:14px}.modes span{display:block;font-size:12px;color:var(--g6)}
+#rdDlg label{display:block;font-family:var(--display);font-size:12px;color:var(--g7);margin:10px 0 4px}
+#rdDlg input{width:70px;border:2px solid var(--line);border-radius:10px;padding:5px 8px;font-size:15px;font-family:var(--body)}
+#rdDlg textarea{min-height:70px}
 </style>
 </head>
 <body>
@@ -232,6 +243,7 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
   </section>
 </main>
 
+<dialog id="rdDlg"><div id="rdBody"></div></dialog>
 <dialog id="confirm">
   <h2 style="font-size:17px" id="cfTitle">确认生成？</h2>
   <p class="tiny muted" style="margin-top:4px">确认后立即提交到 Compass 并扣费。提交后不能取消。</p>
@@ -389,7 +401,7 @@ function update(){
 let CUR=null; // 当前任务
 function renderSteps(){
   const st=CUR?.status||'';
-  const n=!CUR?1:['plan_queued','planning','plan_failed'].includes(st)?2:st==='planned'?3:st==='done'||st==='failed'?5:4;
+  const n=!CUR?1:['plan_queued','planning','plan_failed'].includes(st)?2:st==='planned'?3:st==='done'||st==='failed'||st.startsWith('redo')?5:4;
   $('steps').innerHTML=['① 素材','② AI 看图','③ 确认分镜','④ 生成','⑤ 成片'].map((t,i)=>`<span class="${i+1<n?'ok':i+1===n?'on':''}">${t}</span>`).join('');
 }
 
@@ -456,7 +468,7 @@ async function watch(id){
     CUR=j; remember(j); renderSteps();
     if(PLANNING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
     if(j.tasks&&j.tasks.length) renderJob(j);
-    const live=PLANNING.includes(j.status)||['queued','claimed','running'].includes(j.status);
+    const live=PLANNING.includes(j.status)||['queued','claimed','running','redo_queued','redoing'].includes(j.status);
     if(live&&watching===id) watch.t=setTimeout(()=>watch(id),PLANNING.includes(j.status)?3000:MODE==='relay'?8000:5000);
     loadHistory();
   }catch(e){if(e.status!==404) watch.t=setTimeout(()=>watch(id),8000);}
@@ -527,7 +539,7 @@ async function confirmPlan(id){
 const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],stitching:['拼接中','p-grey'],
           mixing:['等配乐','p-grey'],scoring:['配乐中','p-grey'],done:['完成','p-teal'],failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
 function renderJob(j){
-  const p=j.params||{}, ai=(p.ai_usage||[]).reduce((a,u)=>a+(+u.usd||0),0), spent=j.tasks.reduce((a,t)=>a+(+t.usd_actual||0),0)+ai, est=p.est_usd??j.est_usd, count=p.count??j.count??1;
+  const p=j.params||{}, ai=(p.ai_usage||[]).reduce((a,u)=>a+(+u.usd||0),0), spent=j.tasks.reduce((a,t)=>a+(+t.usd_actual||0)+(+t.usd_redo||0),0)+ai, est=p.est_usd??j.est_usd, count=p.count??j.count??1;
   $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`+(ai?`（其中 AI 看图/分镜/提示词/配乐 ${money(ai)}）`:''):'');
   if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 不在线，任务排队中，Mac 上线后自动开始':' · 等 Mac 接单';
   $('results').className='results';
@@ -539,11 +551,65 @@ function renderJob(j){
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='relay'?'<span class="tiny muted"> · 链接 7 天后失效，请及时下载</span>':''}`:''}
-      ${t.video?`<button class="linkbtn tiny" data-save="${ti}">存进素材库</button>`:''}${reviewHtml(t)}
+      ${t.video?`<button class="linkbtn tiny" data-save="${ti}">存进素材库</button>`:''}${reviewHtml(t)}${segsHtml(j,t,ti)}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>查看发给模型的提示词${t.skills?.length?'（'+t.skills.map(x=>SKN[x]||x).join(' · ')+'）':''}</summary>${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${x.duration}s${x.prompt_lint?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div><pre>${esc(x.prompt_en||'')}</pre>`).join('')}</details>`:''}</div></div>`}).join('');
+  $('results').querySelectorAll('[data-redo]').forEach(b=>b.onclick=()=>{const[ti,i]=b.dataset.redo.split(',').map(Number);openRedo(j,ti,i);});
+  $('results').querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{const[ti,i,k]=b.dataset.pick.split(',').map(Number);
+    if(!confirm(`第 ${i+1} 段改用版本 ${k+1}？\n不花钱，Mac 会重新拼成片（约半分钟）。`))return;
+    try{await api('/api/redo',{op:'pick',id:j.id,n:ti,seg:i,take:k});watch(j.id);}catch(e){alert(e.message);}});
   $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{if(await MyLib.saveJob(j.id,+b.dataset.save,p.storyboard?.title||j.prompt.slice(0,20))){b.textContent='✓ 已存进素材库';b.disabled=true;}}catch(e){alert(e.message);}});
+}
+/* ---------- 单段重做 + 多版本 ---------- */
+const TKS={queued:'排队中',submitting:'提交中',running:'生成中',failed:'失败',unknown:'状态未知'};
+const RB=j=>['redo_queued','redoing'].includes(j.status);
+function segsHtml(j,t,ti){
+  if(t.status!=='done'||!(t.segs||[]).length) return '';
+  let a=0; const busy=RB(j), iss=t.review?.issues||[];
+  const rows=t.segs.map((s,i)=>{const tk=s.takes||[{label:'原片',status:'done'}], pk=s.pick||0, d=+(tk[pk]?.dur||s.duration), from=a; a+=d;
+    const mine=iss.filter(x=>+x.seg===i+1), hi=mine.some(x=>x.severity==='high');
+    return `<div class="segv"><div class="hd"><b>第 ${i+1} 段</b><span class="muted">${from.toFixed(1)}–${a.toFixed(1)} 秒</span>
+      ${mine.length?`<span class="pill ${hi?'p-red':'p-grey'}">${mine.length} 个问题</span>`:''}<span style="flex:1"></span>
+      <button class="btn btn-sub" style="padding:4px 12px;font-size:13px" data-redo="${ti},${i}" ${busy?'disabled':''}>重做这段</button></div>
+      ${tk.length>1?`<div class="tk">${tk.map((x,k)=>`<button class="pill ${k===pk?'p-teal':x.status==='done'?'p-grey':'p-red'}" data-pick="${ti},${i},${k}" ${k===pk||x.status!=='done'||busy?'disabled':''}
+        title="${x.status==='done'?'改用这个版本':esc(x.error||'')}">${k===pk?'✓ ':''}版本${k+1} · ${esc(x.label)}${x.status!=='done'?' · '+(TKS[x.status]||x.status):''}</button>${x.url?`<a class="tiny" href="${esc(x.url)}" target="_blank" rel="noopener" style="color:var(--t-text)">看</a>`:''}`).join('')}</div>`:''}
+      ${tk.filter(x=>x.status==='failed'||x.status==='unknown').slice(-1).map(x=>`<div class="err">版本${x.k+1}：${esc(x.error||'失败')}</div>`).join('')}</div>`;}).join('');
+  return `<details class="pr" ${t.review?.verdict==='redo'||busy||t.segs.some(s=>(s.takes||[]).length>1)?'open':''}><summary>分段与版本：只重做不好的那段</summary>
+    ${busy?'<div class="hint">Mac 正在重做 / 重新拼接…原来的视频还能看</div>':''}${t.redo_error?`<div class="warn">${esc(t.redo_error)}</div>`:''}${rows}</details>`;
+}
+const MODES=[['kling','可灵 V4 重新生成','有家人出镜时用：人物最稳定'],['veo','Veo 3.1 重新生成','风景、空镜、插画；每段只能 4/6/8 秒'],
+  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
+function openRedo(j,ti,i){
+  const t=j.tasks[ti], s=t.segs[i], sb=j.params?.storyboard||{}, ppl=(sb.photos||[]).some(p=>p.people);
+  const tk=s.takes||[], d=+(tk[s.pick||0]?.dur||s.duration), from=t.segs.slice(0,i).reduce((a,x)=>a+ +((x.takes||[])[x.pick||0]?.dur||x.duration),0);
+  const mine=(t.review?.issues||[]).filter(x=>+x.seg===i+1);
+  const R={mode:ppl?'kling':'veo',start:mine.length?Math.max(0,Math.round((mine[0].t-from-1)*10)/10):0,end:0};
+  R.end=Math.min(d,Math.round((R.start+2.5)*10)/10);
+  const body=$('rdBody');
+  body.innerHTML=`<h2 style="font-size:17px">重做第 ${i+1} 段（${from.toFixed(1)}–${(from+d).toFixed(1)} 秒）</h2>
+    <p class="tiny muted">前后两段不动：新版本的开头接上一段的结尾、结尾接下一段的开头。原来的版本会留着，随时可以换回去。</p>
+    ${mine.length?`<div class="rv tiny"><b>AI 复核说这段：</b><ul>${mine.map(x=>`<li>${+x.t} 秒：${esc(x.desc)}</li>`).join('')}</ul></div>`:''}
+    <label>这段哪里不好、想怎么改</label><textarea id="rdNote">${esc(mine.map(x=>x.fix).join('；'))}</textarea>
+    <label>用哪个模型 ${ppl?'（照片里有人物，推荐可灵）':'（没有真人，推荐 Veo）'}</label><div class="modes" id="rdModes"></div>
+    <div id="rdRange" hidden><label>只改这一段的第几秒到第几秒（这一段共 ${d.toFixed(1)} 秒）</label>
+      <input id="rdA" inputmode="decimal" value="${R.start}"> 到 <input id="rdB" inputmode="decimal" value="${R.end}"> 秒</div>
+    <div class="hint" id="rdQ" style="margin-top:10px">计算费用…</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn btn-sub" id="rdX">取消</button><button class="btn btn-main" id="rdGo" disabled>确认重做</button></div>`;
+  const draw=()=>{$('rdModes').innerHTML=MODES.map(([k,n,tip])=>`<button class="${R.mode===k?'on':''}" data-m="${k}"><b>${n}</b>${k===(ppl?'kling':'veo')?' <span class="pill p-teal" style="display:inline-block">推荐</span>':''}<span>${tip}</span></button>`).join('');
+    $('rdModes').querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{R.mode=b.dataset.m;draw();quote();});$('rdRange').hidden=R.mode!=='seedance_edit';};
+  let seq=0;
+  const req=()=>({id:j.id,n:ti,seg:i,mode:R.mode,start:+$('rdA').value,end:+$('rdB').value});
+  async function quote(){const n=++seq;$('rdGo').disabled=true;$('rdQ').className='hint';$('rdQ').textContent='计算费用…';
+    try{const q=await api('/api/redo',{op:'quote',...req()});if(n!==seq)return;
+      $('rdQ').innerHTML=`约 <b>${money(q.usd)}</b>：视频 ${money(q.video_usd)}（${q.dur===-1?'':q.dur+' 秒'}，无声）${q.mode==='seedance_edit'?'':' + 导演提示词 $0.10'} + AI 复核 ${money(q.review_usd)}${q.notes.map(x=>'<br>· '+esc(x)).join('')}`;
+      $('rdGo').textContent=`确认重做 · 约 ${money(q.usd)}`;$('rdGo').disabled=!['local','relay'].includes(MODE);}
+    catch(e){if(n!==seq)return;$('rdQ').className='warn';$('rdQ').textContent=e.message;}}
+  $('rdA').oninput=$('rdB').oninput=()=>{clearTimeout(quote.t);quote.t=setTimeout(quote,300);};
+  $('rdX').onclick=()=>$('rdDlg').close();
+  $('rdGo').onclick=async()=>{const note=$('rdNote').value.trim();if(!note){alert('写一句这段哪里不好、想怎么改');$('rdNote').focus();return;}
+    $('rdGo').disabled=true;try{await api('/api/redo',{op:'redo',note,...req()});$('rdDlg').close();watch(j.id);}catch(e){alert(e.message);$('rdGo').disabled=false;}};
+  draw();quote();$('rdDlg').showModal();
 }
 const VD={good:['没发现明显问题','p-teal'],minor:['有小瑕疵','p-grey'],redo:['建议重做部分段落','p-red']};
 function reviewHtml(t){
@@ -555,7 +621,7 @@ function reviewHtml(t){
     `<li><b>第 ${+x.seg} 段 ${+x.t} 秒</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}<div class="fix">改法：${esc(x.fix)}</div></li>`).join('')}</ul></details>`:''}<div class="muted">按抽帧看的，看不出动作是否流畅，以你自己看为准。</div></div>`;
 }
 const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型'};
-const HST={plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
+const HST={redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;
   try{const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();

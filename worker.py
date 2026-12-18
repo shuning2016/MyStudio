@@ -31,7 +31,8 @@ def http_bytes(u):
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
                  poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5,
-                 claude_key='', library=None):
+                 claude_key='', library=None, share=None, unshare=None):
+        self.share, self.unshare = share, unshare   # 把原片临时传到公网给 Seedance 编辑用
         self.library = library   # maclib.MacLibrary：取素材库里的照片、音乐、skill
         self.retry_s = retry_s
         self.db, self.blob, self.base, self.token = db, blob, base, token
@@ -103,18 +104,18 @@ class Worker:
     # ---------- 主循环 ----------
     def resume(self):
         """接着处理重启前没做完的任务：写分镜到一半的重写（只花几分钱）；生成中的交给 pipeline（段落级防重提）。"""
-        rows, _ = self.db.q("SELECT id, status FROM MyVideoJob WHERE status IN ('claimed','running','planning')", [])
+        rows, _ = self.db.q("SELECT id, status FROM MyVideoJob WHERE status IN ('claimed','running','planning','redoing')", [])
         for r in rows:
-            self.start(r['id'], 'plan' if r['status'] == 'planning' else 'gen')
+            self.start(r['id'], {'planning': 'plan', 'redoing': 'redo'}.get(r['status'], 'gen'))
 
     def tick(self):
         self.heartbeat()
-        for st, new, kind in (('plan_queued', 'planning', 'plan'), ('queued', 'claimed', 'gen')):
+        for st, new, kind in (('plan_queued', 'planning', 'plan'), ('queued', 'claimed', 'gen'), ('redo_queued', 'redoing', 'redo')):
             rows, _ = self.db.q(f"SELECT id FROM MyVideoJob WHERE status='{st}' ORDER BY created LIMIT 3", [])
             for r in rows:
                 _, n = self.db.q(f"UPDATE MyVideoJob SET status='{new}', updated=? WHERE id=? AND status='{st}'", [time.time(), r['id']])
                 if n == 1:
-                    self.log('取到分镜任务' if kind == 'plan' else '取到生成任务', r['id'])
+                    self.log({'plan': '取到分镜任务', 'gen': '取到生成任务', 'redo': '取到重做任务'}[kind], r['id'])
                     self.start(r['id'], kind)   # 读任务、取照片都在线程里做，出错会重试并写回结局
 
     def cache_dir(self, job):
@@ -149,7 +150,7 @@ class Worker:
                 if time.time() - d.stat().st_mtime > days * 86400:
                     shutil.rmtree(d, ignore_errors=True)
         for f in self.out.glob('*_*'):   # 分段和配乐留 30 天，供单段重做；成片不动
-            if re.search(r'_(seg\d+\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
+            if re.search(r'_(seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
                 f.unlink(missing_ok=True)
 
     def start(self, jid, kind='gen'):
@@ -167,7 +168,9 @@ class Worker:
                 try:
                     job = job or self.load(jid)
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
-                    if kind == 'plan' and not job['tasks']:
+                    if kind == 'redo':
+                        self.redo(job)
+                    elif kind == 'plan' and not job['tasks']:
                         self.make_plan(job)
                     else:
                         self.process(job)
@@ -177,6 +180,17 @@ class Worker:
                     err = f'Mac 处理出错：{type(e).__name__}: {e}'[:300]
                     if i < 2:
                         time.sleep(self.retry_s * (i + 1))
+            if kind == 'redo':   # 重做出错：原来的成片不能因此变成失败
+                if job is None:
+                    self._write("UPDATE MyVideoJob SET status='done', error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
+                for t in job['tasks']:
+                    for s in t.get('segs') or []:
+                        for tk in s.get('takes') or []:
+                            if tk['status'] in ('queued', 'submitting', 'running'):
+                                tk.update(status='failed' if tk['status'] == 'queued' else 'unknown',
+                                          error=('没有提交、没有扣费：' if tk['status'] == 'queued' else '请到 Compass 核对：') + err)
+                    t['restitch'] = False
+                job.update(status='done', error=None); self.save_all(job); return
             if job is None:
                 st = 'plan_failed' if kind == 'plan' else 'failed'
                 self._write('UPDATE MyVideoJob SET status=?, error=?, updated=? WHERE id=?', [st, err, time.time(), jid]); return
@@ -243,6 +257,19 @@ class Worker:
         self.save_all(job)
         shutil.rmtree(d, ignore_errors=True)
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
+
+    def redo(self, job):
+        """单段重做 / 换版本（见 segredo.py）。原成片在新成片拼好之前一直可用。"""
+        from segredo import Redo, share_with
+        r = Redo(base=self.base, token=self.token, submit=self.submit, check=self.check, get=self.get, planner=self.planner,
+                 publish=self.pipe.publish, outdir=self.out, log=self.log, check_s=self.check_s,
+                 share=self.share or share_with(self.blob),
+                 unshare=self.unshare or (lambda u: self.blob.delete([u])))
+        job['status'] = 'redoing'
+        r.run(job, save=lambda: self.save(job))
+        job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
+        job.update(status='done', error=None); self.save_all(job)
+        self.log('重做结束', job['id'])
 
     def review(self, job, images):
         """成片先给用户看，再让 AI 挑毛病；复核失败不影响成片。"""

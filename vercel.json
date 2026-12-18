@@ -53,6 +53,9 @@
     },
     "api/library.py": {
       "maxDuration": 30
+    },
+    "api/redo.py": {
+      "maxDuration": 30
     }
   },
   "regions": [

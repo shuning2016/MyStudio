@@ -381,7 +381,7 @@ class Pipeline:
                 try:
                     tmp = final.with_name(final.stem + '_music.mp4')
                     mix_music(final, audio[0], audio[1], tmp)
-                    tmp.replace(final); t['music'] = 'ok'
+                    tmp.replace(final); t['music'] = 'ok'; t['music_file'] = True
                 except Exception as e:
                     t['warn'] = f'配乐合成出错，先给无声版：{str(e)[:120]}'
             else:

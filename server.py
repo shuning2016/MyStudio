@@ -108,6 +108,7 @@ def local_jobs(n=20):
 # ---------------- 素材库：手机和本机共用一份（目录在 Turso，原文件在这台 Mac 的 library/） ----------------
 import _library as lib  # noqa: E402
 from maclib import MacLibrary, mime  # noqa: E402
+from segredo import share_with  # noqa: E402
 from _mvqueue import turso_from_env, Blob  # noqa: E402
 RELAY_DB = turso_from_env(RELAY_ENV)
 RELAY_BLOB = Blob(RELAY_ENV['BLOB_READ_WRITE_TOKEN']) if RELAY_ENV.get('BLOB_READ_WRITE_TOKEN') else None
@@ -253,6 +254,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json(404, {'error': str(e)})
                 except PermissionError as e:
                     return self._json(409, {'error': str(e)})
+            if path == '/api/redo':
+                import _redo
+                from job import read_job
+                try:
+                    return self._json(200, _redo.request(LOCAL_DB, str(req.get('id') or ''), req, MAX_JOB_USD, read_job))
+                except LookupError as e:
+                    return self._json(404, {'error': str(e)})
+                except PermissionError as e:
+                    return self._json(409, {'error': str(e)})
             if path == '/api/generate':
                 from generate import enqueue
                 return self._json(200, enqueue(req, LOCAL_DB, LOCAL_BLOB))
@@ -266,7 +276,8 @@ if __name__ == '__main__':
     import worker
     threading.Thread(target=LIBRARY.loop, daemon=True).start()
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
-        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, library=LIBRARY, http_get=local_get, poll_s=2,
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, library=LIBRARY, http_get=local_get,
+                           share=(share_with(RELAY_BLOB) if RELAY_BLOB else None), unshare=lambda u: RELAY_BLOB and RELAY_BLOB.delete([u]), poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
