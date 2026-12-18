@@ -43,7 +43,7 @@ def setup(ai=None):
     ai = ai or FakeCompassAI()
     get = lambda u: blob.files[u] if u in blob.files else sample_mp4(2, True)
     w = worker.Worker(db, blob, 'https://compass.test', 'tok', tempfile.mkdtemp(), http_get=get, submit=vid.submit, check=vid.check,
-                      poll_s=0, check_s=0, log=lambda *a: None, planner=Planner('https://compass.test', 'tok', post=ai.post, log=lambda *a: None))
+                      poll_s=0, check_s=0, log=lambda *a: None, planner=Planner('https://compass.test', 'tok', post=ai.post, claude_key='personal', retry_s=0, log=lambda *a: None))
     return db, blob, vid, ai, w
 
 

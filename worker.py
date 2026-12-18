@@ -29,7 +29,8 @@ def http_bytes(u):
 
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
-                 poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5):
+                 poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5,
+                 claude_key=''):
         self.retry_s = retry_s
         self.db, self.blob, self.base, self.token = db, blob, base, token
         self.out = Path(outdir); self.out.mkdir(exist_ok=True)
@@ -37,7 +38,7 @@ class Worker:
         self.submit, self.check = submit, check
         self.poll_s, self.check_s, self.log = poll_s, check_s, log
         self.active = set(); self.lock = threading.Lock(); self.last_beat = 0
-        self.planner = planner or Planner(base, token, log=log)
+        self.planner = planner or Planner(base, token, log=log, claude_key=claude_key)
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
@@ -221,7 +222,7 @@ class Worker:
 
     def direct(self, job, images):
         """用 skills/ 里的导演 skill 把分镜写成英文提示词，存进每段的 prompt_en（已写过的不重写）。
-        同一工具的几条共用一份；失败就用原来的简单提示词继续，并在结果上说明。"""
+        同一工具的几条共用一份；写不出来就停在这里、不提交视频（视频几美元一条，不拿简单提示词硬做）。"""
         from _core import seg_keys
         p = job['params']; sb = p.get('storyboard')
         if not sb:
@@ -239,7 +240,7 @@ class Worker:
                 prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], images, p.get('sound', 'music'))
             except Exception as e:
                 for t in ts:
-                    t['warn'] = f'导演提示词没写成，先用简单提示词：{str(e)[:120]}'
+                    t.update(status='failed', error=f'导演提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}')
                 self.log('导演提示词失败', job['id'], tool, str(e)[:160]); continue
             for t in ts:
                 for x in t['segs']:
@@ -268,19 +269,19 @@ class Worker:
             time.sleep(self.poll_s)
 
 
-def from_env(env, base, token, outdir, log=print):
+def from_env(env, base, token, outdir, log=print, claude_key=''):
     """server.py 用：配置齐全才返回 Worker。"""
     from _mvqueue import turso_from_env, Blob
     db = turso_from_env(env)
     bt = env.get('BLOB_READ_WRITE_TOKEN')
     if not (db and bt and base and token):
         return None
-    return Worker(db, Blob(bt), base, token, outdir, log=log)
+    return Worker(db, Blob(bt), base, token, outdir, log=log, claude_key=claude_key)
 
 
 if __name__ == '__main__':
     import server   # 复用 server.py 读配置的逻辑
-    w = from_env(server.RELAY_ENV, server.BASE, server.TOKEN, server.OUTS)
+    w = from_env(server.RELAY_ENV, server.BASE, server.TOKEN, server.OUTS, claude_key=server.CLAUDE_KEY)
     if not w:
         sys.exit('缺少 TURSO_* / BLOB_READ_WRITE_TOKEN / Compass 配置')
     print('取件员已启动，每 5 秒检查一次队列')

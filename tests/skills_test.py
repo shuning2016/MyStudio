@@ -56,7 +56,7 @@ def run(ai, prompt='我们三个在鸭川散步，最后回头挥手', n=3, dur=
     db, blob, v = LocalDB(':memory:'), Blob(), FakeVideo()
     w = worker.Worker(db, blob, 'b', 't', tempfile.mkdtemp(), http_get=lambda u: blob.files.get(u) or sample_mp4(2, True),
                       submit=v.submit, check=v.check, poll_s=0, check_s=0, log=lambda *a: None,
-                      planner=Planner('b', 't', post=ai.post, log=lambda *a: None), retry_s=0)
+                      planner=Planner('b', 't', post=ai.post, claude_key='personal', retry_s=0, log=lambda *a: None), retry_s=0)
     j = new_plan_job({'prompt': prompt, 'images': [P] * n, 'duration': dur, 'tools': tools or []}, db, blob)
     def drain():
         w.tick()
@@ -101,7 +101,29 @@ check('Fable / Sonnet 出错 → 换 Opus 5.5 顶上（不降到 Sonnet）', j['
 
 j, v, ai = run(FakeCompassAI(direct='fail'))
 t = j['tasks'][0]
-check('导演提示词写不出 → 用简单提示词继续，并说明', j['status'] == 'done' and '导演提示词没写成' in (t.get('warn') or '') and '我改的' in v.calls[1]['prompt'], t.get('warn'))
+check('导演提示词写不出 → 停下来说明，不提交视频、不花视频钱', j['status'] == 'failed' and '没有扣视频费' in (t.get('error') or '') and v.calls == [], t.get('error'))
+
+# 个人账号：用量记在个人名下；密钥缺失 / 无效 / 没余额时报错且不转 Compass；限流自动重试
+from fakes import Resp                               # noqa: E402
+from planner import PlanError                        # noqa: E402
+j, v, ai = run(FakeCompassAI())
+u = j['params'].get('ai_usage') or []
+check('用量分账：Claude 记个人，配乐记 Compass', [x['account'] for x in u] == ['personal'] * 3 + ['compass'], str([(x['step'], x['account']) for x in u]))
+check('Claude 请求全部直连官方', sum(c == 'https://api.anthropic.com/v1/messages' for c in ai.calls) == 3)
+def ask(key, replies):
+    urls = []
+    def post(url, **k):
+        urls.append(url); return replies[min(len(urls), len(replies)) - 1]
+    try:
+        return Planner('https://compass.test', 'tok', post=post, claude_key=key, retry_s=0, log=lambda *a: None).chat([{'type': 'text', 'text': 'x'}]), urls
+    except PlanError as e:
+        return str(e), urls
+OK = Resp(200, {'content': [{'type': 'text', 'text': '好'}], 'stop_reason': 'end_turn', 'usage': {}})
+m, us = ask('', [OK]); check('没配个人密钥：报错，不发任何请求', '个人 Anthropic 密钥' in m and us == [], m)
+m, us = ask('k', [Resp(401, {})]); check('密钥无效：只试一次就报错', '密钥无效' in m and len(us) == 1, m)
+m, us = ask('k', [Resp(400, {'error': {'message': 'Your credit balance is too low'}})]); check('个人余额不足：说清楚，只试一次', '个人 Anthropic 账号余额不足' in m and len(us) == 1, m)
+m, us = ask('k', [Resp(529, {}), Resp(429, {}), OK]); check('繁忙 / 限流：自动重试后成功', m == '好' and len(us) == 3, m)
+check('出错时也没有请求 Compass', all('compass' not in x for x in us))
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
 check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))

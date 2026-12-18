@@ -30,7 +30,7 @@ ai, vid = FakeCompassAI(people=True), FakeVideo()
 get = lambda u: server.LOCAL_BLOB.get(u) if u.startswith('local:') else sample_mp4(2, True)
 w = worker.Worker(server.LOCAL_DB, server.LOCAL_BLOB, server.BASE, server.TOKEN, server.OUTS, http_get=get,
                   submit=vid.submit, check=vid.check, poll_s=0.3, check_s=0, log=lambda *a: None,
-                  planner=Planner(server.BASE, server.TOKEN, post=ai.post, log=lambda *a: None))
+                  planner=Planner(server.BASE, server.TOKEN, post=ai.post, claude_key='personal', retry_s=0, log=lambda *a: None))
 stop = threading.Event()
 threading.Thread(target=w.loop, args=(stop,), daemon=True).start()
 PORT = 8797

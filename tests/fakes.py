@@ -28,6 +28,12 @@ class FakeCompassAI:
         self.calls = []; self.texts = []; self.bodies = []; self.down = set(down)   # down：模拟下线/出错的模型
     def post(self, url, headers=None, json=None, timeout=None):
         self.calls.append(url)
+        if 'claude' in str((json or {}).get('model')):   # Claude 只许走个人密钥直连官方，绝不经过 Compass
+            assert url == 'https://api.anthropic.com/v1/messages' and headers.get('x-api-key') == 'personal' and 'Authorization' not in headers, url
+            if not self.balance:
+                return Resp(400, {'error': {'message': 'Your credit balance is too low to access the Anthropic API.'}})
+        else:
+            assert 'x-api-key' not in headers, '个人密钥不能发给 Compass'
         if not self.balance:
             return Resp(402, {'retcode': 40200, 'message': 'Team: X, balance not enough.'})
         if url.endswith('/chat/completions') or url.endswith('/messages'):

@@ -120,7 +120,7 @@ def mk(get=None, db=None, ai=None, v=None):
     db, blob = db or LocalDB(':memory:'), Blob(); v = v or FakeVideo()
     g = get or (lambda u: blob.files.get(u) or sample_mp4(2, True))
     return db, blob, v, worker.Worker(db, blob, 'b', 't', tempfile.mkdtemp(), http_get=g, submit=v.submit, check=v.check, poll_s=0,
-                                      check_s=0, log=lambda *a: None, planner=ai or Planner('b', 't', post=FakeCompassAI().post), retry_s=0)
+                                      check_s=0, log=lambda *a: None, planner=ai or Planner('b', 't', post=FakeCompassAI().post, claude_key='personal', retry_s=0), retry_s=0)
 def wait(w):
     for _ in range(600):
         if not w.active: return

@@ -51,6 +51,18 @@ def _relay_env():
     return env
 
 
+def _claude_key():
+    """个人 Anthropic 密钥（看图、分镜、导演提示词用）：只从 CLAUDE_ENV_FILE 指向的文件取这一项，
+    不读进程环境变量，免得误用终端或 Claude Code 会话里的其他账号。"""
+    f = _ENV.get('CLAUDE_ENV_FILE')
+    if f and Path(f).expanduser().exists():
+        for l in Path(f).expanduser().read_text().splitlines():
+            if l.startswith('ANTHROPIC_API_KEY='):
+                return l.split('=', 1)[1].strip().strip('"\'').replace('\\n', '').strip()
+    return ''
+
+
+CLAUDE_KEY = _claude_key()
 RELAY_ENV = _relay_env()
 if _ENV.get('INTERNAL_HOST_SUFFIXES'):
     os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])
@@ -192,16 +204,16 @@ if __name__ == '__main__':
     port = int(os.environ.get('PORT', '8790'))
     import worker
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
-        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, http_get=local_get, poll_s=2,
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, http_get=local_get, poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
-        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
+        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
             threading.Thread(target=w.loop, daemon=True).start()
             print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)
         else:
             print('取件员未启动：缺少 Turso / Blob 配置', flush=True)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    print(f'MyAIS Studio: http://127.0.0.1:{port}/  （单次上限 ${MAX_JOB_USD}；Compass {"已配置" if TOKEN and BASE else "未配置，只能预览"}）', flush=True)
+    print(f'MyAIS Studio: http://127.0.0.1:{port}/  （单次上限 ${MAX_JOB_USD}；Compass {"已配置" if TOKEN and BASE else "未配置，只能预览"}；个人 Claude 密钥 {"已配置" if CLAUDE_KEY else "未配置，不能写分镜"}）', flush=True)
     srv.serve_forever()

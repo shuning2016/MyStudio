@@ -47,7 +47,9 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
    | 写中文分镜 | claude-fable-5-2 | claude-opus-5-5（不降到 Sonnet） |
    | 英文导演提示词 + 修正轮 | claude-opus-5-5，skill 原文放第一段打缓存标记 | — |
 
-   Claude 在 Compass 上只走 `/messages`（与学堂 `genibook/kernel/llm.py` 同一端点）。余额不足（402）不换模型，直接报错。
+   这三步走**个人 Anthropic 密钥**，直连 `api.anthropic.com`（与学堂 `genibook/ai_tutor.py` 同一做法）；密钥由 `.env.local` 的 `CLAUDE_ENV_FILE` 指向本机文件，不进仓库、不上 Vercel。
+   个人账号出错就报错，不转回 Compass；限流和 5xx 自动重试 2 次。导演提示词写不出来时不提交视频，不扣视频费。
+   生成视频和配乐仍走 Compass。
 3. 手机展示分镜卡，可改每段文字和配乐描述；`POST /api/confirm`（条件更新，只受理一次）→ `queued`。
 4. Mac 按段无声生成、拼接，全部出片后用 Lyria 3 Pro 生成一首配乐统一混入（失败就发布无声版并说明）。
 - 「跳过分镜」= `auto=true`：写完分镜直接生成，提交时按推荐范围最高价查预算。

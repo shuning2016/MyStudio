@@ -1,4 +1,7 @@
-"""看图 + 分镜 + 配乐（只在 Mac 上运行：Compass 网关不接受公网请求）。
+"""看图 + 分镜 + 配乐（只在 Mac 上运行）。
+
+账号（Shuning 2026-12-18 定）：看图、分镜、导演提示词走个人 Anthropic 密钥、直连官方接口（同学堂 ai_tutor.py）；
+配乐和生成视频走 Compass。个人账号出错就报错，绝不转回 Compass。
 
 流程（专业版的结论搬到简单版）：
 1. 看图：每张照片一句描述、有没有人物、横竖；全片统一的画面风格；配乐的情绪。
@@ -8,7 +11,7 @@
 
 规则：只用每家最好的模型；AI 不编造照片和用户描述里没有的家庭经历。
 """
-import base64, io, json, re
+import base64, io, json, re, time
 import requests
 
 from _compass import balance_msg
@@ -22,6 +25,7 @@ STEP_MODELS = {
     '导演提示词': ['claude-opus-5-5'],                        # 按 skill 做规范转换（含修正轮），Opus 足够，不升 Fable
 }
 CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
+ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 MUSIC_MODELS = ('lyria-3-pro-preview', 'lyria-002')   # 先试 Lyria 3 Pro（2026-12-18 经 Compass 仍报参数错误）；实际由 Lyria 2 出（30 秒一段，循环）
 
 
@@ -35,6 +39,17 @@ def friendly_http(status, text):
     if status in (401, 403):
         return f'Compass 拒绝访问（HTTP {status}）：请确认 Mac 连着公司网络、密钥有效'
     return f'Compass 出错（HTTP {status}）：{text[:200]}'
+
+
+def friendly_claude(status, text):
+    low = text.lower()
+    if 'credit balance' in low or status == 402:
+        return '个人 Anthropic 账号余额不足，请到 console.anthropic.com 充值（没有改用 Compass）'
+    if status in (401, 403):
+        return f'个人 Anthropic 密钥无效或没有权限（HTTP {status}）'
+    if status in (429, 529):
+        return f'个人 Anthropic 账号限流或官方繁忙（HTTP {status}），请稍后再试'
+    return f'Anthropic 出错（HTTP {status}）：{text[:200]}'
 
 
 # 美元 / 百万 token（Anthropic 标价 2026-11）：输入、输出、缓存读取；缓存写入按输入 ×1.25（5 分钟缓存）
@@ -95,7 +110,8 @@ def parse_json(text):
 
 
 class Planner:
-    def __init__(self, base, token, post=requests.post, log=print):
+    def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5):
+        self.claude_key, self.retry_s = claude_key, retry_s   # 个人 Anthropic 密钥；base/token 只用于配乐
         self.base, self.token, self.post, self.log = base, token, post, log
         self.usage = []   # 每次调用的真实用量：{step, model, in, out, usd}
 
@@ -103,7 +119,8 @@ class Planner:
         if usd is None:
             pi, po, pc = PRICES.get(model, (0, 0, 0))
             usd = (tin * pi + cache_write * pi * 1.25 + cache_read * pc + tout * po) / 1e6
-        row = dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4))
+        row = dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4),
+                   account='personal' if model.startswith('claude') else 'compass')
         if cache_write or cache_read:
             row.update(cache_write=cache_write, cache_read=cache_read)
         self.usage.append(row)
@@ -122,55 +139,49 @@ class Planner:
                 return self._chat_once(model, content, max_tokens, step, cache_first)
             except PlanError as e:
                 errs.append(f'{model}: {e}')
-                if '余额不足' in str(e):   # 整个账号没钱，换模型也没用
+                if re.search('余额不足|密钥', str(e)):   # 账号本身的问题，换模型也没用
                     raise
                 self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
         raise PlanError('；'.join(errs)[:300])
 
     def _chat_once(self, model, content, max_tokens, step, cache_first):
-        """Claude 在 Compass 上只走 /messages（Anthropic 格式），/chat/completions 会 404（2026-12-18 实测）；
-        写法与学堂 genibook/kernel/llm.py 的 Anthropic SDK 调用一致（同一端点、同一请求体）。"""
-        H = {'Authorization': 'Bearer ' + self.token}
-        claude = model.startswith('claude')
-        if claude:
-            blocks = []
-            for c in content:
-                if c['type'] == 'text':
-                    blocks.append({'type': 'text', 'text': c['text']})
-                else:
-                    head, data = c['image_url']['url'].split(',', 1)
-                    blocks.append({'type': 'image', 'source': {'type': 'base64', 'media_type': head[5:].split(';')[0], 'data': data}})
-            if cache_first and blocks and blocks[0]['type'] == 'text':
-                blocks[0]['cache_control'] = {'type': 'ephemeral'}
-            body = dict(model=model, max_tokens=max_tokens + 4000, messages=[{'role': 'user', 'content': blocks}])
-            if 'sonnet-5-5' in model:
-                body['thinking'] = {'type': 'between_tools'}   # 看图不需要长思考（学堂同样做法）
-            url = self.base + '/messages'
-            H['anthropic-version'] = '2023-06-01'
-        else:
-            url, body = self.base + '/chat/completions', dict(model=model, max_completion_tokens=max_tokens,
-                                                               messages=[{'role': 'user', 'content': content}])
-        try:
-            r = self.post(url, headers=H, timeout=300, json=body)
-        except requests.RequestException as e:
-            raise PlanError(f'连不上 Compass：{type(e).__name__}')
+        """个人 Anthropic 密钥直连官方 /v1/messages。限流和 5xx 没有扣费，重试 2 次。"""
+        if not self.claude_key:
+            raise PlanError('还没配置个人 Anthropic 密钥（.env.local 的 CLAUDE_ENV_FILE）')
+        blocks = []
+        for c in content:
+            if c['type'] == 'text':
+                blocks.append({'type': 'text', 'text': c['text']})
+            else:
+                head, data = c['image_url']['url'].split(',', 1)
+                blocks.append({'type': 'image', 'source': {'type': 'base64', 'media_type': head[5:].split(';')[0], 'data': data}})
+        if cache_first and blocks and blocks[0]['type'] == 'text':
+            blocks[0]['cache_control'] = {'type': 'ephemeral'}
+        body = dict(model=model, max_tokens=max_tokens + 4000, messages=[{'role': 'user', 'content': blocks}])
+        if 'sonnet-5-5' in model:
+            body['thinking'] = {'type': 'between_tools'}   # 看图不需要长思考（学堂同样做法）
+        for i in range(3):
+            try:
+                r = self.post(ANTHROPIC_URL, headers={'x-api-key': self.claude_key, 'anthropic-version': '2023-06-01'}, timeout=300, json=body)
+            except requests.RequestException as e:
+                raise PlanError(f'连不上 Anthropic：{type(e).__name__}')
+            if i == 2 or not (r.status_code == 429 or r.status_code >= 500):
+                break
+            time.sleep(self.retry_s * (i + 1))
         if r.status_code != 200:
-            raise PlanError(friendly_http(r.status_code, r.text))
+            raise PlanError(friendly_claude(r.status_code, r.text))
         try:
             d = r.json()
             u = d.get('usage') or {}
-            self._record(step, model, int(u.get('input_tokens') or u.get('prompt_tokens') or 0),
-                         int(u.get('output_tokens') or u.get('completion_tokens') or 0),
+            self._record(step, model, int(u.get('input_tokens') or 0), int(u.get('output_tokens') or 0),
                          cache_write=int(u.get('cache_creation_input_tokens') or 0), cache_read=int(u.get('cache_read_input_tokens') or 0))
-            if claude:
-                if d.get('stop_reason') == 'refusal':
-                    raise PlanError('模型拒绝了这个请求')
-                if d.get('stop_reason') == 'max_tokens':
-                    raise PlanError('AI 回复太长被截断了，请重试')
-                return ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
-            return d['choices'][0]['message']['content']
+            if d.get('stop_reason') == 'refusal':
+                raise PlanError('模型拒绝了这个请求')
+            if d.get('stop_reason') == 'max_tokens':
+                raise PlanError('AI 回复太长被截断了，请重试')
+            return ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
         except (ValueError, KeyError, IndexError, TypeError):
-            raise PlanError('Compass 返回格式不对')
+            raise PlanError('Anthropic 返回格式不对')
 
     # ---- 1 看图 ----
     def analyze(self, idea, images):
