@@ -60,7 +60,8 @@ class FakeCompassAI:
                 out = {'beats': {k: f'AI 写的分镜 {k}' for k in keys}}
             reply = '好的：\n```json\n' + __import__('json').dumps(out, ensure_ascii=False) + '\n```'
             if anth:
-                return Resp(200, {'content': [{'type': 'thinking', 'thinking': ''}, {'type': 'text', 'text': reply}], 'stop_reason': 'end_turn'})
+                return Resp(200, {'content': [{'type': 'thinking', 'thinking': ''}, {'type': 'text', 'text': reply}], 'stop_reason': 'end_turn',
+                                  'usage': {'input_tokens': 10000, 'output_tokens': 2000}})
             return Resp(200, {'choices': [{'message': {'content': reply}}]})
         if ':generateContent' in url:
             if not self.music_ok:

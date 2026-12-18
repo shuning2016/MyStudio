@@ -493,8 +493,8 @@ async function confirmPlan(id){
 const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],stitching:['拼接中','p-grey'],
           mixing:['等配乐','p-grey'],scoring:['配乐中','p-grey'],done:['完成','p-teal'],failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
 function renderJob(j){
-  const p=j.params||{}, spent=j.tasks.reduce((a,t)=>a+(+t.usd_actual||0),0), est=p.est_usd??j.est_usd, count=p.count??j.count??1;
-  $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`:'');
+  const p=j.params||{}, ai=(p.ai_usage||[]).reduce((a,u)=>a+(+u.usd||0),0), spent=j.tasks.reduce((a,t)=>a+(+t.usd_actual||0),0)+ai, est=p.est_usd??j.est_usd, count=p.count??j.count??1;
+  $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`+(ai?`（其中 AI 看图/分镜/提示词/配乐 ${money(ai)}）`:''):'');
   if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 不在线，任务排队中，Mac 上线后自动开始':' · 等 Mac 接单';
   $('results').className='results';
   $('results').innerHTML=j.tasks.map(t=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];

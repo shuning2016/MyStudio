@@ -31,9 +31,34 @@ def friendly_http(status, text):
     return f'Compass 出错（HTTP {status}）：{text[:200]}'
 
 
+PRICES = {'claude-fable-5-2': (8.0, 40.0), 'claude-opus-5-5': (4.0, 20.0)}   # 美元 / 百万 token（Anthropic 标价，2026-11）
+LYRIA2_USD = 0.06   # 每次 30 秒（Vertex 标价）
+
+
 def _shrink(data, edge=1024):
-    """发给看图模型的照片缩到最长边 1024，省 token；失败就原样发送。"""
+    """发给看图模型的照片缩到最长边 edge，省 token（Claude 按像素计：1600px 约 1600 token/张，1024px 约 790）。
+    先用 Pillow；本机 Pillow 装的是 x86 版、在 M 芯片上加载不了（2026-12-18 发现），退到 ffmpeg。"""
     try:
+        return _shrink_pil(data, edge)
+    except Exception:
+        pass
+    try:
+        import subprocess, tempfile
+        from pathlib import Path
+        from pipeline import ffmpeg_bin
+        with tempfile.TemporaryDirectory() as td:
+            a, b = Path(td) / 'a.jpg', Path(td) / 'b.jpg'
+            a.write_bytes(data)
+            subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-i', str(a), '-vf',
+                            f"scale='if(gt(iw,ih),min({edge},iw),-2)':'if(gt(iw,ih),-2,min({edge},ih))'", '-q:v', '3', str(b)],
+                           check=True, timeout=60)
+            return b.read_bytes()
+    except Exception:
+        return data
+
+
+def _shrink_pil(data, edge):
+    if True:
         from PIL import Image
         im = Image.open(io.BytesIO(data)); im = im.convert('RGB')
         k = edge / max(im.size)
@@ -41,8 +66,6 @@ def _shrink(data, edge=1024):
             im = im.resize((round(im.width * k), round(im.height * k)))
         buf = io.BytesIO(); im.save(buf, 'JPEG', quality=85)
         return buf.getvalue()
-    except Exception:
-        return data
 
 
 def _size(data):
@@ -67,8 +90,19 @@ def parse_json(text):
 class Planner:
     def __init__(self, base, token, post=requests.post, log=print):
         self.base, self.token, self.post, self.log = base, token, post, log
+        self.usage = []   # 每次调用的真实用量：{step, model, in, out, usd}
 
-    def chat(self, content, max_tokens=2500):
+    def _record(self, step, model, tin, tout, usd=None):
+        if usd is None:
+            pi, po = PRICES.get(model, (0, 0))
+            usd = tin / 1e6 * pi + tout / 1e6 * po
+        self.usage.append(dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4)))
+
+    def take_usage(self):
+        u, self.usage = self.usage, []
+        return u
+
+    def chat(self, content, max_tokens=2500, step='chat'):
         """content 用 OpenAI 写法（text / image_url）。Claude 在 Compass 上只走 /messages（Anthropic 格式），
         /chat/completions 会返回 404「Model not supported by this endpoint」（2026-12-18 实测）；其他厂商走 /chat/completions。"""
         H = {'Authorization': 'Bearer ' + self.token}
@@ -95,6 +129,9 @@ class Planner:
             raise PlanError(friendly_http(r.status_code, r.text))
         try:
             d = r.json()
+            u = d.get('usage') or {}
+            self._record(step, CHAT_MODEL, int(u.get('input_tokens') or u.get('prompt_tokens') or 0),
+                         int(u.get('output_tokens') or u.get('completion_tokens') or 0))
             if claude:
                 text = ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
                 if d.get('stop_reason') == 'max_tokens':
@@ -126,7 +163,7 @@ class Planner:
         content = [{'type': 'text', 'text': ask}]
         for b in images:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b)).decode()}})
-        d = parse_json(self.chat(content))
+        d = parse_json(self.chat(content, step='看图'))
         photos = d.get('photos') or []
         if len(photos) != n:
             raise PlanError(f'AI 只看懂了 {len(photos)}/{n} 张照片，请重试')
@@ -161,7 +198,7 @@ class Planner:
 段落：
 {lines}
 只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}}}，键必须和上面完全一致。'''
-        d = parse_json(self.chat([{'type': 'text', 'text': ask}], max_tokens=2000))
+        d = parse_json(self.chat([{'type': 'text', 'text': ask}], max_tokens=2000, step='写分镜'))
         beats = {k: str(v).strip()[:300] for k, v in (d.get('beats') or {}).items() if str(v).strip()}
         missing = [k for k, _ in keys_plan if k not in beats]
         if missing:
@@ -231,7 +268,7 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
         for b in images or []:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})
         keys = [s.get('key') for s in segs]
-        prompts = self._prompts(self.chat(content, max_tokens=8000), keys)
+        prompts = self._prompts(self.chat(content, max_tokens=8000, step=f'导演提示词·{tool}'), keys)
         problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
         problems = {k: v for k, v in problems.items() if v}
         if problems:   # 不合格的段落让模型按问题清单改一次
@@ -239,7 +276,7 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
                 '\n\nFix ONLY these problems and return the full JSON again:\n' + \
                 '\n'.join(f'- {k}: ' + '; '.join(v) for k, v in problems.items())
             try:
-                prompts.update({k: v for k, v in self._prompts(self.chat([{'type': 'text', 'text': fix}] + content[1:], max_tokens=8000), keys).items() if v})
+                prompts.update({k: v for k, v in self._prompts(self.chat([{'type': 'text', 'text': fix}] + content[1:], max_tokens=8000, step=f'导演提示词修正·{tool}'), keys).items() if v})
             except PlanError as e:
                 self.log('提示词修正失败，用第一版', str(e))
             problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
@@ -288,6 +325,7 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
             except ValueError:
                 found = None
             if found:
+                self._record('配乐', m, 0, 0, LYRIA2_USD if m == 'lyria-002' else 0.08)
                 return found
             errs.append(f'{m}: 返回里没有音频')
         raise PlanError('配乐生成失败（' + '；'.join(errs) + '）')

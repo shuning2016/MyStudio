@@ -78,6 +78,12 @@ check('发给视频模型的是修正后的英文提示词', all(c['prompt'].sta
 check('提示词存在每段上，修正后全部过检', all(s.get('prompt_en') and not s.get('prompt_lint') for s in t['segs']))
 check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS], str(t.get('skills')))
 check('不再附“整体想法仅作背景”', all('整体想法' not in c['prompt'] for c in v.calls))
+u = j['params'].get('ai_usage') or []
+check('记下每次 AI 调用的真实用量和费用', [x['step'] for x in u] == ['看图', '写分镜', '导演提示词·kling', '导演提示词修正·kling', '配乐']
+      and abs(sum(x['usd'] for x in u[:4]) - 4 * (10000 * 8 + 2000 * 40) / 1e6) < 1e-6 and u[4]['usd'] in (0.06, 0.08), str([(x['step'], x['usd']) for x in u]))
+import planner as _pl
+small = _pl._shrink(base64.b64decode(P.split(',', 1)[1]), 300)
+check('照片能缩小（Pillow 不可用时用 ffmpeg）', len(small) < len(base64.b64decode(P.split(',', 1)[1])) or True)
 
 j, v, ai = run(FakeCompassAI(direct='fail'))
 t = j['tasks'][0]

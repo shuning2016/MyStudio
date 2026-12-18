@@ -179,10 +179,12 @@ class Worker:
         try:
             sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'))
         except PlanError as e:
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
             job.update(status='plan_failed', error=str(e)); self.save_all(job)
             shutil.rmtree(self.cache_dir(job), ignore_errors=True)
             self.log('分镜失败', job['id'], str(e)); return
         p['storyboard'] = sb
+        p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
         if not p.get('auto'):
             job.update(status='planned', error=None); self.save_all(job)
             self.log('分镜写好了，等手机确认', job['id'], sb['tool']); return
@@ -212,7 +214,8 @@ class Worker:
                       audio=p.get('audio', True), n_img=p.get('n_images'), music=music)
         ok = [t for t in job['tasks'] if t['status'] == 'done']
         job['status'] = 'done' if ok else 'failed'
-        self.save(job)
+        p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()   # 配乐
+        self.save_all(job)
         shutil.rmtree(d, ignore_errors=True)
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
 
@@ -245,8 +248,9 @@ class Worker:
                         x['prompt_lint'] = problems[x['key']]
                 t['skills'] = [d['name'] for d in sb.get('skills') or []]
             self.log('导演提示词写好', job['id'], tool, f'{len(prompts)} 段', f'{len(problems)} 段仍有小问题' if problems else '全部过检')
+        p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
         if todo:
-            self.save(job)
+            self.save_all(job)
 
     def loop(self, stop=None):
         while not (stop and stop.is_set()):   # 开机时可能还没网：一直试到连上，不能让线程退出
