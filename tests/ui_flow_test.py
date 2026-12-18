@@ -48,18 +48,19 @@ try:
     cdp.wait(ws, "document.readyState==='complete'", 20); time.sleep(1)
     check('本机模式', cdp.ev(ws, 'MODE') == 'local', cdp.ev(ws, 'MODE'))
     check('空白页隐藏结果和保存按钮', cdp.ev(ws, "$('resCard').hidden && !$('savePrompt').offsetWidth"))
-    for width in [320, 375, 768, 1280, 390]:
+    for width in [320, 375, 696, 768, 1280, 390]:
         ws.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=True)
-        for expanded in [True, False]:
-            cdp.ev(ws, f"$('adv').open={str(expanded).lower()}")
-            check(f'{width}px 高级设置展开={expanded} 无横向溢出', cdp.ev(ws, 'document.documentElement.scrollWidth<=innerWidth'))
+        check(f'{width}px 模型与清晰度各一行', cdp.ev(ws, """['tools','res','count'].every(id=>{
+            const buttons=[...$(id).children];
+            return buttons.length===4 && buttons.every(b=>b.offsetHeight>0 && b.offsetTop===buttons[0].offsetTop && b.scrollWidth<=b.clientWidth);
+        }) && document.documentElement.scrollWidth<=innerWidth"""))
         if width in (390, 1280):
             shot(ws, f'empty_{width}')
     ws.call('Emulation.setDeviceMetricsOverride', width=390, height=1400, deviceScaleFactor=2, mobile=True)
     cdp.ev(ws, 'loadDemo()'); cdp.wait(ws, 'S.photos.length===3', 20)
     cdp.ev(ws, "const t=$('prompt');t.value='二十秒，三幅图转景自然：河边小路，红叶山寺，海边日落';t.dispatchEvent(new Event('input'));1")
     time.sleep(1.5)
-    check('工具默认 AI 推荐，显示比例和预览分镜', cdp.ev(ws, "$('toolsum').textContent") == 'AI 推荐模型 · 3:4' and '预览分镜' in cdp.ev(ws, "$('go').textContent"))
+    check('工具默认 AI 推荐，显示比例和预览分镜', cdp.ev(ws, "document.querySelector('#tools .on').dataset.k==='' && document.querySelector('#ratio .on').dataset.v==='3:4'") and '预览分镜' in cdp.ev(ws, "$('go').textContent"))
     check('看分镜前显示价格区间', '–' in cdp.ev(ws, "$('est').textContent"), cdp.ev(ws, "$('est').textContent"))
     shot(ws, '1_edit')
     cdp.ev(ws, "$('go').click();1")
@@ -181,10 +182,10 @@ try:
     check('可以切回原来的成片', cdp.ev(ws, "!document.querySelector('#results video').src.includes('_hd1')"))
     check('390px 不溢出', not cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth'))
     # 480p 提示
-    cdp.ev(ws, "$('adv').open=true;document.querySelector('#res [data-v=\"480p\"]').click();1")
+    cdp.ev(ws, "document.querySelector('#res [data-v=\"480p\"]').click();1")
     check('选 480p 时提醒只有 Seedance 省钱，可一键切换', not cdp.ev(ws, "$('resHint').hidden") and cdp.ev(ws, "!!$('useSd')"))
     cdp.ev(ws, "$('useSd').click();1"); check('一键切到 Seedance', cdp.ev(ws, 'S.tools.join()') == 'seedance')
-    cdp.ev(ws, "$('adv').scrollIntoView();1"); time.sleep(.5); shot(ws, '12_480p')
+    cdp.ev(ws, "$('tools').scrollIntoView({block:'center'});1"); time.sleep(.5); shot(ws, '12_480p')
     # 刷新页面后打开一单待确认的分镜：设置回到那一单的，仍可随便改
     from plan import new_plan_job
     j = new_plan_job({'prompt': '海边', 'images': [], 'duration': 12, 'ratio': '9:16', 'sound': 'silent', 'tools': ['veo']}, server.LOCAL_DB, server.LOCAL_BLOB)

@@ -97,15 +97,15 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .durrow{display:grid;grid-template-columns:repeat(4,1fr) 1.4fr;gap:8px}
 
 /* 工具 */
-.tools{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.tool{border:2px solid var(--line);background:#fff;border-radius:16px;padding:12px;text-align:left;position:relative}
-.tool.on{border-color:var(--red);background:var(--c-soft)}
-.tool .chk{position:absolute;right:10px;top:10px;width:22px;height:22px;border-radius:7px;border:2px solid var(--g4);display:grid;place-items:center;font-size:13px;color:#fff;background:#fff}
-.tool.on .chk{background:var(--red);border-color:var(--red)}
-.tool b{font-family:var(--display);font-size:15px;font-weight:600;display:block}
-.tool .d{font-size:12px;color:var(--g6);margin-top:3px}
-.tool .adj{margin-top:6px;font-size:11px;color:var(--red-d)}
-.tool .cost{margin-top:6px;font-size:12px;font-weight:800;color:var(--t-text)}
+#tools,#res,#count{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#tools button,#res button,#count button{white-space:nowrap;padding-inline:1px;min-height:44px}
+#modelHint{margin-left:auto;text-align:right}
+#modelNotes:empty{display:none}
+#modelNotes{margin-top:6px;color:var(--g7);font-size:12px}
+#modelNotes summary{cursor:pointer;color:var(--t-text)}
+#editor .checkout{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+#editor #goAuto{display:block;margin:10px auto 0;padding:8px}
+@media(max-width:380px){#tools button,#res button{font-size:12px}#tools{gap:4px;grid-template-columns:1fr 1.35fr 1fr 1fr}}
 
 .history{display:flex;flex-direction:column;gap:6px}
 .hrow{display:flex;gap:10px;align-items:center;padding:8px 10px;border:2px solid var(--line);border-radius:14px;background:#fff;font-size:13px;text-align:left;width:100%}
@@ -135,11 +135,6 @@ th{font-family:var(--display);font-weight:600;color:var(--g7);font-size:12px}
 .seg .lab{font-family:var(--display);font-size:12px;color:var(--g7);margin-bottom:4px;display:flex;justify-content:space-between}
 .music textarea{min-height:44px;font-size:13px}
 .warn{color:var(--red-d);font-size:12px;background:var(--c-soft);border-radius:10px;padding:4px 8px;margin-top:4px}
-details.adv>summary{cursor:pointer;font-family:var(--display);font-weight:600;font-size:14px;list-style:none;display:flex;align-items:center;gap:8px}
-details.adv>summary::before{content:'＋';color:var(--red)}
-details.adv[open]>summary::before{content:'－'}
-details.adv>summary small{font-family:var(--body);color:var(--g6);font-weight:600;font-size:12px;flex:1;min-width:0}
-details.adv>summary b{white-space:nowrap}
 details.pr{margin-top:6px} details.pr summary{cursor:pointer;font-size:12px;color:var(--t-text)}
 details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;font-size:11px;background:var(--g1);border:2px solid var(--line);border-radius:10px;padding:8px;margin-top:4px;max-height:260px;overflow:auto}
 .linkbtn{color:var(--g7);font-size:13px;text-decoration:underline;font-family:var(--body)}
@@ -148,7 +143,7 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
 @media (max-width:640px){.seg{grid-template-columns:1fr}}
 
 @media (max-width:640px){
-  .o7{grid-template-columns:repeat(4,1fr)} .tools{grid-template-columns:1fr} .durrow{grid-template-columns:repeat(4,1fr)} .durrow .stepper{grid-column:1/-1}
+  .o7{grid-template-columns:repeat(4,1fr)} .durrow{grid-template-columns:repeat(4,1fr)} .durrow .stepper{grid-column:1/-1}
   .brand small{display:none}
 }
 @media (max-width:480px){.brand{display:none}}
@@ -208,13 +203,10 @@ h1{font-size:24px;letter-spacing:.04em}
 .photos .lib{background:white;border-style:solid;color:var(--g7)}
 .ph .x{width:28px;height:28px}.ph .mv{padding:4px 7px;font-size:16px}
 .settings{display:grid;grid-template-columns:1.7fr 1fr;gap:22px}
-.opt,.stepper,.tool{border-width:1px;border-radius:11px;min-height:43px}
-.opt.on,.tool.on{box-shadow:inset 0 0 0 1px var(--red)}
+.opt,.stepper{border-width:1px;border-radius:11px;min-height:43px}
+.opt.on{box-shadow:inset 0 0 0 1px var(--red)}
 .durrow{grid-template-columns:repeat(4,1fr) minmax(104px,1.65fr)}
 .durrow .stepper{grid-column:auto;grid-template-columns:32px 1fr 32px}
-.adv{border-block:1px solid var(--line);padding:14px 0;margin:18px 0}
-details.adv>summary small{text-align:right;overflow-wrap:anywhere}
-#goAuto{margin-top:16px}
 #est{font-size:13px}
 .btn-main{box-shadow:none;border-radius:12px;min-height:44px}
 #go{min-width:185px;min-height:48px}
@@ -310,20 +302,19 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
       <div class="sec"><h3>时长 <small>3–60 秒</small></h3><div class="durrow" id="dur"></div></div>
       <div class="sec"><h3>声音</h3><div class="opts o2" id="sound"></div><div class="picked" id="musicPick"></div></div>
     </div>
-    <details class="adv" id="adv">
-      <summary><b>高级设置</b> <small><span id="toolsum"></span></small></summary>
-      <div class="sec"><h3>AI 工具 <small>默认自动推荐一个；多选 = 对比模式（每个工具各出一条，费用叠加）</small></h3>
-        <div class="tools" id="tools"></div></div>
-      <div class="sec"><h3>清晰度</h3><div class="opts o4" id="res"></div><div class="hint" id="resHint" hidden></div></div>
-      <div class="sec"><h3>比例</h3><div class="opts o7" id="ratio"></div></div>
-      <div class="sec"><h3>生成数量 <small>每个工具各生成几条</small></h3><div class="opts o4" id="count"></div></div>
-      <div class="sec"><h3>自选 Skill <small>最多 3 个</small></h3><div class="picked" id="skillPick"></div></div>
-      <button class="linkbtn" id="goAuto">跳过分镜，直接生成</button>
-    </details>
+    <div class="sec"><h3>模型 <small id="modelHint"></small></h3>
+      <div class="opts" id="tools"></div>
+      <div id="modelNotes"></div>
+    </div>
+    <div class="sec"><h3>清晰度</h3><div class="opts" id="res"></div><div class="hint" id="resHint" hidden></div></div>
+    <div class="sec"><h3>比例</h3><div class="opts o7" id="ratio"></div></div>
+    <div class="sec"><h3>生成数量 <small>每个模型</small></h3><div class="opts" id="count"></div></div>
+    <div class="sec"><h3>自选 Skill <small>最多 3 个</small></h3><div class="picked" id="skillPick"></div></div>
     <div class="checkout">
       <span id="est" class="muted" aria-live="polite"></span>
       <button class="btn btn-main" id="go">预览分镜</button>
     </div>
+    <button class="linkbtn" id="goAuto">跳过分镜，直接生成</button>
   </section>
 
   <!-- ② 分镜 -->
@@ -420,7 +411,7 @@ $('savePrompt').onclick=async()=>{const t=$('prompt').value.trim();if(!t){alert(
 
 /* ---------- 设置 ---------- */
 function opts(id,list,key,fmt){
-  $(id).innerHTML=list.map(v=>`<button class="opt ${S[key]===v?'on':''}" data-v="${v}">${fmt?fmt(v):v}</button>`).join('');
+  $(id).innerHTML=list.map(v=>`<button class="opt ${S[key]===v?'on':''}" aria-pressed="${S[key]===v}" data-v="${v}">${fmt?fmt(v):v}</button>`).join('');
   $(id).querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S[key]=isNaN(+b.dataset.v)||key==='res'?b.dataset.v:+b.dataset.v;renderAll();});
 }
 function renderDur(){
@@ -439,20 +430,26 @@ function renderRatio(){
 }
 let plan={};
 function renderTools(){
-  const auto=!S.tools.length;
-  $('tools').innerHTML=`<button class="tool ${auto?'on':''}" data-k=""><span class="chk">${auto?'✓':''}</span><b>自动推荐</b><div class="d">AI 看照片后选一个：有人物用可灵，风景用 Veo</div></button>`
-   +Object.entries(TOOLS).map(([k,t])=>{const p=plan[k],on=S.tools.includes(k);
-    return `<button class="tool ${on?'on':''}" data-k="${k}"><span class="chk">${on?'✓':''}</span>
-      <b>${t.name}</b><div class="d">${t.d}</div>
-      ${p&&on?`<div class="cost">约 ${money(p.usd)} · ${p.resolution} · ${p.duration}s</div>${p.notes.map(n=>`<div class="adj">· ${esc(n)}</div>`).join('')}`:''}</button>`}).join('');
+  const selected=S.tools;
+  $('modelHint').textContent=selected.length>1?'已选 '+selected.length+' 个模型，费用叠加':'可多选对比，分别计费';
+  $('tools').innerHTML=[['',{name:'自动'}],...Object.entries(TOOLS)].map(([k,t])=>{
+    const on=k?selected.includes(k):!selected.length;
+    return `<button class="opt tool ${on?'on':''}" aria-pressed="${on}" aria-label="${t.name}" data-k="${k}">${k==='seedance'?'Seedance':t.name}</button>`;
+  }).join('');
+  const notes=$('modelNotes'),open=notes.querySelector('details')?.open;
+  notes.innerHTML=selected.length?`<details ${open?'open':''}><summary>模型说明与费用</summary>${selected.map(k=>{
+    const p=plan[k],t=TOOLS[k];
+    return `<p><b>${t.name}</b> · ${t.d}</p>${p?`<p>约 ${money(p.usd)} · ${p.resolution} · ${p.duration}s</p>${p.notes.map(n=>`<div>${esc(n)}</div>`).join('')}`:''}`;
+  }).join('')}</details>`:'';
+  if(selected.includes('seedance')&&S.photos.length)notes.insertAdjacentHTML('afterbegin','<div>如照片有清晰真人脸，请用可灵或 Veo。</div>');
   $('tools').querySelectorAll('.tool').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
     S.tools=!k?[]:S.tools.includes(k)?S.tools.filter(x=>x!==k):[...S.tools,k];renderAll();});
 }
 function renderAll(){
-  opts('res',['480p','720p','1080p','4k'],'res',v=>v==='4k'?'4K':v==='480p'?'480p<br>试片':v);
+  opts('res',['480p','720p','1080p','4k'],'res',v=>v==='4k'?'4K':v);
   $('resHint').hidden=S.res!=='480p'; if(S.res==='480p'){const sd=S.tools.includes('seedance');
-    $('resHint').innerHTML=sd?'✓ Seedance 480p 约是 1080p 的五分之一价。满意后在成片下面点「变清晰」，不满意就改了再试。'
-      :'480p 试片只有 Seedance 能省钱；可灵不分清晰度，Veo 最低 720p、和 1080p 同价。Seedance 不收有清晰真人脸的照片。 <button class="pill p-teal" id="useSd">改用 Seedance 试片</button>';
+    $('resHint').innerHTML=sd?'480p 试片生成后可放大到 1080p。'
+      :'只有 Seedance 支持低价 480p 试片。 <button class="pill p-teal" id="useSd">改用 Seedance 试片</button>';
     if(!sd)$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
   $('sound').innerHTML=[['music','配乐'],['silent','无声']].map(([v,n])=>`<button class="opt ${S.sound===v?'on':''}" data-v="${v}">${n}</button>`).join('');
@@ -483,9 +480,6 @@ function payload(withImages){
 }
 async function estimate(body){const r=await fetch('/api/estimate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
 function update(){
-  $('toolsum').textContent=S.tools.length?S.tools.map(k=>TOOLS[k].name).join(' + ')+(S.tools.length>1?'（对比）':''):'AI 推荐模型';
-  const extras=[S.res!=='1080p'&&S.res,S.ratio!=='adaptive'&&S.ratio,S.count>1&&('×'+S.count),S.skills.length&&S.skills.length+' 个 Skill'].filter(Boolean);
-  if(extras.length) $('toolsum').textContent+=' · '+extras.join(' · ');
   renderTools(); refreshSb();
   clearTimeout(estTimer);
   const can=['local','relay'].includes(MODE);
