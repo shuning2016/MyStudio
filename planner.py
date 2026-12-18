@@ -15,7 +15,13 @@ from _compass import balance_msg
 import skillbook
 from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_words
 
-CHAT_MODEL = 'claude-fable-5-2'          # 看图和写中文分镜（Anthropic 最好的）
+# 每一步用哪个模型（Shuning 2026-12-18 定：只有写分镜这一步用旗舰，其他按任务难度选）
+STEP_MODELS = {
+    '看图': ['claude-sonnet-5-5', 'claude-opus-5-5'],        # 感知类，Sonnet 视觉够用；失败时升到 Opus
+    '写分镜': ['claude-fable-5-2', 'claude-opus-5-5'],       # 创意核心、决定废片率，用旗舰；Fable 不可用时 Opus 顶替，不降 Sonnet
+    '导演提示词': ['claude-opus-5-5'],                        # 按 skill 做规范转换（含修正轮），Opus 足够，不升 Fable
+}
+CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
 MUSIC_MODELS = ('lyria-3-pro-preview', 'lyria-002')   # 先试 Lyria 3 Pro（2026-12-18 经 Compass 仍报参数错误）；实际由 Lyria 2 出（30 秒一段，循环）
 
 
@@ -31,7 +37,8 @@ def friendly_http(status, text):
     return f'Compass 出错（HTTP {status}）：{text[:200]}'
 
 
-PRICES = {'claude-fable-5-2': (8.0, 40.0), 'claude-opus-5-5': (4.0, 20.0)}   # 美元 / 百万 token（Anthropic 标价，2026-11）
+# 美元 / 百万 token（Anthropic 标价 2026-11）：输入、输出、缓存读取；缓存写入按输入 ×1.25（5 分钟缓存）
+PRICES = {'claude-fable-5-2': (8.0, 40.0, 0.20), 'claude-opus-5-5': (4.0, 20.0, 0.20), 'claude-sonnet-5-5': (2.0, 10.0, 0.10)}
 LYRIA2_USD = 0.06   # 每次 30 秒（Vertex 标价）
 
 
@@ -92,21 +99,39 @@ class Planner:
         self.base, self.token, self.post, self.log = base, token, post, log
         self.usage = []   # 每次调用的真实用量：{step, model, in, out, usd}
 
-    def _record(self, step, model, tin, tout, usd=None):
+    def _record(self, step, model, tin, tout, usd=None, cache_write=0, cache_read=0):
         if usd is None:
-            pi, po = PRICES.get(model, (0, 0))
-            usd = tin / 1e6 * pi + tout / 1e6 * po
-        self.usage.append(dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4)))
+            pi, po, pc = PRICES.get(model, (0, 0, 0))
+            usd = (tin * pi + cache_write * pi * 1.25 + cache_read * pc + tout * po) / 1e6
+        row = dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4))
+        if cache_write or cache_read:
+            row.update(cache_write=cache_write, cache_read=cache_read)
+        self.usage.append(row)
 
     def take_usage(self):
         u, self.usage = self.usage, []
         return u
 
-    def chat(self, content, max_tokens=2500, step='chat'):
-        """content 用 OpenAI 写法（text / image_url）。Claude 在 Compass 上只走 /messages（Anthropic 格式），
-        /chat/completions 会返回 404「Model not supported by this endpoint」（2026-12-18 实测）；其他厂商走 /chat/completions。"""
+    def chat(self, content, max_tokens=2500, step='写分镜', cache_first=False):
+        """按 STEP_MODELS 选模型调用；第一个模型失败（余额、下线、拒答、5xx）就换下一个。
+        content 用 OpenAI 写法（text / image_url）。cache_first=True 时第一段文字打缓存标记（放稳定不变的 skill 原文）。"""
+        key = next((k for k in STEP_MODELS if step.startswith(k)), '写分镜')
+        errs = []
+        for model in STEP_MODELS[key]:
+            try:
+                return self._chat_once(model, content, max_tokens, step, cache_first)
+            except PlanError as e:
+                errs.append(f'{model}: {e}')
+                if '余额不足' in str(e):   # 整个账号没钱，换模型也没用
+                    raise
+                self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
+        raise PlanError('；'.join(errs)[:300])
+
+    def _chat_once(self, model, content, max_tokens, step, cache_first):
+        """Claude 在 Compass 上只走 /messages（Anthropic 格式），/chat/completions 会 404（2026-12-18 实测）；
+        写法与学堂 genibook/kernel/llm.py 的 Anthropic SDK 调用一致（同一端点、同一请求体）。"""
         H = {'Authorization': 'Bearer ' + self.token}
-        claude = CHAT_MODEL.startswith('claude')
+        claude = model.startswith('claude')
         if claude:
             blocks = []
             for c in content:
@@ -115,11 +140,15 @@ class Planner:
                 else:
                     head, data = c['image_url']['url'].split(',', 1)
                     blocks.append({'type': 'image', 'source': {'type': 'base64', 'media_type': head[5:].split(';')[0], 'data': data}})
-            url, body = self.base + '/messages', dict(model=CHAT_MODEL, max_tokens=max_tokens + 4000,   # 回复前有思考，留出余量
-                                                       messages=[{'role': 'user', 'content': blocks}])
+            if cache_first and blocks and blocks[0]['type'] == 'text':
+                blocks[0]['cache_control'] = {'type': 'ephemeral'}
+            body = dict(model=model, max_tokens=max_tokens + 4000, messages=[{'role': 'user', 'content': blocks}])
+            if 'sonnet-5-5' in model:
+                body['thinking'] = {'type': 'between_tools'}   # 看图不需要长思考（学堂同样做法）
+            url = self.base + '/messages'
             H['anthropic-version'] = '2023-06-01'
         else:
-            url, body = self.base + '/chat/completions', dict(model=CHAT_MODEL, max_completion_tokens=max_tokens,
+            url, body = self.base + '/chat/completions', dict(model=model, max_completion_tokens=max_tokens,
                                                                messages=[{'role': 'user', 'content': content}])
         try:
             r = self.post(url, headers=H, timeout=300, json=body)
@@ -130,13 +159,15 @@ class Planner:
         try:
             d = r.json()
             u = d.get('usage') or {}
-            self._record(step, CHAT_MODEL, int(u.get('input_tokens') or u.get('prompt_tokens') or 0),
-                         int(u.get('output_tokens') or u.get('completion_tokens') or 0))
+            self._record(step, model, int(u.get('input_tokens') or u.get('prompt_tokens') or 0),
+                         int(u.get('output_tokens') or u.get('completion_tokens') or 0),
+                         cache_write=int(u.get('cache_creation_input_tokens') or 0), cache_read=int(u.get('cache_read_input_tokens') or 0))
             if claude:
-                text = ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
+                if d.get('stop_reason') == 'refusal':
+                    raise PlanError('模型拒绝了这个请求')
                 if d.get('stop_reason') == 'max_tokens':
                     raise PlanError('AI 回复太长被截断了，请重试')
-                return text
+                return ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
             return d['choices'][0]['message']['content']
         except (ValueError, KeyError, IndexError, TypeError):
             raise PlanError('Compass 返回格式不对')
@@ -234,6 +265,7 @@ class Planner:
         picked = skillbook.pick(idea, info['photos'], n)
         return dict(info, tool=rec, reason=reason, tools=chosen, beats=beats, keys=keys, key_desc=desc,
                     segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))], model=CHAT_MODEL,
+                    models={k: v[0] for k, v in STEP_MODELS.items()},
                     skills=[dict(name=k, why=w) for k, w in picked])
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
@@ -251,11 +283,9 @@ class Planner:
                          f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}')
         caps = '\n'.join(f'image {p["i"]}: {p.get("caption", "")} | composition: {p.get("composition", "")} | light: {p.get("light", "")}'
                           for p in photos) or '(no photos)'
-        ask = f'''You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.
-
-{skillbook.bundle(picked, len(images or []))}
-
-{skillbook.house_rules(tool, sound)}
+        prefix = ('You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.\n\n'
+                  + skillbook.bundle(picked, len(images or [])))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
+        ask = f'''{skillbook.house_rules(tool, sound)}
 
 The user's idea (Chinese): {idea}
 Overall look agreed with the user: {sb.get("style", "")}
@@ -264,11 +294,11 @@ Photos, in order (attached below):
 
 Segments to write (each one becomes its own generation; keep people, wardrobe, light and screen direction consistent from one to the next):
 {chr(10).join(lines)}'''
-        content = [{'type': 'text', 'text': ask}]
+        content = [{'type': 'text', 'text': prefix}, {'type': 'text', 'text': ask}]
         for b in images or []:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})
         keys = [s.get('key') for s in segs]
-        prompts = self._prompts(self.chat(content, max_tokens=8000, step=f'导演提示词·{tool}'), keys)
+        prompts = self._prompts(self.chat(content, max_tokens=8000, step=f'导演提示词·{tool}', cache_first=True), keys)
         problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
         problems = {k: v for k, v in problems.items() if v}
         if problems:   # 不合格的段落让模型按问题清单改一次
@@ -276,7 +306,8 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
                 '\n\nFix ONLY these problems and return the full JSON again:\n' + \
                 '\n'.join(f'- {k}: ' + '; '.join(v) for k, v in problems.items())
             try:
-                prompts.update({k: v for k, v in self._prompts(self.chat([{'type': 'text', 'text': fix}] + content[1:], max_tokens=8000, step=f'导演提示词修正·{tool}'), keys).items() if v})
+                prompts.update({k: v for k, v in self._prompts(self.chat([content[0], {'type': 'text', 'text': fix}] + content[2:], max_tokens=8000,
+                                                                       step=f'导演提示词修正·{tool}', cache_first=True), keys).items() if v})
             except PlanError as e:
                 self.log('提示词修正失败，用第一版', str(e))
             problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}

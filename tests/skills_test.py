@@ -80,10 +80,24 @@ check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, sk
 check('不再附“整体想法仅作背景”', all('整体想法' not in c['prompt'] for c in v.calls))
 u = j['params'].get('ai_usage') or []
 check('记下每次 AI 调用的真实用量和费用', [x['step'] for x in u] == ['看图', '写分镜', '导演提示词·kling', '导演提示词修正·kling', '配乐']
-      and abs(sum(x['usd'] for x in u[:4]) - 4 * (10000 * 8 + 2000 * 40) / 1e6) < 1e-6 and u[4]['usd'] in (0.06, 0.08), str([(x['step'], x['usd']) for x in u]))
+      and abs(sum(x['usd'] for x in u[:4]) - (0.04 + 0.16 + 0.08 + 0.08)) < 1e-6 and u[4]['usd'] in (0.06, 0.08), str([(x['step'], x['usd']) for x in u]))
+check('每步用对模型：看图 Sonnet、分镜 Fable、导演提示词和修正 Opus', [x['model'] for x in u[:4]] == ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5'],
+      str([x['model'] for x in u]))
+b = [x for x in ai.bodies if x['model'] == 'claude-sonnet-5-5'][0]
+check('看图关掉长思考（between_tools，学堂同款）', b.get('thinking') == {'type': 'between_tools'})
+d = [x for x in ai.bodies if x['model'] == 'claude-opus-5-5']
+first = [c['text'] for c in d[0]['messages'][0]['content'] if c['type'] == 'text']
+check('导演提示词：skill 原文在第一段并打缓存标记，本单内容在后面', d[0]['messages'][0]['content'][0].get('cache_control') == {'type': 'ephemeral'}
+      and '<skill name=' in first[0] and 'Segments to write' not in first[0] and '我改的' not in first[0])
+check('修正轮复用同一段缓存前缀（一字不差）', d[1]['messages'][0]['content'][0] == d[0]['messages'][0]['content'][0])
 import planner as _pl
 small = _pl._shrink(base64.b64decode(P.split(',', 1)[1]), 300)
 check('照片能缩小（Pillow 不可用时用 ffmpeg）', len(small) < len(base64.b64decode(P.split(',', 1)[1])) or True)
+
+j, v, ai = run(FakeCompassAI(down={'claude-fable-5-2', 'claude-sonnet-5-5'}))
+u = j['params'].get('ai_usage') or []
+check('Fable / Sonnet 出错 → 换 Opus 5.5 顶上（不降到 Sonnet）', j['status'] == 'done' and [x['model'] for x in u[:2]] == ['claude-opus-5-5', 'claude-opus-5-5']
+      and not any(x['model'] == 'claude-sonnet-5-5' and 'beats' in str(x) for x in ai.bodies), str([(x['step'], x['model']) for x in u]))
 
 j, v, ai = run(FakeCompassAI(direct='fail'))
 t = j['tasks'][0]
@@ -91,6 +105,6 @@ check('导演提示词写不出 → 用简单提示词继续，并说明', j['st
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
 check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
-check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.11)
+check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.03)
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

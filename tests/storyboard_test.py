@@ -58,7 +58,7 @@ def drain(w):
 db, blob, vid, ai, w = setup()
 job = new_plan_job({'prompt': '制作二十秒视频，我们三个在鸭川散步', 'images': PHOTOS, 'duration': 20}, db, blob)
 check('提交分镜：状态 plan_queued，照片进 Blob', job['status'] == 'plan_queued' and len(blob.files) == 1)
-check('看分镜前给出价格区间（可灵 / Veo）', job['params']['est_range'] == [4.11, 4.31], str(job['params']['est_range']))
+check('看分镜前给出价格区间（可灵 / Veo）', job['params']['est_range'] == [4.03, 4.23], str(job['params']['est_range']))
 drain(w)
 j = read_job(db, job['id']); sb = j['params'].get('storyboard') or {}
 check('分镜写好：状态 planned', j['status'] == 'planned', j['status'] + ' ' + str(j.get('error')))
@@ -69,7 +69,7 @@ check('分镜阶段没有提交任何视频', vid.calls == [])
 
 # 2 改分镜 → 确认 → 生成（按分镜写提示词、无声生成、统一配乐）
 out = confirm(db, job['id'], {'beats': {'1-2': '我改的：三人回头挥手'}})
-check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 4.11, str(out['params']['est_usd']))
+check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 4.03, str(out['params']['est_usd']))
 try:
     confirm(db, job['id'], {}); check('重复确认被拦截', False)
 except PermissionError:

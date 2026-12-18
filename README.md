@@ -37,7 +37,17 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 ## 简单版流程（2026-12-18：看图 → 分镜确认 → 生成 → 配乐）
 
 1. 手机 `POST /api/plan`：照片进 Blob，状态 `plan_queued`（这一步约 $0.05）。
-2. Mac `worker.py` → `planner.py`：Claude（claude-fable-5-2）看图（描述、有无人物、横竖）→ 推荐工具（有人物=可灵，风景=Veo）→ 按分段写每段分镜。状态 `planned`。
+2. Mac `worker.py` → `planner.py`：Claude 看图（描述、有无人物、横竖）→ 推荐工具（有人物=可灵，风景=Veo）→ 按分段写每段分镜。状态 `planned`。
+
+   每步的模型（`planner.STEP_MODELS`，2026-12-18 定）：
+
+   | 步骤 | 模型 | 出错时换 |
+   |---|---|---|
+   | 看图 | claude-sonnet-5-5（between_tools，不长思考） | claude-opus-5-5 |
+   | 写中文分镜 | claude-fable-5-2 | claude-opus-5-5（不降到 Sonnet） |
+   | 英文导演提示词 + 修正轮 | claude-opus-5-5，skill 原文放第一段打缓存标记 | — |
+
+   Claude 在 Compass 上只走 `/messages`（与学堂 `genibook/kernel/llm.py` 同一端点）。余额不足（402）不换模型，直接报错。
 3. 手机展示分镜卡，可改每段文字和配乐描述；`POST /api/confirm`（条件更新，只受理一次）→ `queued`。
 4. Mac 按段无声生成、拼接，全部出片后用 Lyria 3 Pro 生成一首配乐统一混入（失败就发布无声版并说明）。
 - 「跳过分镜」= `auto=true`：写完分镜直接生成，提交时按推荐范围最高价查预算。

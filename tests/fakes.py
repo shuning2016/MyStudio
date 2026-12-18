@@ -22,10 +22,10 @@ class Resp:
 
 class FakeCompassAI:
     """假的对话 + 配乐接口。people=照片里是否有人；music_ok=配乐是否成功；balance=False 模拟余额不足。"""
-    def __init__(self, people=True, music_ok=True, balance=True, direct='ok'):
+    def __init__(self, people=True, music_ok=True, balance=True, direct='ok', down=()):
         """direct：导演提示词这一步的表现。ok=一次合格；fix=第一次不合格、改一次后合格；fail=返回坏格式。"""
         self.people, self.music_ok, self.balance, self.direct = people, music_ok, balance, direct
-        self.calls = []; self.texts = []
+        self.calls = []; self.texts = []; self.bodies = []; self.down = set(down)   # down：模拟下线/出错的模型
     def post(self, url, headers=None, json=None, timeout=None):
         self.calls.append(url)
         if not self.balance:
@@ -36,7 +36,10 @@ class FakeCompassAI:
                 return Resp(404, {'retcode': 40403})
             if not anth and 'claude' in json.get('model', ''):
                 return Resp(404, {'retcode': 40403, 'message': 'Model not supported by this endpoint'})   # 和真 Compass 一样
-            text = json['messages'][0]['content'][0]['text']
+            self.bodies.append(json)
+            if json.get('model') in self.down:
+                return Resp(503, {'message': 'model unavailable'})
+            text = '\n\n'.join(c['text'] for c in json['messages'][0]['content'] if c['type'] == 'text')
             n = sum(1 for c in json['messages'][0]['content'] if c['type'] in ('image_url', 'image'))
             self.texts.append(text)
             if 'Segments to write' in text:
