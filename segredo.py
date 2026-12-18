@@ -29,6 +29,7 @@ class Redo:
         self.share, self.unshare, self.log, self.check_s, self.sleep = share, unshare, log, check_s, sleep
 
     def run(self, job, save):
+        self.jid = job['id']
         for t in job['tasks']:
             if t.get('status') != 'done' or not t.get('segs'):
                 continue
@@ -84,13 +85,18 @@ class Redo:
                 o['local'] = t['segs'][0]['local'] = str(keep)
 
     # ---- 写提示词 ----
+    def _photo(self, k):
+        """这一单的第 k 张原照片（worker 生成结束时留在 Mac 上的）；没有就返回 None。"""
+        f = self.out / f'{self.jid}_photo{k + 1}.jpg' if isinstance(k, int) and not isinstance(k, bool) else None
+        return f.read_bytes() if f and f.is_file() else None
+
     def _anchors(self, t, i):
         """这一段重新生成时的首尾帧（锁住接缝）：返回 (首帧, 末帧或 None, 有没有上一段, 有没有下一段)。"""
         segs = t['segs']; s = segs[i]; cur = picked(s)['local']
         prev = picked(segs[i - 1])['local'] if i > 0 else None
         nxt = picked(segs[i + 1])['local'] if i + 1 < len(segs) else None
-        first = last_frame(prev) if prev else frame_at(cur, 0, 1600)
-        last = frame_at(nxt, 0, 1600) if nxt else (last_frame(cur) if s.get('last') is not None else None)
+        first = last_frame(prev) if prev else self._photo(s.get('first')) or frame_at(cur, 0, 1600)
+        last = frame_at(nxt, 0, 1600) if nxt else (self._photo(s.get('last')) or last_frame(cur) if s.get('last') is not None else None)
         return first, last, bool(prev), bool(nxt)
 
     def _compile(self, job, t, i, tool, dur, note, anchors):

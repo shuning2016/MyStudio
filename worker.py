@@ -183,7 +183,7 @@ class Worker:
                 if n:
                     shutil.rmtree(d, ignore_errors=True)
         for f in self.out.glob('*_*'):   # 分段和配乐留 30 天，供单段重做；成片不动
-            if re.search(r'_((hd\d+_)?seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
+            if re.search(r'_((hd\d+_)?seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+|photo\d+\.jpg)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
                 f.unlink(missing_ok=True)
 
     def start(self, jid, kind='gen'):
@@ -310,6 +310,8 @@ class Worker:
         job['status'] = 'done' if ok else 'failed'
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()   # 配乐
         self.save_all(job)
+        for i, b in enumerate(images or []):   # 原照片在 Mac 上留 30 天（不上传）：重做第一段开头、最后一段结尾时用原图，不用视频截图（Seedance 会把截图当真人拒收）
+            (self.out / f'{job["id"]}_photo{i + 1}.jpg').write_bytes(b)
         shutil.rmtree(d, ignore_errors=True)
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
 
