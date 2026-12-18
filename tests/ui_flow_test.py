@@ -1,0 +1,81 @@
+"""真浏览器走一遍新流程：素材 → AI 看图写分镜 → 改分镜 → 确认 → 生成 → 配乐成片。
+本机服务（server.Handler）+ 内存数据库 + 假 Compass，不花钱。截图存 /tmp/mv_ui_*.png。
+运行：python3 tests/ui_flow_test.py"""
+import base64, importlib.util, os, sys, tempfile, threading, time
+from pathlib import Path
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
+os.environ['MYVIDEO_WORKER'] = '0'
+import http.server                      # noqa: E402
+import server                           # noqa: E402
+import worker                           # noqa: E402
+from _mvqueue import LocalDB, LocalBlob  # noqa: E402
+from planner import Planner             # noqa: E402
+from fakes import FakeCompassAI, FakeVideo  # noqa: E402
+from media_fixture import sample_mp4    # noqa: E402
+
+spec = importlib.util.spec_from_file_location('cdp', os.path.expanduser('~/My Projects/Python projects/MyReader/tests/cdp.py'))
+cdp = importlib.util.module_from_spec(spec); spec.loader.exec_module(cdp)
+
+ok = True
+def check(name, cond, extra=''):
+    global ok; ok &= bool(cond); print(('✅' if cond else '❌'), name, extra)
+
+
+tmp = tempfile.mkdtemp()
+server.TOKEN, server.BASE = 'tok', 'https://compass.test'
+server.LOCAL_DB = LocalDB(':memory:')
+server.LOCAL_BLOB = LocalBlob(Path(tmp) / 'req', server.OUTS)
+ai, vid = FakeCompassAI(people=True), FakeVideo()
+get = lambda u: server.LOCAL_BLOB.get(u) if u.startswith('local:') else sample_mp4(2, True)
+w = worker.Worker(server.LOCAL_DB, server.LOCAL_BLOB, server.BASE, server.TOKEN, server.OUTS, http_get=get,
+                  submit=vid.submit, check=vid.check, poll_s=0.3, check_s=0, log=lambda *a: None,
+                  planner=Planner(server.BASE, server.TOKEN, post=ai.post, log=lambda *a: None))
+stop = threading.Event()
+threading.Thread(target=w.loop, args=(stop,), daemon=True).start()
+PORT = 8797
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), server.Handler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def shot(ws, name):
+    Path(f'/tmp/mv_ui_{name}.png').write_bytes(base64.b64decode(ws.call('Page.captureScreenshot', format='png')['data']))
+
+
+p, ws = cdp.launch(390, 1400, 2)
+try:
+    ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/simple.html')
+    cdp.wait(ws, "document.readyState==='complete'", 20); time.sleep(1)
+    check('本机模式', cdp.ev(ws, 'MODE') == 'local', cdp.ev(ws, 'MODE'))
+    cdp.ev(ws, 'loadDemo()'); cdp.wait(ws, 'S.photos.length===3', 20)
+    cdp.ev(ws, "const t=$('prompt');t.value='二十秒，三幅图转景自然：河边小路，红叶山寺，海边日落';t.dispatchEvent(new Event('input'));1")
+    time.sleep(1.5)
+    check('工具默认 AI 推荐，按钮写着看分镜', cdp.ev(ws, "$('toolsum').textContent") == '工具：AI 推荐' and '看分镜' in cdp.ev(ws, "$('go').textContent"))
+    check('看分镜前显示价格区间', '–' in cdp.ev(ws, "$('est').textContent"), cdp.ev(ws, "$('est').textContent"))
+    shot(ws, '1_edit')
+    cdp.ev(ws, "$('go').click();1")
+    check('分镜写好并显示 2 段可改的文字', cdp.wait(ws, "document.querySelectorAll('#sbBody textarea[data-key]').length===2", 30))
+    check('推荐可灵并说明理由', '可灵' in cdp.ev(ws, "document.querySelector('.rec').textContent"))
+    check('照片标签：有人物', cdp.ev(ws, "document.querySelectorAll('.chip .p-red').length") == 3)
+    check('确认前没有提交任何视频', vid.calls == [])
+    check('流程条停在「确认分镜」', cdp.ev(ws, "document.querySelector('#steps .on').textContent") == '③ 确认分镜')
+    cdp.wait(ws, "!$('sbGo').disabled", 10)
+    check('生成按钮带价格', '$' in cdp.ev(ws, "$('sbGo').textContent"), cdp.ev(ws, "$('sbGo').textContent"))
+    cdp.ev(ws, "document.querySelector('#sbBody textarea[data-key=\"1-2\"]').value='我在手机上改的：镜头拉远看到海';1")
+    cdp.ev(ws, "$('sbCard').scrollIntoView();1"); time.sleep(0.3); shot(ws, '2_storyboard')
+    check('横向不溢出（390px）', not cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth'))
+    cdp.ev(ws, "$('sbGo').click();1"); cdp.wait(ws, "$('confirm').open", 5); time.sleep(0.3); shot(ws, '3_confirm')
+    check('确认框列出配乐费用', '配乐' in cdp.ev(ws, "$('planTable').textContent"))
+    cdp.ev(ws, "$('ok').click();1")
+    check('生成完成', cdp.wait(ws, "CUR&&CUR.status==='done'", 90), str(cdp.ev(ws, 'CUR&&CUR.status')))
+    check('改写的分镜进了第 2 段提示词', any('我在手机上改的' in c['prompt'] for c in vid.calls))
+    check('页面上有可播放的视频', cdp.ev(ws, "!!document.querySelector('#results video')"))
+    check('结果卡写着配乐', '配乐' in cdp.ev(ws, "$('results').textContent"))
+    cdp.ev(ws, "scrollTo(0,0);1"); time.sleep(0.3); shot(ws, '4_result')
+finally:
+    p.kill(); stop.set(); srv.shutdown()
+    rows, _ = server.LOCAL_DB.q('SELECT id FROM MyVideoJob', [])
+    for r in rows:
+        for f in server.OUTS.glob(r['id'] + '*'):
+            f.unlink()
+print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

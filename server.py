@@ -5,8 +5,8 @@
     COMPASS_AUTH_TOKEN Compass 密钥
   也可以用 COMPASS_ENV_FILE 指向一个含 COMPASS_AUTH_TOKEN= 的文件。
 - 支持的视频工具：Seedance 2.5 / 可灵 V4 / Veo 3.1。
-- 防重复扣费：任务提交前先落盘，拿到 id 立刻落盘；同一 request_id 只受理一次；失败不自动重试。
-- 服务重启会接着轮询未完成的任务。
+- 本机页面提交的任务和手机任务走同一套代码（plan → 分镜确认 → worker/pipeline），存储是 jobs/local.db。
+- 防重复扣费：每段提交前落盘、拿到 id 立刻落盘；确认用条件更新只受理一次；失败不自动重试；重启接着轮询。
 """
 import base64, http.server, json, os, re, subprocess, sys, threading, time, uuid
 from pathlib import Path
@@ -17,7 +17,7 @@ mimetypes.add_type('application/manifest+json', '.webmanifest')
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
-from _core import TOOLS, RATIO_VAL, plan, estimate, make_tasks  # noqa: E402
+from _core import TOOLS, estimate  # noqa: E402
 
 JOBS = ROOT / 'jobs'
 OUTS = ROOT / 'outputs'
@@ -60,78 +60,32 @@ BASE = _ENV.get('COMPASS_BASE_URL', '').rstrip('/')
 H = {'Authorization': 'Bearer ' + TOKEN}
 MAX_JOB_USD = float(os.environ.get('MAX_JOB_USD', '30'))   # 单次生成预估上限，超过拒绝
 LOCK = threading.Lock()
-SEEN_REQ = set()
 
 
 from _compass import submit as compass_submit, check as compass_check  # noqa: E402  与 Vercel 共用
 
 
-def decode_data_url(u):
-    return base64.b64decode(u.split(',', 1)[1])
+# 本机版与手机版走同一套代码（api/plan.py → worker.py → pipeline.py），只是存储换成本地 SQLite + 本地文件
+from _mvqueue import LocalDB, LocalBlob, job_row_to_dict  # noqa: E402
+LOCAL_DB = LocalDB(JOBS / 'local.db')
+LOCAL_BLOB = LocalBlob(JOBS / 'req', OUTS)
 
 
-def save_job(job):
-    with LOCK:
-        (JOBS / f'{job["id"]}.json').write_text(json.dumps(job, ensure_ascii=False, indent=1))
+def local_get(u):
+    return LOCAL_BLOB.get(u) if u.startswith('local:') else requests.get(u, timeout=600).content
 
 
-def _pipeline():
-    from pipeline import Pipeline
-    return Pipeline(base=BASE, token=TOKEN, submit=compass_submit, check=compass_check,
-                    get=lambda u: requests.get(u, timeout=600).content, outdir=OUTS,
-                    publish=lambda t, local, src: f'/outputs/{Path(local).name}',   # 本机版直接从本机播放
-                    log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
+def local_job(jid):
+    from job import read_job
+    j = read_job(LOCAL_DB, jid)
+    if j:
+        j['worker_online'] = bool(TOKEN and BASE)
+    return j
 
 
-def run_job(job):
-    """分段接力生成（见 pipeline.py），出错如实记录，不自动重提。"""
-    try:
-        imgs = [Path(p).read_bytes() for p in job.get('images') or []]
-        _pipeline().run(job['id'], job['tasks'], job['prompt'], job['ratio'], imgs, save=lambda: save_job(job),
-                        audio=job.get('audio', True), n_img=len(imgs))
-    except Exception as e:
-        for t in job['tasks']:
-            if t['status'] not in ('done', 'failed', 'unknown'):
-                t['status'] = 'error'; t['error'] = f'本机处理出错：{type(e).__name__}: {e}'[:300]
-        save_job(job)
-
-
-def start_job(req):
-    if not req.get('request_id') or req['request_id'] in SEEN_REQ:
-        raise ValueError('重复提交已拦截（同一次点击只受理一次）')
-    if not req.get('prompt', '').strip():
-        raise ValueError('请先写提示词')
-    if not req.get('tools'):
-        raise ValueError('至少选择 1 个 AI 工具')
-    if any(t not in TOOLS for t in req['tools']):
-        raise ValueError('不支持的工具')
-    req['count'] = max(1, min(4, int(req.get('count', 1))))
-    p = plan(req)
-    if 'kling' in req['tools'] and not req.get('images'):
-        raise ValueError('可灵需要至少 1 张照片')
-    total = round(sum(x['usd'] for x in p), 2)
-    if total > MAX_JOB_USD:
-        raise ValueError(f'预估 ${total} 超过单次上限 ${MAX_JOB_USD}，请降低清晰度、时长或数量')
-    SEEN_REQ.add(req['request_id'])
-    jid = time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:4]
-    jdir = JOBS / jid; jdir.mkdir()
-    imgs = []
-    for i, u in enumerate(req.get('images') or []):
-        f = jdir / f'img{i + 1}.jpg'; f.write_bytes(decode_data_url(u)); imgs.append(str(f))
-    job = dict(id=jid, created=time.time(), prompt=req['prompt'], resolution=req['resolution'], duration=req['duration'],
-               ratio=req['ratio'], count=req['count'], audio=p[0]['audio'] if p else True, images=imgs, est_usd=total,
-               tasks=make_tasks(p))
-    save_job(job)
-    threading.Thread(target=run_job, args=(job,), daemon=True).start()
-    return job
-
-
-def resume():
-    """重启后接着做没完成的任务（段落级防重提由 pipeline 负责）。"""
-    for f in JOBS.glob('*.json'):
-        job = json.loads(f.read_text())
-        if any(t['status'] not in ('done', 'failed', 'unknown', 'error', 'timeout') for t in job['tasks']):
-            threading.Thread(target=run_job, args=(job,), daemon=True).start()
+def local_jobs(n=20):
+    rows, _ = LOCAL_DB.q('SELECT id, created, updated, status, prompt, params, tasks, error FROM MyVideoJob ORDER BY created DESC LIMIT ?', [n])
+    return [job_row_to_dict(r) for r in rows]
 
 
 # ---------------- HTTP ----------------
@@ -155,14 +109,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/tools':
             return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS})
         if path == '/api/jobs':
-            jobs = sorted((json.loads(f.read_text()) for f in JOBS.glob('*.json')), key=lambda j: -j['created'])[:20]
-            for j in jobs: j.pop('images', None)
-            return self._json(200, jobs)
-        m = re.fullmatch(r'/api/jobs/([\w-]+)', path)
-        if m:
-            f = JOBS / f'{m.group(1)}.json'
-            if not f.exists(): return self._json(404, {'error': 'not found'})
-            j = json.loads(f.read_text()); j.pop('images', None); return self._json(200, j)
+            return self._json(200, local_jobs())
+        if path == '/api/job' or re.fullmatch(r'/api/jobs/[\w-]+', path):
+            from urllib.parse import parse_qs
+            jid = parse_qs(urlparse(self.path).query).get('id', [''])[0] if path == '/api/job' else path.rsplit('/', 1)[1]
+            j = local_job(jid)
+            return self._json(200 if j else 404, j or {'error': '找不到这个任务'})
         # 只开放页面、示例图和视频；脚本、任务记录（含照片）、密钥文件一律不对外
         ok = (re.fullmatch(r'/[\w-]+\.html', path) or re.fullmatch(r'/samples/[\w-]+\.svg', path)
               or path in ('/manifest.webmanifest', '/sw.js', '/pwa.js') or re.fullmatch(r'/icons/[\w-]+\.(png|svg)', path)
@@ -210,20 +162,35 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             if path == '/api/estimate':
                 return self._json(200, estimate(req, MAX_JOB_USD))
+            if path in ('/api/plan', '/api/confirm', '/api/generate') and not (TOKEN and BASE):
+                raise ValueError('本机还没配置 Compass：设置 COMPASS_BASE_URL 和 COMPASS_AUTH_TOKEN 后重启')
+            if path == '/api/plan':
+                from plan import new_plan_job
+                return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD))
+            if path == '/api/confirm':
+                from confirm import confirm
+                try:
+                    return self._json(200, confirm(LOCAL_DB, str(req.get('id') or ''), req.get('choice') or {}, MAX_JOB_USD))
+                except LookupError as e:
+                    return self._json(404, {'error': str(e)})
+                except PermissionError as e:
+                    return self._json(409, {'error': str(e)})
             if path == '/api/generate':
-                if not (TOKEN and BASE):
-                    raise ValueError('本机还没配置 Compass：设置 COMPASS_BASE_URL 和 COMPASS_AUTH_TOKEN 后重启')
-                job = start_job(req); job = dict(job); job.pop('images', None); return self._json(200, job)
-        except (ValueError, KeyError) as e:
+                from generate import enqueue
+                return self._json(200, enqueue(req, LOCAL_DB, LOCAL_BLOB))
+        except (ValueError, KeyError, TypeError) as e:
             return self._json(400, {'error': str(e)})
         self._json(404, {'error': 'unknown endpoint'})
 
 
 if __name__ == '__main__':
-    resume()
     port = int(os.environ.get('PORT', '8790'))
+    import worker
+    if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, http_get=local_get, poll_s=2,
+                           log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
+        threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
-        import worker
         w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
             threading.Thread(target=w.loop, daemon=True).start()

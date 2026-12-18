@@ -2,7 +2,7 @@
 import base64, json, os, sys, time, uuid
 from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
-from _core import plan, make_tasks  # noqa: E402
+from _core import plan, make_tasks, job_total  # noqa: E402
 from _http import send, body  # noqa: E402
 from _auth import allowed, configured, MAX_JOB_USD  # noqa: E402
 
@@ -23,14 +23,15 @@ def enqueue(req, db, blob):
         base64.b64decode(u.split(',', 1)[1], validate=True)
     req['count'] = max(1, min(4, int(req.get('count', 1))))
     p = plan(req)
-    total = round(sum(x['usd'] for x in p), 2)
+    total, _ = job_total(p)
     if total > MAX_JOB_USD:
         raise ValueError(f'预估 ${total} 超过单次上限 ${MAX_JOB_USD}，请降低清晰度、时长或数量')
     if 'kling' in req['tools'] and not images:
         raise ValueError('可灵需要至少 1 张照片')
     jid = time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6]
     params = {k: req[k] for k in ('resolution', 'duration', 'ratio', 'count', 'tools')} | {
-        'est_usd': total, 'n_images': len(images), 'audio': p[0]['audio'] if p else True}
+        'est_usd': total, 'n_images': len(images), 'audio': p[0]['audio'] if p else True,
+        'sound': p[0]['sound'] if p else 'music'}
     tasks = make_tasks(p)
     # 照片只给 Mac 用：随机文件名、1 天自动过期，Mac 取走后立即删除
     url = blob.put(f'myvideo/req/{jid}.json', json.dumps({'images': images}).encode(), 'application/json', ttl_days=1)

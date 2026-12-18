@@ -83,6 +83,18 @@ def stitch(paths, out, audio=True):
     return out
 
 
+def mix_music(video, music, ext, out):
+    """给无声成片配上整条音乐：音乐不够长就循环，按视频长度截断，开头淡入、结尾淡出。"""
+    dur = probe(video)['dur'] or 10
+    fade = min(2.5, dur / 4)
+    with tempfile.TemporaryDirectory() as td:
+        m = Path(td) / f'music.{ext}'; m.write_bytes(music)
+        _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
+              '-af', f'afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}',
+              '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
+    return out
+
+
 def strip_audio(src, out):
     _run(['-i', str(src), '-map', '0:v', '-c:v', 'copy', '-an', '-movflags', '+faststart', str(out)])
     return out
@@ -94,10 +106,16 @@ def nearest_ratio(img):
     return min((k for k in RATIO_VAL if k != 'adaptive'), key=lambda k: abs(RATIO_VAL[k] - w / h))
 
 
-def segment_prompt(prompt, segs, s):
-    """整体故事 + 本段的位置，让每段只演属于自己的那部分。"""
+def segment_prompt(prompt, segs, s, style=None):
+    """有分镜时：风格 + 本段分镜（整体想法只作背景）；没有分镜时：整体故事 + 本段的位置。"""
     base = strip_duration_words(prompt) or prompt
     k = len(segs)
+    beat = s.get('beat')
+    if beat:
+        txt = (f'画面风格：{strip_duration_words(style)}\n' if style else '') + f'本段画面：{strip_duration_words(beat)}'
+        if k > 1:
+            txt += ('\n画面紧接上一段的最后一个画面开始。' if s['first'] == 'prev' else '') + '动作和画风与前后段保持连贯。'
+        return txt + f'\n（整体想法仅作背景：{base}）'
     if k == 1:
         return base
     start = sum(x['duration'] for x in segs[:s['i']])
@@ -126,18 +144,24 @@ def ensure_segs(task, n_img):
 
 
 class Pipeline:
-    def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep):
-        """publish(task, local_path, src_url) -> 给页面播放的链接。"""
+    def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep,
+                 make_music=None):
+        """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。"""
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
+        self.make_music = make_music
         self.out = Path(outdir); self.publish, self.log = publish, log
         self.check_s, self.sleep = check_s, sleep
 
-    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None):
-        """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。"""
+    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None):
+        """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
+        music: 配乐描述；给了就在所有工具出完片后生成一首，统一配到每条成片上。"""
+        self.music_prompt = music
         n_img = len(images) if images is not None else (n_img or 0)
         for t in tasks:
             ensure_segs(t, n_img)
             t.setdefault('audio', audio)
+            if t['status'] == 'scoring':   # 配乐途中重启：回到“等配乐”，重新生成一次
+                t['status'] = 'mixing'
             for s in t['segs']:
                 if s['status'] == 'submitting' and not s.get('task_id'):
                     s['status'] = 'unknown'
@@ -151,13 +175,15 @@ class Pipeline:
         while True:
             busy = False; changed = False
             for t in tasks:
-                if t['status'] in TASK_FINAL:
+                if t['status'] in TASK_FINAL or t['status'] in ('mixing', 'scoring'):
                     continue
                 busy = True
                 changed |= self._step(job_id, t, prompt, ratio_req, images)
             if changed:
                 save()
             if not busy:
+                if any(t['status'] == 'mixing' for t in tasks):
+                    self._music_phase(tasks, save)
                 return
             if any(s['status'] == 'running' for t in tasks for s in t.get('segs', [])):
                 self.sleep(self.check_s)
@@ -219,7 +245,7 @@ class Pipeline:
         s['status'] = 'submitting'
         t['status'] = 'running'
         try:
-            tid, err, ratio = self.submit(self.base, self.token, sub, segment_prompt(prompt, segs, s),
+            tid, err, ratio = self.submit(self.base, self.token, sub, segment_prompt(prompt, segs, s, t.get('style')),
                                           t.get('ratio_req', ratio_req), imgs)
         except Exception as e:   # 网络异常：是否已建任务未知，不重提
             s.update(status='unknown', error=f'提交时网络出错，是否已建任务未知：{type(e).__name__}'); return
@@ -278,6 +304,13 @@ class Pipeline:
             t.update(status='failed', error=f'各段都生成好了，但拼接出错：{e}（分段文件留在 Mac 的 outputs 里）'[:300])
             self.log('拼接失败', job_id, t['tool'], str(e)[:200])
             return
+        t['local'] = str(final)
+        if self.music_prompt:   # 等所有工具都出片后统一配乐再发布
+            t['status'] = 'mixing'
+            return
+        self._publish(t, final, src)
+
+    def _publish(self, t, final, src=None):
         try:
             t['video'] = self.publish(t, final, src)
         except Exception as e:
@@ -286,6 +319,35 @@ class Pipeline:
         info = probe(final)
         t.update(status='done', local=str(final), finished_at=time.time(), error=None,
                  actual_duration=round(info['dur'], 1) if info['dur'] else None)
+
+    def _music_phase(self, tasks, save):
+        """整单一首配乐，几条成片共用；失败就发布无声版并说明（视频已经付过钱，不能因为配乐丢掉）。"""
+        mixing = [t for t in tasks if t['status'] == 'mixing']
+        for t in mixing:
+            t['status'] = 'scoring'
+        save()
+        longest = max((probe(t['local'])['dur'] or 0) for t in mixing)
+        audio, err = None, None
+        try:
+            if not self.make_music:
+                raise RuntimeError('没有配置配乐生成')
+            audio = self.make_music(self.music_prompt, longest)
+        except Exception as e:
+            err = str(e)[:200]
+            self.log('配乐失败', err)
+        for t in mixing:
+            final = Path(t['local'])
+            if audio:
+                try:
+                    tmp = final.with_name(final.stem + '_music.mp4')
+                    mix_music(final, audio[0], audio[1], tmp)
+                    tmp.replace(final); t['music'] = 'ok'
+                except Exception as e:
+                    t['warn'] = f'配乐合成出错，先给无声版：{str(e)[:120]}'
+            else:
+                t['warn'] = f'配乐没生成成功，先给无声版（{err}）'
+            self._publish(t, final)
+        save()
 
     @staticmethod
     def _sum(t):

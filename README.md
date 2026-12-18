@@ -34,6 +34,17 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - Mac 不在线时，手机仍可提交，任务排队；页面会提示。
 - 测试：`python3 tests/relay_test.py`（真 SQLite + 假 Blob + 假 Compass，不连外部服务）；`python3 tests/pwa_check.py <网址>`。
 
+## 简单版流程（2026-12-18：看图 → 分镜确认 → 生成 → 配乐）
+
+1. 手机 `POST /api/plan`：照片进 Blob，状态 `plan_queued`（几乎免费）。
+2. Mac `worker.py` → `planner.py`：Claude（claude-fable-5-2）看图（描述、有无人物、横竖）→ 推荐工具（有人物=可灵，风景=Veo）→ 按分段写每段分镜。状态 `planned`。
+3. 手机展示分镜卡，可改每段文字和配乐描述；`POST /api/confirm`（条件更新，只受理一次）→ `queued`。
+4. Mac 按段无声生成、拼接，全部出片后用 Lyria 3 Pro 生成一首配乐统一混入（失败就发布无声版并说明）。
+- 「跳过分镜」= `auto=true`：写完分镜直接生成，提交时按推荐范围最高价查预算。
+- 高级设置里可多选工具 = 对比模式；分镜按「哪两张照片之间」对应，不同工具都能用。
+- 本机版（server.py）用同一套代码，存储换成 `jobs/local.db` + 本地文件。
+- 测试：`tests/storyboard_test.py`（流程）、`tests/ui_flow_test.py`（真浏览器走一遍）。
+
 ## 分段接力（时长达标、照片全用上）
 
 - 规划在 `api/_core.py`（`segments`），执行在 `pipeline.py`（Mac 取件员和本机版共用）。

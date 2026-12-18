@@ -1,0 +1,60 @@
+"""测试用的假 Compass（对话 / 配乐 / 视频），storyboard_test 和 ui_flow_test 共用。"""
+import base64, json, re, subprocess, tempfile
+from pathlib import Path
+import os, sys
+sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'api')]
+from pipeline import ffmpeg_bin  # noqa: E402
+
+
+def wav(seconds=3):
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / 'm.wav'
+        subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', f'sine=frequency=330:duration={seconds}', str(f)], check=True)
+        return f.read_bytes()
+
+
+class Resp:
+    def __init__(self, code, obj):
+        self.status_code = code; self._o = obj; self.text = json.dumps(obj, ensure_ascii=False)
+    def json(self):
+        return self._o
+
+
+class FakeCompassAI:
+    """假的对话 + 配乐接口。people=照片里是否有人；music_ok=配乐是否成功；balance=False 模拟余额不足。"""
+    def __init__(self, people=True, music_ok=True, balance=True):
+        self.people, self.music_ok, self.balance = people, music_ok, balance
+        self.calls = []
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.calls.append(url)
+        if not self.balance:
+            return Resp(402, {'retcode': 40200, 'message': 'Team: X, balance not enough.'})
+        if url.endswith('/chat/completions'):
+            text = json['messages'][0]['content'][0]['text']
+            n = sum(1 for c in json['messages'][0]['content'] if c['type'] == 'image_url')
+            if '"photos"' in text:
+                out = {'photos': [{'i': i + 1, 'caption': f'照片{i + 1}的画面', 'people': self.people} for i in range(n)],
+                       'title': '测试', 'style': '温暖胶片感，缓慢推镜', 'music_zh': '温暖钢琴', 'music': 'warm piano'}
+            else:
+                keys = re.findall(r'^- (\S+)：', text, re.M)
+                out = {'beats': {k: f'AI 写的分镜 {k}' for k in keys}}
+            return Resp(200, {'choices': [{'message': {'content': '好的：\n```json\n' + __import__('json').dumps(out, ensure_ascii=False) + '\n```'}}]})
+        if ':generateContent' in url:
+            if not self.music_ok:
+                return Resp(500, {'error': 'x'})
+            return Resp(200, {'candidates': [{'content': {'parts': [{'inlineData': {'mimeType': 'audio/wav',
+                                                                                     'data': base64.b64encode(wav()).decode()}}]}}]})
+        if ':predict' in url:
+            return Resp(500, {'error': 'lyria-002 也不可用'})
+        return Resp(404, {})
+
+
+class FakeVideo:
+    def __init__(self): self.calls = []
+    def submit(self, base, token, task, prompt, ratio, images):
+        self.calls.append(dict(tool=task['tool'], seg=task['seg'], audio=task['audio'], prompt=prompt, n_img=len(images)))
+        return f'tid-{len(self.calls)}', None, task['ratio']
+    def check(self, base, token, tool, tid):
+        return {'status': 'done', 'video_url': f'https://cos.example.com/{tid}.mp4', 'usd': 0.5}
+
+

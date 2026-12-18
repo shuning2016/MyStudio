@@ -14,13 +14,15 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
 from _compass import submit as compass_submit, check as compass_check  # noqa: E402
 from pipeline import Pipeline, blob_publisher  # noqa: E402
+from planner import Planner, PlanError  # noqa: E402
+from _core import confirm_plan  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
 
 
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
-                 poll_s=5, check_s=15, log=print):
+                 poll_s=5, check_s=15, log=print, planner=None, max_usd=None):
         import requests
         self.db, self.blob, self.base, self.token = db, blob, base, token
         self.out = Path(outdir); self.out.mkdir(exist_ok=True)
@@ -28,8 +30,11 @@ class Worker:
         self.submit, self.check = submit, check
         self.poll_s, self.check_s, self.log = poll_s, check_s, log
         self.active = set(); self.lock = threading.Lock(); self.last_beat = 0
+        self.planner = planner or Planner(base, token, log=log)
+        self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
-                             publish=blob_publisher(blob, log), log=log, check_s=check_s)
+                             publish=blob_publisher(blob, log), log=log, check_s=check_s,
+                             make_music=lambda prompt, sec: self.planner.music(prompt, sec))
 
     # ---------- 数据库 ----------
     def save(self, job):
@@ -37,6 +42,13 @@ class Worker:
         st = job['status']
         self.db.q('UPDATE MyVideoJob SET status=?, tasks=?, updated=?, error=? WHERE id=?',
                   [st, json.dumps(job['tasks'], ensure_ascii=False), job['updated'], job.get('error'), job['id']])
+
+    def save_all(self, job):
+        """分镜阶段：参数（含分镜）也要写回。"""
+        job['updated'] = time.time()
+        self.db.q('UPDATE MyVideoJob SET status=?, params=?, tasks=?, updated=?, error=? WHERE id=?',
+                  [job['status'], json.dumps(job['params'], ensure_ascii=False), json.dumps(job['tasks'], ensure_ascii=False),
+                   job['updated'], job.get('error'), job['id']])
 
     def heartbeat(self, force=False):
         if force or time.time() - self.last_beat > 30:
@@ -53,42 +65,67 @@ class Worker:
 
     # ---------- 主循环 ----------
     def resume(self):
-        """接着处理重启前没做完的任务（段落级的防重提由 pipeline 负责）。"""
-        rows, _ = self.db.q("SELECT id FROM MyVideoJob WHERE status IN ('claimed','running')", [])
+        """接着处理重启前没做完的任务：写分镜到一半的重写（只花几分钱）；生成中的交给 pipeline（段落级防重提）。"""
+        rows, _ = self.db.q("SELECT id, status FROM MyVideoJob WHERE status IN ('claimed','running','planning')", [])
         for r in rows:
-            self.start(self.load(r['id']), images=None)
+            job = self.load(r['id'])
+            self.start(job, images=None, kind='plan' if r['status'] == 'planning' else 'gen')
 
     def tick(self):
         self.heartbeat()
-        rows, _ = self.db.q("SELECT id FROM MyVideoJob WHERE status='queued' ORDER BY created LIMIT 3", [])
-        for r in rows:
-            _, n = self.db.q("UPDATE MyVideoJob SET status='claimed', updated=? WHERE id=? AND status='queued'", [time.time(), r['id']])
-            if n == 1:
-                job = self.load(r['id'])
-                self.log('取到任务', job['id'], [t['name'] for t in job['tasks']])
-                self.start(job, images=self.fetch_images(job))
+        for st, new, kind in (('plan_queued', 'planning', 'plan'), ('queued', 'claimed', 'gen')):
+            rows, _ = self.db.q(f"SELECT id FROM MyVideoJob WHERE status='{st}' ORDER BY created LIMIT 3", [])
+            for r in rows:
+                _, n = self.db.q(f"UPDATE MyVideoJob SET status='{new}', updated=? WHERE id=? AND status='{st}'", [time.time(), r['id']])
+                if n == 1:
+                    job = self.load(r['id'])
+                    self.log('取到分镜任务' if kind == 'plan' else '取到生成任务', job['id'],
+                             [t['name'] for t in job['tasks']] if kind == 'gen' else job['params'].get('n_images'))
+                    self.start(job, images=self.fetch_images(job), kind=kind)
+
+    def cache_dir(self, job):
+        return self.out / '.req' / job['id']
 
     def fetch_images(self, job):
+        """照片从云端取下来就删掉云端那份，存在 Mac 本地缓存里，直到生成结束（分镜确认可能要等一会儿）。
+        返回照片列表；该有照片却取不到时返回 None。"""
+        d = self.cache_dir(job)
         url = job.get('request_url')
-        if not url:
-            return []
-        data = json.loads(self.get(url))
-        try:
-            self.blob.delete([url])   # 家庭照片不在云端多留
-        except Exception:
-            pass
-        return [base64.b64decode(u.split(',', 1)[1]) for u in data.get('images', [])]
+        if url:
+            data = json.loads(self.get(url))
+            d.mkdir(parents=True, exist_ok=True)
+            for i, u in enumerate(data.get('images', [])):
+                (d / f'img{i + 1:02d}.jpg').write_bytes(base64.b64decode(u.split(',', 1)[1]))
+            try:
+                self.blob.delete([url])   # 家庭照片不在云端多留
+            except Exception:
+                pass
+            self.db.q('UPDATE MyVideoJob SET request_url=NULL WHERE id=?', [job['id']])
+            job['request_url'] = None
+        imgs = [f.read_bytes() for f in sorted(d.glob('img*.jpg'))] if d.exists() else []
+        want = int(job['params'].get('n_images') or 0)
+        return imgs if len(imgs) >= want else None
 
-    def start(self, job, images):
+    def cleanup_cache(self, days=3):
+        root = self.out / '.req'
+        if root.exists():
+            for d in root.iterdir():
+                if time.time() - d.stat().st_mtime > days * 86400:
+                    shutil.rmtree(d, ignore_errors=True)
+
+    def start(self, job, images, kind='gen'):
         with self.lock:
             if job['id'] in self.active:
                 return
             self.active.add(job['id'])
-        threading.Thread(target=self.run_job, args=(job, images), daemon=True).start()
+        threading.Thread(target=self.run_job, args=(job, images, kind), daemon=True).start()
 
-    def run_job(self, job, images):
+    def run_job(self, job, images, kind='gen'):
         try:
-            self.process(job, images)
+            if kind == 'plan':
+                self.make_plan(job, images)
+            else:
+                self.process(job, images)
         except Exception as e:
             job['error'] = f'Mac 处理出错：{type(e).__name__}: {e}'[:300]
             self.log(traceback.format_exc())
@@ -100,22 +137,47 @@ class Worker:
             with self.lock:
                 self.active.discard(job['id'])
 
-    # ---------- 单个任务 ----------
-    def cache_dir(self, job):
-        return self.out / '.req' / job['id']
+    # ---------- 分镜 ----------
+    def make_plan(self, job, images):
+        p = job['params']
+        if images is None:
+            images = self.fetch_images(job)
+        if images is None:
+            job.update(status='plan_failed', error='照片已经不在了，请重新提交'); self.save_all(job); return
+        try:
+            sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'))
+        except PlanError as e:
+            job.update(status='plan_failed', error=str(e)); self.save_all(job)
+            shutil.rmtree(self.cache_dir(job), ignore_errors=True)
+            self.log('分镜失败', job['id'], str(e)); return
+        p['storyboard'] = sb
+        if not p.get('auto'):
+            job.update(status='planned', error=None); self.save_all(job)
+            self.log('分镜写好了，等手机确认', job['id'], sb['tool']); return
+        # 跳过分镜：按推荐直接生成（提交时已按推荐范围的最高价做过预算检查）
+        try:
+            newp, tasks, total = confirm_plan(p)
+            if total > self.max_usd:
+                raise ValueError(f'预估 ${total} 超过单次上限 ${self.max_usd}')
+        except ValueError as e:
+            job.update(status='plan_failed', error=str(e)); self.save_all(job); return
+        job.update(params=newp, tasks=tasks, status='running', error=None); self.save_all(job)
+        self.log('跳过分镜，直接生成', job['id'], [t['name'] for t in tasks])
+        self.process(job, images)
 
+    # ---------- 生成 ----------
     def process(self, job, images):
         p = job['params']
         d = self.cache_dir(job)
-        if images is not None:
-            d.mkdir(parents=True, exist_ok=True)
-            for i, b in enumerate(images):
-                (d / f'img{i + 1:02d}.jpg').write_bytes(b)
-        elif d.exists():   # 重启：从 Mac 本地缓存取回照片
+        if images is None and d.exists():   # 重启：从 Mac 本地缓存取回照片
             images = [f.read_bytes() for f in sorted(d.glob('img*.jpg'))]
         job['status'] = 'running'
+        music = None
+        if p.get('sound') == 'music':
+            from _core import DEFAULT_MUSIC
+            music = p.get('music') or DEFAULT_MUSIC
         self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
-                      audio=p.get('audio', True), n_img=p.get('n_images'))
+                      audio=p.get('audio', True), n_img=p.get('n_images'), music=music)
         ok = [t for t in job['tasks'] if t['status'] == 'done']
         job['status'] = 'done' if ok else 'failed'
         self.save(job)
@@ -124,6 +186,7 @@ class Worker:
 
     def loop(self, stop=None):
         self.heartbeat(force=True)
+        self.cleanup_cache()
         self.resume()
         while not (stop and stop.is_set()):
             try:

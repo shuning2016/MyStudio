@@ -116,6 +116,8 @@ def submit(base, token, task, prompt, ratio_req, images):
 
 def friendly_reject(tool, status, text):
     """把厂商的拒绝原因翻成中文；认不出的保留原文前 300 字。"""
+    if status == 402 or 'balance not enough' in text:
+        return 'Compass 账号余额不足（公司团队额度用完了），请找管理员充值；这次没有扣费'
     if 'SensitiveContent' in text or 'PrivacyInformation' in text:
         idx = sorted({int(n) for n in re.findall(r"content\[(\d+)\]", text)})
         # content[0] 是文字，content[1] 起才是照片；Seedance 的下标从照片 1 开始对应

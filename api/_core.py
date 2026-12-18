@@ -20,6 +20,9 @@ TOOLS = {
 RATIO_VAL = {'adaptive': None, '9:16': 9 / 16, '3:4': 3 / 4, '1:1': 1, '4:3': 4 / 3, '16:9': 16 / 9, '21:9': 21 / 9}
 MAX_JOB_USD_DEFAULT = 30.0
 MAX_TOTAL_S = 60   # 单条视频的总时长上限（分段接力后拼接）
+MUSIC_USD = 0.08   # Lyria 3 Pro 一首（第三方标价 $0.06–0.08，待 Compass 账单核对）
+PLAN_USD = 0.05    # 看图 + 写分镜两次 LLM 调用（估）
+SOUNDS = ('music', 'silent', 'native')   # 配乐（默认）/ 无声 / 各模型原生声音（分段时接缝会跳，只留兼容）
 
 _CN = {'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
 _DUR_RE = re.compile(r'([0-9]{1,3}|[零一二两三四五六七八九十]{1,4})\s*(?:秒钟|秒|s\b|sec\b|seconds?\b)', re.I)
@@ -79,6 +82,51 @@ def segments(tool, n_img, total):
     return [dict(i=i, first=a, last=b, duration=d) for i, ((a, b), d) in enumerate(zip(pairs, durs))]
 
 
+def sound_of(req):
+    """声音模式：新页面传 sound；老接口只传 audio（True=原生声音）。"""
+    snd = req.get('sound')
+    if snd in SOUNDS:
+        return snd
+    if 'audio' in req:
+        return 'native' if req['audio'] not in (False, 0, '0', 'false', 'off') else 'silent'
+    return 'music'
+
+
+def recommend_tool(photos):
+    """按画面内容选工具（专业版结论：按镜头类型路由）。photos 是看图结果 [{people, ...}]。"""
+    if not photos:
+        return 'veo', '没有照片：Veo 文生视频最有电影感'
+    if any(p.get('people') for p in photos):
+        return 'kling', '照片里有人物：可灵人物最稳定，也不会像 Seedance 那样拒收真人照片'
+    return 'veo', '都是风景 / 空镜：Veo 画面最有电影感'
+
+
+def seg_keys(segs):
+    """分镜文字按“哪两张照片之间”对应，不同工具的分段数不同也能对上：照片段 'a-b'，续接段 'tail1'、'tail2'…"""
+    keys, k = [], 0
+    for s in segs:
+        if s['first'] == 'prev':
+            k += 1; keys.append(f'tail{k}')
+        else:
+            keys.append(f'{s["first"]}-{s["last"]}')
+    return keys
+
+
+def attach_beats(segs, beats):
+    """把分镜文字挂到各段上；续接段数比分镜多时沿用最后一条续接文字，再没有就用最后一段的文字。"""
+    if not beats:
+        return segs
+    last_tail = None; last = None
+    for s, key in zip(segs, seg_keys(segs)):
+        text = beats.get(key)
+        if key.startswith('tail'):
+            text = text or last_tail or last
+            last_tail = text or last_tail
+        if text:
+            s['beat'] = text; last = text
+    return segs
+
+
 def seg_label(s):
     f = '接着上一段' if s['first'] == 'prev' else (f'图{s["first"] + 1}' if s['first'] is not None else '文字')
     return f + (f'→图{s["last"] + 1}' if s['last'] is not None else '') + f' {s["duration"]}s'
@@ -102,7 +150,8 @@ def plan(req):
     """把统一设置映射成每个工具的实际参数，附调整说明和预估费用。"""
     n_img = len(req.get('images') or []) or int(req.get('image_count', 0) or 0)
     count = max(1, min(4, int(req.get('count', 1))))
-    audio = req.get('audio', True) not in (False, 0, '0', 'false', 'off')
+    sound = sound_of(req)
+    audio = sound == 'native'   # 配乐 / 无声 都是无声生成，配乐最后统一加
     out = []
     for t in req.get('tools') or []:
         if t not in TOOLS:
@@ -141,20 +190,79 @@ def plan(req):
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res if t != 'kling' else '1080p', audio) * dur, 2)
-        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, audio=audio,
+        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, audio=audio, sound=sound,
                         segs=segs, notes=notes, usd_each=usd, count=count, usd=round(usd * count, 2)))
     return out
 
 
-def make_tasks(p):
-    """把预估结果展开成任务列表（每个工具 × 每条），每条带自己的分段。"""
+def make_tasks(p, storyboard=None):
+    """把预估结果展开成任务列表（每个工具 × 每条），每条带自己的分段；有分镜时把每段文字挂上。"""
     import copy
-    return [dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'], ratio=x['ratio'],
-                 audio=x['audio'], notes=x['notes'], usd_est=x['usd_each'], status='queued',
-                 segs=[dict(s, status='queued') for s in copy.deepcopy(x['segs'])])
-            for x in p for n in range(1, x['count'] + 1)]
+    sb = storyboard or {}
+    out = []
+    for x in p:
+        for n in range(1, x['count'] + 1):
+            segs = attach_beats([dict(s, status='queued') for s in copy.deepcopy(x['segs'])], sb.get('beats'))
+            out.append(dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'],
+                            ratio=x['ratio'], audio=x['audio'], notes=x['notes'], usd_est=x['usd_each'], status='queued',
+                            style=sb.get('style'), segs=segs))
+    return out
+
+
+def job_total(p):
+    """一次生成的预估合计：各工具费用 + 配乐（整单一首，几个工具共用）。"""
+    music = MUSIC_USD if p and p[0].get('sound') == 'music' else 0
+    return round(sum(x['usd'] for x in p) + music, 2), music
+
+
+DEFAULT_MUSIC = 'warm, gentle cinematic instrumental, soft piano and strings, slow tempo'
+
+
+def plan_estimate(req):
+    """看分镜之前的预估：没指定工具时按推荐范围（可灵 / Veo）给最低到最高。"""
+    tools = [t for t in (req.get('tools') or []) if t in TOOLS]
+    cands = [tools] if tools else ([['kling'], ['veo']] if int(req.get('image_count') or 0) else [['veo']])
+    totals = [job_total(plan(dict(req, tools=c)))[0] for c in cands]
+    return min(totals), max(totals)
+
+
+def confirm_plan(params, choice=None):
+    """确认分镜 → 生成任务。Vercel 的 /api/confirm 和 Mac 的“跳过分镜”共用。
+    choice 可改：tools（对比模式）、beats（改写的分镜）、music_zh、sound、resolution、ratio、count。"""
+    choice = choice or {}
+    sb = params.get('storyboard') or {}
+    tools = [t for t in (choice.get('tools') or sb.get('tools') or []) if t in TOOLS] or [sb.get('tool') or 'kling']
+    n_img = int(params.get('n_images') or 0)
+    if 'kling' in tools and not n_img:
+        raise ValueError('可灵需要至少 1 张照片')
+    sound = choice.get('sound') if choice.get('sound') in SOUNDS else params.get('sound', 'music')
+    req = dict(tools=tools, image_count=n_img, duration=params['duration'], sound=sound,
+               resolution=choice.get('resolution') or params.get('resolution', '1080p'),
+               ratio=choice.get('ratio') or params.get('ratio', 'adaptive'),
+               count=choice.get('count') or params.get('count', 1))
+    p = plan(req)
+    beats = dict(sb.get('beats') or {})
+    for k, v in (choice.get('beats') or {}).items():
+        if k in beats and isinstance(v, str) and v.strip():
+            beats[k] = v.strip()[:300]
+    sb2 = dict(sb, beats=beats)
+    music = None
+    if sound == 'music':
+        edited = (choice.get('music_zh') or '').strip()[:200]
+        music = edited if edited and edited != sb.get('music_zh') else (sb.get('music') or sb.get('music_zh') or DEFAULT_MUSIC)
+        if edited:
+            sb2['music_zh'] = edited
+    total, _ = job_total(p)
+    newp = dict(params, tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'],
+                count=p[0]['count'] if p else 1, est_usd=total, storyboard=sb2, music=music)
+    return newp, make_tasks(p, sb2), total
 
 
 def estimate(req, max_usd=MAX_JOB_USD_DEFAULT):
+    if not [t for t in (req.get('tools') or []) if t in TOOLS]:   # 自动推荐：看分镜前只能给区间
+        lo, hi = plan_estimate(req)
+        return {'plan': [], 'total': hi, 'range': [lo, hi], 'music_usd': MUSIC_USD if sound_of(req) == 'music' else 0,
+                'plan_usd': PLAN_USD, 'max': max_usd}
     p = plan(req)
-    return {'plan': p, 'total': round(sum(x['usd'] for x in p), 2), 'max': max_usd}
+    total, music = job_total(p)
+    return {'plan': p, 'total': total, 'music_usd': music, 'plan_usd': PLAN_USD, 'max': max_usd}

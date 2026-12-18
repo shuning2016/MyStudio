@@ -102,3 +102,52 @@ class Blob:
         if urls:
             requests.post(f'{BLOB_API}/delete', headers=dict(self.h, **{'content-type': 'application/json'}),
                           json={'urls': list(urls)}, timeout=30)
+
+
+# ---------------- 本机版：同一套队列代码，存储换成本地 SQLite + 本地文件 ----------------
+SCHEMA = ["CREATE TABLE IF NOT EXISTS MyVideoJob (id TEXT PRIMARY KEY, created REAL NOT NULL, updated REAL NOT NULL, status TEXT NOT NULL, "
+          "prompt TEXT NOT NULL, params TEXT NOT NULL, tasks TEXT NOT NULL, request_url TEXT, error TEXT)",
+          "CREATE TABLE IF NOT EXISTS MyVideoWorker (id TEXT PRIMARY KEY, heartbeat REAL NOT NULL, info TEXT)"]
+
+
+class LocalDB:
+    """接口与 Turso.q 相同（返回 (行列表, 影响行数)），沿用表名保护。path=':memory:' 用于测试。"""
+    def __init__(self, path):
+        import sqlite3, threading
+        self.c = sqlite3.connect(str(path), check_same_thread=False); self.c.row_factory = sqlite3.Row
+        self.lock = threading.Lock()
+        for s in SCHEMA:
+            self.c.execute(s)
+        self.c.commit()
+
+    def q(self, sql, args=()):
+        check_tables(sql)
+        with self.lock:
+            cur = self.c.execute(sql, list(args)); self.c.commit()
+            return [dict(r) for r in cur.fetchall()], cur.rowcount
+
+
+class LocalBlob:
+    """接口与 Blob 相同：照片请求存 req_dir（返回 local: 链接），成片放 out_dir（返回 /outputs/ 链接，本机服务直接播放）。"""
+    def __init__(self, req_dir, out_dir):
+        from pathlib import Path
+        self.req, self.out = Path(req_dir), Path(out_dir)
+        self.req.mkdir(parents=True, exist_ok=True); self.out.mkdir(parents=True, exist_ok=True)
+
+    def put(self, pathname, data, content_type, ttl_days=None):
+        name = pathname.rsplit('/', 1)[-1]
+        if pathname.startswith('myvideo/out/'):
+            f = self.out / name
+            if not (f.exists() and f.stat().st_size == len(data)):
+                f.write_bytes(data)
+            return f'/outputs/{name}'
+        (self.req / name).write_bytes(data)
+        return f'local:{name}'
+
+    def get(self, url):
+        return (self.req / url.split(':', 1)[1]).read_bytes()
+
+    def delete(self, urls):
+        for u in urls:
+            if u.startswith('local:'):
+                (self.req / u.split(':', 1)[1]).unlink(missing_ok=True)
