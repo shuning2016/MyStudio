@@ -111,6 +111,7 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .history{display:flex;flex-direction:column;gap:6px}
 .hrow{display:flex;gap:10px;align-items:center;padding:8px 10px;border:2px solid var(--line);border-radius:14px;background:#fff;font-size:13px;text-align:left;width:100%}
 .hrow:hover{border-color:var(--g4)}
+.newbtn{margin-left:auto;padding:6px 14px;font-size:13px}
 .hline{display:flex;gap:8px;align-items:center}.hline .hrow{flex:1;min-width:0}
 .who{font-size:13px;color:var(--g7);white-space:nowrap;margin-right:8px}.who a{color:var(--g6)}
 .hrow .p{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -316,7 +317,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   <!-- 结果 -->
   <section class="card" id="resCard" hidden>
     <div style="display:flex;align-items:baseline;gap:4px 10px;margin-bottom:10px;flex-wrap:wrap">
-      <h2 style="font-size:16px;white-space:nowrap">视频与版本</h2><span class="tiny muted" id="jobInfo"></span>
+      <h2 style="font-size:16px;white-space:nowrap">视频与版本</h2><span class="tiny muted" id="jobInfo"></span><button class="btn btn-sub newbtn" data-new>＋ 开始新视频</button>
     </div>
     <div id="results"></div>
   </section>
@@ -354,7 +355,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   <!-- ② 分镜 -->
   <section class="card" id="sbCard" hidden>
     <div style="display:flex;align-items:baseline;gap:10px">
-      <h2 id="sbTitle" style="white-space:nowrap">确认分镜</h2><span class="tiny muted" id="sbInfo"></span>
+      <h2 id="sbTitle" style="white-space:nowrap">确认分镜</h2><span class="tiny muted" id="sbInfo"></span><button class="btn btn-sub newbtn" data-new>＋ 开始新视频</button>
     </div>
     <div id="sbBody"></div>
   </section>
@@ -483,9 +484,11 @@ function renderTools(){
 function renderAll(){
   opts('res',['480p','720p','1080p','4k'],'res',v=>v==='4k'?'4K':v);
   $('resHint').hidden=S.res!=='480p'; if(S.res==='480p'){const sd=S.tools.includes('seedance');
-    $('resHint').innerHTML=sd?'480p 试片生成后可放大到 1080p。'
+    const auto=!S.tools.length;
+    $('resHint').innerHTML=sd?'480p 试片满意后，在成片下面「变清晰」到 1080p。'
+      :auto?'自动：照片里没有真人时用 Seedance 出 480p 试片（最便宜）；有真人用可灵（不分清晰度）。'
       :'只有 Seedance 支持低价 480p 试片。 <button class="pill p-teal" id="useSd">改用 Seedance 试片</button>';
-    if(!sd)$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
+    if(!sd&&!auto)$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
   $('sound').innerHTML=[['music','配乐'],['silent','无声']].map(([v,n])=>`<button class="opt ${S.sound===v?'on':''}" data-v="${v}">${n}</button>`).join('');
   $('sound').querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S.sound=b.dataset.v;renderAll();});
@@ -613,8 +616,25 @@ function restoreReview(j){
 addEventListener('pagehide',saveReview);
 $('results').addEventListener('input',e=>{if(e.target.matches('[data-fixp]'))saveReview();});
 let watching=null, SBDONE=null;
+/* ---------- 开始新视频：清空页面，原来的视频留在「我的视频」里（还在做的会在后台继续） ---------- */
+function newVideo(){
+  const dirty=$('prompt').value.trim()||S.photos.length;
+  const live=CUR&&!['done','failed','plan_failed','planned'].includes(CUR.status);
+  if((dirty||live)&&!confirm('开始一个新视频？'+(live?'\n当前这条还在处理，会在后台继续，做好后在「我的视频」里找。':'')+'\n页面上的想法、照片和设置会清空。'))return;
+  watching=null; clearTimeout(watch.t); CUR=null; SB=null; SBDONE=null; pendingPreview=null;
+  SRC={id:null,own:false,photos:[],idea:''};
+  Object.assign(S,{photos:[],res:'480p',dur:10,ratio:'adaptive',count:1,sound:'music',tools:[],music:null,skills:[]}); REFS.clear();
+  $('prompt').value=''; $('pHint').hidden=true; lastSeen={dur:null,mute:false};
+  $('resCard').hidden=true; $('sbCard').hidden=true; $('results').innerHTML=''; delete $('results').dataset.job; $('jobInfo').textContent='';
+  $('go').textContent='预览分镜';
+  history.replaceState(null,'',location.pathname); sessionStorage.setItem('mv.fresh','1');
+  renderPhotos(); renderAll(); loadHistory();
+  $('editor').scrollIntoView({behavior:'smooth',block:'start'}); setTimeout(()=>$('prompt').focus({preventScroll:true}),300);
+}
+document.querySelectorAll('[data-new]').forEach(b=>b.onclick=newVideo);
 const PLANNING=['plan_queued','planning'];
 async function watch(id,accepted=null){
+  sessionStorage.removeItem('mv.fresh');
   watching=id; clearTimeout(watch.t);
   try{
     let j;
@@ -1266,6 +1286,7 @@ async function connect(manual){
   if(useId||new URLSearchParams(location.search).has('demo')||watching)return;
   const linked=location.hash.match(/^#job=([0-9]{8}-[0-9]{6}-[a-f0-9]{6})$/)?.[1];
   let id=linked||history.state?.studioJob;
+  if(!id&&sessionStorage.getItem('mv.fresh'))return; // 点过「开始新视频」：刷新后仍是空白的新视频
   if(!id){
     try{
       // 手机上历史按最后查看时间排列，包括已完成但仍可复核的成片。

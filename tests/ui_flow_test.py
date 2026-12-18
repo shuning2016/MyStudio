@@ -208,7 +208,9 @@ try:
     check('继续修改 → 回到检查修改，分段重做又能用', cdp.wait(ws, "!CUR.tasks[0].final&&!!document.querySelector('[data-redo]')", 10))
     check('390px 不溢出', not cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth'))
     # 480p 提示
-    cdp.ev(ws, "document.querySelector('#res [data-v=\"480p\"]').click();1")
+    cdp.ev(ws, "document.querySelector('#res [data-v=\"480p\"]').click();document.querySelector('#tools [data-k=\"\"]')?.click();1")
+    check('自动模式 + 480p：说明没真人用 Seedance', '没有真人' in cdp.ev(ws, "$('resHint').textContent"))
+    cdp.ev(ws, "document.querySelector('#tools [data-k=\"kling\"]').click();1")
     check('选 480p 时提醒只有 Seedance 省钱，可一键切换', not cdp.ev(ws, "$('resHint').hidden") and cdp.ev(ws, "!!$('useSd')"))
     cdp.ev(ws, "$('useSd').click();1"); check('一键切到 Seedance', cdp.ev(ws, 'S.tools.join()') == 'seedance')
     cdp.ev(ws, "$('tools').scrollIntoView({block:'center'});1"); time.sleep(.5); shot(ws, '12_480p')
@@ -228,6 +230,17 @@ try:
     cdp.ev(ws, "$('prompt').value='山里看雪';$('prompt').dispatchEvent(new Event('input'));1"); cdp.wait(ws, "!!$('sbRewrite')", 10); cdp.ev(ws, "$('sbRewrite').click();1")
     check('想法改了 → 一键按新想法重写，不重新看图', cdp.wait(ws, "CUR&&CUR.status==='planned'&&CUR.prompt==='山里看雪'&&$('sbGo')&&!$('sbGo').disabled", 40) and looks() == l0 + 1)
     check('这一轮页面没有横向溢出', not cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth'))
+    # 开始新视频
+    cdp.wait(ws, "!$('sbCard').hidden&&!!document.querySelector('#sbCard [data-new]')", 20)
+    old = cdp.ev(ws, 'CUR.id'); n_jobs = len(server.LOCAL_DB.q('SELECT id FROM MyVideoJob', [])[0])
+    cdp.ev(ws, "window.confirm=()=>true;document.querySelector('#sbCard [data-new]').click();1"); time.sleep(.5)
+    check('开始新视频：分镜和结果收起，想法、照片清空，清晰度回到 480p', cdp.ev(ws, "$('sbCard').hidden&&$('resCard').hidden&&!$('prompt').value&&!S.photos.length&&S.res==='480p'&&!S.tools.length&&CUR===null"))
+    check('原来那单还在「我的视频」里', cdp.wait(ws, f"[...document.querySelectorAll('.hrow')].some(b=>b.dataset.id==='{old}')", 10))
+    time.sleep(.3); shot(ws, '13_new')
+    ws.call('Page.reload', ignoreCache=True); cdp.wait(ws, "document.readyState==='complete'", 20); time.sleep(3)
+    check('刷新后仍是空白的新视频，不会自动打开上一单', cdp.ev(ws, "CUR===null&&$('resCard').hidden&&$('sbCard').hidden"))
+    cdp.ev(ws, "loadDemo();1"); cdp.wait(ws, 'S.photos.length===3', 20); cdp.ev(ws, "$('go').click();1")
+    check('能正常开始新的一单', cdp.wait(ws, f"CUR&&CUR.id!=='{old}'&&CUR.status==='planned'", 40) and len(server.LOCAL_DB.q('SELECT id FROM MyVideoJob', [])[0]) == n_jobs + 1)
 finally:
     p.kill(); stop.set(); srv.shutdown()
     rows, _ = server.LOCAL_DB.q('SELECT id FROM MyVideoJob', [])
