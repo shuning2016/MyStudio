@@ -267,6 +267,14 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
  #rdDlg{padding:16px;width:96vw}
  .rv .pill,.tk .pill{white-space:normal}
 }
+
+.redoStatus{display:flex;align-items:center;gap:12px;padding:15px;background:#fff1e5;color:#92351b;border-bottom:1px solid #f3c8ae;scroll-margin-top:calc(78px + env(safe-area-inset-top))}
+.redoStatus b{display:block;font-size:16px}
+.redoStatus small{display:block;font-size:13px;margin-top:3px}
+.redoStatus .spin{margin:0;flex:none;border-color:#edc3aa;border-top-color:currentColor}
+.redoStatus.ready{background:var(--t-soft);color:var(--t-text);border-color:var(--line)}
+.redoStatus.error{background:#fff0ee;color:#a02b17}
+@media(prefers-reduced-motion:reduce){.redoStatus .spin{animation:none}}
 </style>
 </head>
 <body>
@@ -555,21 +563,32 @@ $('ok').onclick=async()=>{$('ok').disabled=true;try{$('confirm').close();await o
 /* ---------- 轮询 ---------- */
 let watching=null, SBDONE=null;
 const PLANNING=['plan_queued','planning'];
-async function watch(id){
+async function watch(id,accepted=null){
   watching=id; clearTimeout(watch.t);
   try{
     let j;
-    try{j=await api('/api/job?id='+encodeURIComponent(id));}
+    try{j=accepted||await api('/api/job?id='+encodeURIComponent(id));}
     catch(e){if(e.status===404&&MODE==='relay'){const js=LS.jobs(),x=js.find(y=>y.id===id);if(x){x.status='failed';LS.save(js);}}throw e;}
     if(watching!==id)return;
+    const previous=CUR;
     CUR=j; remember(j); $('go').textContent=j.status==='planned'?'换了照片？重新看图':'预览分镜';
     if(PLANNING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
     $('resCard').hidden=!j.tasks?.length;
-    if(j.tasks?.length) renderJob(j);
+    if(j.tasks?.length){
+      renderJob(j,previous);
+      if(accepted) $('results').querySelector('.redoStatus')?.scrollIntoView({block:'start'});
+    }
     const live=PLANNING.includes(j.status)||['queued','claimed','running','redo_queued','redoing'].includes(j.status);
     if(live&&watching===id) watch.t=setTimeout(()=>watch(id),PLANNING.includes(j.status)?3000:MODE==='relay'?8000:5000);
     loadHistory();
-  }catch(e){if(e.status!==404) watch.t=setTimeout(()=>watch(id),8000);}
+  }catch(e){
+    if(watching!==id)return;
+    if(CUR?.id===id&&RB(CUR)){
+      const line=$('results').querySelector('.redoStatus small');
+      if(line)line.textContent=e.status===404?'找不到任务，请刷新查看':'暂时无法更新进度，正在重连，请勿重复提交';
+    }
+    if(e.status!==404)watch.t=setTimeout(()=>watch(id),8000);
+  }
 }
 
 /* ---------- ② ③ 分镜 ---------- */
@@ -722,7 +741,64 @@ async function confirmPlan(id,choice,expect){
 /* ---------- ④ ⑤ 结果 ---------- */
 const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],stitching:['拼接中','p-grey'],
           mixing:['等配乐','p-grey'],scoring:['配乐中','p-grey'],done:['完成','p-teal'],failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
-function renderJob(j){
+// 任务重做期间，旧成片的 t.status 仍为 done。按实际处理的片段显示进度。
+const redoRuns=new Map();
+function redoNotice(j,t,ti,previous){
+  const key=j.id+':'+ti, old=previous?.id===j.id?previous.tasks?.[ti]:null;
+  const segments=t.segs||[], active=[];
+  segments.forEach((s,i)=>{
+    const k=(s.takes?.length||0)-1;
+    if(k>0&&['queued','submitting','running'].includes(s.takes[k].status))active.push({i,k});
+  });
+  const writing=['queued','writing'].includes(t.fix?.status);
+  const hd=t.hd?.find(HDO);
+  let run=redoRuns.get(key);
+  if(RB(j)){
+    if(writing||hd||active.length||t.restitch){
+      if(!run||!RB(previous||{})){
+        run={kind:writing?'prompt':hd?'hd':active.length?'video':'pick',parts:active,hd:hd?.i};
+        redoRuns.set(key,run);
+      }
+    }
+  }else if(!RB(previous||{})){
+    redoRuns.delete(key);return '';
+  }
+  if(!run)return '';
+  const busy=RB(j),queued=j.status==='redo_queued';
+  const parts=run.parts.map(({i,k})=>segments[i]?.takes?.[k]);
+  const bad=parts.filter(x=>['failed','unknown'].includes(x?.status));
+  const done=parts.filter(x=>x?.status==='done').length;
+  let title,detail='',failed=false;
+  if(run.kind==='prompt'){
+    title=busy?'正在改写提示词':'新提示词已就绪';
+    detail='还未重新生成视频';
+    if(t.fix?.status==='failed'){failed=true;title='提示词改写失败';detail=t.fix.error;}
+  }else if(run.kind==='hd'){
+    const item=t.hd?.find(h=>h.i===run.hd);
+    failed=['failed','unknown'].includes(item?.status);
+    title=failed?'高清处理未完成':busy?'正在生成高清版':'高清版已生成';
+    detail=failed?item.error:busy?'下方仍是处理前的视频':'可在下方切换版本';
+  }else{
+    if(old&&old.video!==t.video)VIEW.delete(key);
+    const current=active.find(({i,k})=>segments[i].takes[k].status!=='queued')||active[0];
+    const label=run.parts.map(x=>x.i+1).join('、');
+    if(!busy){
+      failed=!!(t.redo_error||bad.length||j.error);
+      title=failed?(done&&bad.length?'部分片段未完成':'重做未完成'):label?'第 '+label+' 段已重做':'视频版本已更新';
+      detail=failed?t.redo_error||j.error||bad[0]?.error||'请检查分段与版本':'新成片已就绪，点击下方播放';
+    }else if(current){
+      title=(queued?'等待重做':'正在重做')+'第 '+(current.i+1)+' 段 · 版本 '+(current.k+1);
+      detail=(parts.length>1?'已完成 '+done+'/'+parts.length+' 段 · ':'')+'下方仍是旧版，新片完成后自动更新';
+    }else if(t.restitch){
+      title='正在拼接新版本';detail='下方仍是旧版';
+    }else{
+      title='正在更新重做结果';detail='请稍候，无需重复提交';
+    }
+  }
+  if(queued)detail=j.worker_online===false?'Mac 离线，恢复连接后自动开始':'已排队 · '+detail;
+  return `<div role="status" class="redoStatus ${busy?'':failed?'error':'ready'}">${busy?'<div class="spin" aria-hidden="true"></div>':''}<div><b>${esc(title)}</b><small>${esc(detail||'')}</small></div></div>`;
+}
+function renderJob(j,previous=CUR){
   // 同一任务刷新时保留手改的提示词，换稿后不沿用。
   const root=$('results'), drafts=new Map();
   if(root.dataset.job===j.id) root.querySelectorAll('[data-fixp]').forEach(a=>{
@@ -735,11 +811,11 @@ function renderJob(j){
   $('results').className='results';
   $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
-    const v=shown(j,t,ti);
-    return `<div class="res"><div class="screen">${t.video?`<video src="${esc(v.url)}" controls playsinline preload="metadata"></video>`
+    const notice=redoNotice(j,t,ti,previous),v=shown(j,t,ti);
+    return `<div class="res">${notice}<div class="screen">${t.video?`<video src="${esc(v.url)}" controls playsinline preload="metadata"></video>`
       :['failed','error','timeout','unknown'].includes(t.status)?`<div style="padding:12px;text-align:center">✕</div>`
       :`<div style="text-align:center"><div class="spin"></div><span class="tiny">${sn}${t.segs&&t.segs.length>1?' · 已完成 '+t.progress+' 段':''}${el!==null?' · '+el+' 分钟':''}</span></div>`}</div>
-      <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
+      <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b>${notice?'':`<span class="pill ${sc}">${sn}</span>`}</div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a><button data-save="${ti}">存入素材库</button></div>${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
       ${hdHtml(j,t,ti)}${fixHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti)}
@@ -771,7 +847,7 @@ function renderJob(j){
   });
   $('results').querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{const[ti,i,k]=b.dataset.pick.split(',').map(Number);
     if(!confirm(`第 ${i+1} 段改用版本 ${k+1}？\n不花钱，Mac 会重新拼成片（约半分钟）。`))return;
-    try{await api('/api/redo',{op:'pick',id:j.id,n:ti,seg:i,take:k});watch(j.id);}catch(e){alert(e.message);}});
+    try{const accepted=await api('/api/redo',{op:'pick',id:j.id,n:ti,seg:i,take:k});watch(j.id,accepted);}catch(e){alert(e.message);}});
   $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{if(await MyLib.saveJob(j.id,+b.dataset.save,p.storyboard?.title||j.prompt.slice(0,20),shown(j,j.tasks[+b.dataset.save],+b.dataset.save).hd?.i)){b.textContent='✓ 已存进素材库';b.disabled=true;}}catch(e){alert(e.message);}});
 }
 /* ---------- 单段重做 + 多版本 ---------- */
@@ -832,7 +908,7 @@ function openRedo(j,ti,segs){
   $('rdBody').querySelectorAll('[data-k]').forEach(c=>c.onchange=()=>{c.checked?on.add(issKey(c.dataset.k)):on.delete(issKey(c.dataset.k));later();});
   $('rdX').onclick=()=>$('rdDlg').close();
   const go=op=>async()=>{if(!Q)return;const q=Q;$('rdGo').disabled=$('rdWrite').disabled=true;
-    try{await api('/api/redo',{op,...req(),expect:op==='prompts'?q.write_usd:q.usd});pendingPreview=op==='prompts'?{id:j.id,ti}:null;PICKS.delete(j.id+':'+ti);$('rdDlg').close();watch(j.id);}catch(e){alert(e.message);quote();}};
+    try{const accepted=await api('/api/redo',{op,...req(),expect:op==='prompts'?q.write_usd:q.usd});pendingPreview=op==='prompts'?{id:j.id,ti}:null;PICKS.delete(j.id+':'+ti);$('rdDlg').close();watch(j.id,accepted);}catch(e){alert(e.message);quote();}};
   $('rdGo').onclick=go('redo');$('rdWrite').onclick=go('prompts');
   draw();quote();$('rdDlg').showModal();
 }
@@ -875,7 +951,7 @@ async function openHd(j,ti,want){
     const c=o.find(x=>x.k===k);$('hdGo').disabled=!c||!can();$('hdGo').textContent=c?`确认 · ${money(c.usd)}`:'没有可选的';};
   $('hdX').onclick=()=>$('rdDlg').close();
   $('hdGo').onclick=async()=>{const c=o.find(x=>x.k===k);if(!c)return;$('hdGo').disabled=true;
-    try{await api('/api/redo',{op:'hd',id:j.id,n:ti,k,expect:c.usd});VIEW.delete(j.id+':'+ti);$('rdDlg').close();watch(j.id);}catch(e){alert(e.message);$('hdGo').disabled=false;}};
+    try{const accepted=await api('/api/redo',{op:'hd',id:j.id,n:ti,k,expect:c.usd});VIEW.delete(j.id+':'+ti);$('rdDlg').close();watch(j.id,accepted);}catch(e){alert(e.message);$('hdGo').disabled=false;}};
   draw();$('rdDlg').showModal();
 }
 function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
@@ -894,7 +970,7 @@ function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
     const ti=+box.dataset.fix,x=j.tasks[ti].fix,go=box.querySelector('[data-fixgo]'),line=box.querySelector('[data-fixq]');let q=null;
     api('/api/redo',{op:'quote',fix:true,id:j.id,n:ti,segs:x.items.map(i=>i.seg),mode:x.mode}).then(r=>{q=r;line.innerHTML=`视频 ${r.dur} 秒 ${money(r.video_usd)} + AI 复核 ${money(r.review_usd)}${r.notes.map(y=>'<br>· '+esc(y)).join('')}`;go.textContent=`用新提示词重做 · ${money(r.usd)}`;go.disabled=!can()||busy;}).catch(e=>{line.textContent=e.message;});
     go.onclick=async()=>{go.disabled=true;const prompts={};box.querySelectorAll('[data-fixp]').forEach(a=>prompts[a.dataset.fixp]=a.value);
-      try{await api('/api/redo',{op:'redo_fix',id:j.id,n:ti,prompts,expect:q.usd});watch(j.id);}catch(e){alert(e.message);go.disabled=false;}};});
+      try{const accepted=await api('/api/redo',{op:'redo_fix',id:j.id,n:ti,prompts,expect:q.usd});watch(j.id,accepted);}catch(e){alert(e.message);go.disabled=false;}};});
 }
 const VD={good:['没发现明显问题','p-teal'],minor:['有小瑕疵','p-grey'],redo:['建议重做部分段落','p-red']};
 /* 问题 = AI 看出的（键是下标）+ 用户自己加的（键是编号 u…）；t 是整条视频的第几秒，没有就是整段 */
