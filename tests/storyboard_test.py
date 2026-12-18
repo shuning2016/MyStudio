@@ -67,8 +67,21 @@ check('分镜键按照片对：0-1、1-2', sb.get('keys') == ['0-1', '1-2'] and 
 check('照片取走后云端删除，本机缓存保留到确认', blob.deleted and (w.cache_dir(j) / 'img01.jpg').exists())
 check('分镜阶段没有提交任何视频', vid.calls == [])
 
+check('待确认分镜保存三张预览', len(j['params'].get('photo_previews', [])) == 3)
+for bad in [{'draft':'../x','index':0},{'draft':job['id'],'index':-1},{'draft':job['id'],'index':3}]:
+    try:
+        new_plan_job({'prompt':'test', 'images':[bad]}, db, blob)
+        check('非法引用应拒绝', False)
+    except ValueError:
+        pass
+copy_job = new_plan_job({'prompt':'重新看图','images':[{'draft':job['id'],'index':2},PHOTOS[1],{'draft':job['id'],'index':0}]}, db, blob)
+copied = w.fetch_images(w.load(copy_job['id']))
+check('换序并混用新照片时读取原图而非预览', copied == [base64.b64decode(u.split(',')[1]) for u in PHOTOS[::-1]])
+db.q('DELETE FROM MyVideoJob WHERE id=?', [copy_job['id']])
+
 # 2 改分镜 → 确认 → 生成（按分镜写提示词、无声生成、统一配乐）
 out = confirm(db, job['id'], {'beats': {'1-2': '我改的：三人回头挥手'}})
+check('确认后清除预览', 'photo_previews' not in out['params'])
 check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 4.36, str(out['params']['est_usd']))
 try:
     confirm(db, job['id'], {}); check('重复确认被拦截', False)

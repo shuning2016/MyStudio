@@ -7,7 +7,7 @@
 - 重启时：有任务 ID 的段继续查询；停在 submitting 且没有 ID 的标成 unknown，不重新提交。
 - 照片从云端取走后立即删除云端那份；Mac 本地缓存到任务结束（重启后还能接着提交后面的段），结束即删。
 """
-import base64, json, os, re, shutil, sys, threading, time, traceback
+import base64, json, os, re, shutil, subprocess, sys, threading, time, traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -121,6 +121,25 @@ class Worker:
     def cache_dir(self, job):
         return self.out / '.req' / job['id']
 
+    def draft_photo(self, ref):
+        jid, index = ref['draft'], ref.get('index')
+        if not isinstance(jid, str) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}', jid) or type(index) is not int or not 0 <= index < 9:
+            raise ValueError('分镜照片引用不正确')
+        f = self.out / '.req' / jid / f'img{index + 1:02d}.jpg'
+        try:
+            return f.read_bytes()
+        except FileNotFoundError:
+            raise ValueError('原分镜照片已过期，请重新添加照片') from None
+
+    def previews(self, job):
+        from maclib import to_jpeg
+        try:
+            return ['data:image/jpeg;base64,' + base64.b64encode(to_jpeg(
+                self.cache_dir(job) / f'img{i+1:02d}.jpg', 240, 7)).decode()
+                for i in range(int(job['params'].get('n_images', 0)))]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+
     def fetch_images(self, job):
         """照片从云端取下来就删掉云端那份，存在 Mac 本地缓存里，直到生成结束（分镜确认可能要等一会儿）。
         返回照片列表；该有照片却取不到时返回 None。"""
@@ -128,7 +147,8 @@ class Worker:
         url = job.get('request_url')
         if url:
             data = json.loads(self.get(url))
-            got = [self._lib().photo(u['asset'], u.get('frame', 'first')) if isinstance(u, dict) else base64.b64decode(u.split(',', 1)[1])
+            got = [self.draft_photo(u) if isinstance(u, dict) and 'draft' in u else
+                   self._lib().photo(u['asset'], u.get('frame', 'first')) if isinstance(u, dict) else base64.b64decode(u.split(',', 1)[1])
                    for u in data.get('images', [])]   # 素材库引用在这里换成真正的照片；取不到就报错，不会少一张照片继续做
             d.mkdir(parents=True, exist_ok=True)
             for i, b in enumerate(got):
@@ -147,7 +167,20 @@ class Worker:
         root = self.out / '.req'
         if root.exists():
             for d in root.iterdir():
-                if time.time() - d.stat().st_mtime > days * 86400:
+                if not d.is_dir() or time.time() - d.stat().st_mtime <= days * 86400:
+                    continue
+                # 两个队列共用一个目录，只清理自己队列里的任务。
+                rows, _ = self.db.q('SELECT status, params FROM MyVideoJob WHERE id=?', [d.name])
+                if not rows or rows[0]['status'] not in ('planned', 'plan_failed', 'done', 'failed'):
+                    continue
+                row = rows[0]
+                params = json.loads(row['params'])
+                params.pop('photo_previews', None)
+                if row['status'] in ('planned', 'plan_failed'):
+                    params['photos_expired'] = True
+                _, n = self.db.q('UPDATE MyVideoJob SET params=? WHERE id=? AND status=? AND params=?',
+                                 [json.dumps(params, ensure_ascii=False), d.name, row['status'], row['params']])
+                if n:
                     shutil.rmtree(d, ignore_errors=True)
         for f in self.out.glob('*_*'):   # 分段和配乐留 30 天，供单段重做；成片不动
             if re.search(r'_((hd\d+_)?seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
@@ -234,12 +267,14 @@ class Worker:
             job.update(status='plan_failed', error=str(e)[:200]); self.save_all(job); return
         if images is None:
             job.update(status='plan_failed', error='照片已经不在了，请重新提交'); self.save_all(job); return
+        if images and not p.get('auto'):
+            p['photo_previews'] = self.previews(job)
         try:
             sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'), extra)
         except PlanError as e:
             p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
             job.update(status='plan_failed', error=str(e)); self.save_all(job)
-            shutil.rmtree(self.cache_dir(job), ignore_errors=True)
+            # 留到缓存到期，允许从失败的分镜重新看图。
             self.log('分镜失败', job['id'], str(e)); return
         p['storyboard'] = sb
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()

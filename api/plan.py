@@ -1,6 +1,6 @@
 """POST /api/plan — 第一步（约 $0.05）：照片存 Blob → 排队等 Mac 看图、选工具、写分镜（status=plan_queued）。
 auto=true 时 Mac 写完分镜直接开始生成（“跳过分镜”），所以这里先按推荐范围的最高价做预算检查。"""
-import base64, json, os, sys, time, uuid
+import base64, json, os, re, sys, time, uuid
 from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
 from _core import plan_estimate, sound_of, MAX_TOTAL_S, TOOLS  # noqa: E402
@@ -19,17 +19,34 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
     images = req.get('images') or []
     if len(images) > MAX_PHOTOS:
         raise ValueError(f'最多 {MAX_PHOTOS} 张照片')
+    # 续做时手机只有缩略图。只允许引用同一队列、仍在等待确认的分镜原图。
+    sources = {}
+    normalized = []
     for u in images:
-        if isinstance(u, dict):
-            continue   # 素材库引用，下面统一检查
-        if not (isinstance(u, str) and u.startswith('data:image/') and ',' in u):
-            raise ValueError('照片格式不对')
-        base64.b64decode(u.split(',', 1)[1], validate=True)
+        if isinstance(u, dict) and 'draft' in u:
+            jid, index = u.get('draft'), u.get('index')
+            if not isinstance(jid, str) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}', jid):
+                raise ValueError('分镜编号不正确')
+            if jid not in sources:
+                rows, _ = db.q("SELECT params FROM MyVideoJob WHERE id=? AND status IN ('planned','plan_failed')", [jid])
+                sources[jid] = json.loads(rows[0]['params']) if rows else {}
+            src = sources[jid]
+            if type(index) is not int or not 0 <= index < len(src.get('photo_previews', [])):
+                raise ValueError('原分镜照片已不可用，请重新添加照片')
+            normalized.append({'draft': jid, 'index': index})
+        elif isinstance(u, dict):
+            normalized.append({'asset': u.get('asset'), 'frame': u.get('frame', 'first')})
+        else:
+            if not (isinstance(u, str) and u.startswith('data:image/') and ',' in u):
+                raise ValueError('照片格式不对')
+            base64.b64decode(u.split(',', 1)[1], validate=True)
+            normalized.append(u)
+    images = normalized
     from _library import check_refs
     music, skills = None, []
-    if any(isinstance(u, dict) for u in images) or req.get('music_asset') or req.get('skill_assets'):
-        music, skills = check_refs(lib_db or db, images, req.get('music_asset'), req.get('skill_assets'))
-    images = [{'asset': u['asset'], 'frame': u.get('frame', 'first')} if isinstance(u, dict) else u for u in images]
+    assets = [u for u in images if isinstance(u, dict) and 'asset' in u]
+    if assets or req.get('music_asset') or req.get('skill_assets'):
+        music, skills = check_refs(lib_db or db, assets, req.get('music_asset'), req.get('skill_assets'))
     tools = [t for t in (req.get('tools') or []) if t in TOOLS]
     if tools == ['kling'] and not images:
         raise ValueError('可灵需要至少 1 张照片')

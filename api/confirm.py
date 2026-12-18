@@ -41,6 +41,8 @@ def confirm(db, jid, choice, max_usd=MAX_JOB_USD, lib_db=None, expect=None):
     """expect：用户在确认框里看到的价格；和实际不一致就不提交。"""
     prompt, old = _load(db, jid)
     choice = _choice(choice, lib_db or db)
+    if old.get('photos_expired'):
+        raise ValueError('照片已过期，请重新添加照片并预览分镜')
     params, tasks, total = confirm_plan(old, choice)
     if total > max_usd:
         raise ValueError(f'预估 ${total} 超过单次上限 ${max_usd}，请降低清晰度、时长或数量')

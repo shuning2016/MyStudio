@@ -296,6 +296,7 @@ def resolve_plan(params, choice=None):
 def confirm_plan(params, choice=None):
     """确认分镜 → 生成任务。Vercel 的 /api/confirm 和 Mac 的“跳过分镜”共用。"""
     r = resolve_plan(params, choice)
+    r['params'].pop('photo_previews', None)
     return r['params'], make_tasks(r['plan'], r['storyboard']), r['total']
 
 

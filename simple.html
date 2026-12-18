@@ -519,7 +519,8 @@ async function api(path,body){
 }
 function remember(j){ // 手机：任务记录存在本机浏览器
   if(MODE!=='relay')return;
-  const js=LS.jobs(),keep={id:j.id,created:j.created,prompt:j.prompt,status:j.status,params:j.params,tasks:j.tasks};
+  const {photo_previews,...params}=j.params||{};
+  const js=LS.jobs(),keep={id:j.id,created:j.created,prompt:j.prompt,status:j.status,params,tasks:j.tasks};
   LS.save([keep,...js.filter(x=>x.id!==j.id)]);
 }
 async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;if(d.mode)setMode(d.mode);}catch(e){}}
@@ -528,6 +529,7 @@ async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/
 async function submitPlan(auto){
   if(!$('prompt').value.trim()){alert('请先写一句想法');$('prompt').focus();return;}
   if(S.tools.length===1&&S.tools[0]==='kling'&&!S.photos.length){alert('可灵需要至少 1 张照片');return;}
+  if(CUR?.id===SRC.id&&CUR?.params?.n_images&&!S.photos.length&&!SRC.own){alert('原分镜有照片，请先重新添加照片。');return;}
   const body=JSON.stringify(payload(true));
   if(MODE==='relay'&&body.length>4.3*1024*1024){alert('照片总大小超过 4MB，请减少照片张数');return;}
   $('go').disabled=$('goAuto').disabled=true;
@@ -564,6 +566,7 @@ async function watch(id){
     let j;
     try{j=await api('/api/job?id='+encodeURIComponent(id));}
     catch(e){if(e.status===404&&MODE==='relay'){const js=LS.jobs(),x=js.find(y=>y.id===id);if(x){x.status='failed';LS.save(js);}}throw e;}
+    if(watching!==id)return;
     CUR=j; remember(j); $('go').textContent=j.status==='planned'?'换了照片？重新看图':'预览分镜';
     if(PLANNING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
     $('resCard').hidden=!j.tasks?.length;
@@ -576,7 +579,7 @@ async function watch(id){
 
 /* ---------- ② ③ 分镜 ---------- */
 function thumb(i){return i===null||i===undefined?'':S.photos.length&&SBPHOTOS&&S.photos[i]?`background-image:url('${S.photos[i]}')`:'';}
-let SBPHOTOS=false; // 当前页面里的照片就是这份分镜的照片（刷新后照片不在，只显示文字）
+let SBPHOTOS=false; // 分镜缩略图只使用当前任务的照片
 function renderStoryboard(j){
   $('sbCard').hidden=false;
   $('sbTitle').textContent=j.status==='planned'?'确认分镜':'分镜';
@@ -587,6 +590,11 @@ function renderStoryboard(j){
       <b>${p.rewrite?'AI 正在按新想法重写分镜…':'AI 正在看照片、写分镜…'}</b>大约 30 秒，不花视频的钱`
       +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里的 Mac 不在线：等 Mac 开机并连上公司网络后才会开始</div>`:'')+`</div>`;
     return;
+  }
+  // 从另一份分镜重新看图后，后续操作改用新任务的原图引用。
+  const inherited=SRC.id===j.id&&SRC.photos.some(u=>REFS.get(u)?.draft&&REFS.get(u).draft!==j.id)&&!photosChanged();
+  if(SRC.id!==j.id||(inherited&&p.photo_previews?.length===p.n_images)){
+    loadSettings(j);renderPhotos();if(j.status==='plan_failed')renderAll();
   }
   if(j.status==='plan_failed'){
     $('sbInfo').textContent='';
@@ -600,7 +608,6 @@ function renderStoryboard(j){
   }
   if(SBDONE===j.id) return; // 已经渲染过，别冲掉正在改的文字
   SBDONE=j.id;
-  if(SRC.id!==j.id) loadSettings(j); // 刷新页面或从「最近生成」打开：把这一单的设置放回页面，之后照样随便改
   SBPHOTOS=SRC.own&&S.photos.length===p.n_images;
   SB={id:j.id,sb,beats:{...(sb.beats||{})},q:null,sig:'',seq:0};
   const ph=(sb.photos||[]).map((x,i)=>`<div class="chip"><div class="th" style="${thumb(i)}"></div>
@@ -627,7 +634,18 @@ function loadSettings(j){
     tools:[...(p.tools||[])],music:p.music_asset||null,skills:[...(p.skill_assets||[])]});
   $('prompt').value=j.prompt||''; $('pHint').hidden=true;
   lastSeen={dur:promptDur(j.prompt||''),mute:/无声|静音|不要声音|没有声音|不要音乐/.test(j.prompt||'')}; // 想法里原有的时长字样不再覆盖设置
-  SRC={id:j.id,own:false,photos:[...S.photos],idea:(j.prompt||'').trim()};
+  const previews=p.photo_previews||[];
+  const complete=previews.length===p.n_images&&previews.every(u=>/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(u));
+  S.photos=complete?previews.map((u,index)=>{
+    const key=u+'#'+encodeURIComponent(j.id)+'-'+index;
+    REFS.set(key,{draft:j.id,index});
+    return key;
+  }):[];
+  SRC={id:j.id,own:complete,photos:[...S.photos],idea:(j.prompt||'').trim()};
+  if(p.n_images&&!complete){
+    $('pHint').hidden=false;
+    $('pHint').textContent=p.photos_expired?'原图已过期，请重新添加照片。':'暂时无法显示原照片，请勿直接重新看图。';
+  }
 }
 /* ---------- 分镜卡：永远按页面上最新的设置和文字 ---------- */
 let SRC={id:null,own:false,photos:[],idea:''}, SB=null;
@@ -674,13 +692,14 @@ function drawSb(q){
   }
   // 提醒：照片变了要重新看图；想法变了可以一键重写；时长变短会少掉哪些段
   const w=[], pc=photosChanged(), dropped=Object.keys(SB.beats).filter(k=>(SB.beats[k]||'').trim()&&!q.keys.includes(k));
+  if(CUR.params.photos_expired)w.push('原图已过期，请重新添加照片并预览分镜。');
   if(pc)w.push('照片换过或调过顺序，这份分镜还是按原来的照片写的。请点上面的「重新看图」，或把照片改回来。');
   if(ideaChanged())w.push('想法改过了：生成时会带上新想法，但下面的分镜文字还是按旧想法写的。 <button class="pill p-teal" id="sbRewrite">按新想法重写分镜（约 $0.06，不用重新看图）</button>');
   if(dropped.length)w.push(`按现在的设置不会生成这 ${dropped.length} 段，里面的情节不会出现（把时长改回来就会恢复）：`+dropped.map(k=>`「${esc(SB.beats[k].slice(0,24))}…」`).join(''));
   $('sbWarn').innerHTML=w.map(x=>`<div>${x}</div>`).join(''); $('sbWarn').hidden=!w.length;
   if($('sbRewrite'))$('sbRewrite').onclick=rewriteSb;
   $('sbEst').textContent=`按最新设置约 ${money(q.total)}`+(q.music_usd?`（含配乐 ${money(q.music_usd)}）`:'')+(q.total>q.max?`，超过单次上限 $${q.max}`:'');
-  $('sbGo').textContent=`生成 · 约 ${money(q.total)}`; $('sbGo').disabled=pc||q.total>q.max||!['local','relay'].includes(MODE);
+  $('sbGo').textContent=`生成 · 约 ${money(q.total)}`; $('sbGo').disabled=!!CUR.params.photos_expired||pc||q.total>q.max||!['local','relay'].includes(MODE);
 }
 ['sbStyle','sbMusic'].forEach(id=>document.addEventListener('input',e=>{if(e.target.id===id)refreshSb();}));
 $('prompt').addEventListener('input',()=>refreshSb());
