@@ -298,7 +298,7 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
         for b in images or []:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})
         keys = [s.get('key') for s in segs]
-        prompts = self._prompts(self.chat(content, max_tokens=8000, step=f'导演提示词·{tool}', cache_first=True), keys)
+        prompts = self._prompts(self.chat(content, max_tokens=16000, step=f'导演提示词·{tool}', cache_first=True), keys)
         problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
         problems = {k: v for k, v in problems.items() if v}
         if problems:   # 不合格的段落让模型按问题清单改一次
@@ -306,7 +306,7 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
                 '\n\nFix ONLY these problems and return the full JSON again:\n' + \
                 '\n'.join(f'- {k}: ' + '; '.join(v) for k, v in problems.items())
             try:
-                prompts.update({k: v for k, v in self._prompts(self.chat([content[0], {'type': 'text', 'text': fix}] + content[2:], max_tokens=8000,
+                prompts.update({k: v for k, v in self._prompts(self.chat([content[0], {'type': 'text', 'text': fix}] + content[2:], max_tokens=16000,
                                                                        step=f'导演提示词修正·{tool}', cache_first=True), keys).items() if v})
             except PlanError as e:
                 self.log('提示词修正失败，用第一版', str(e))
