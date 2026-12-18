@@ -3,15 +3,17 @@
 
 防扣费规则（与本机版一致）：
 - 抢任务用条件更新（status 仍为 queued 才改成 claimed），同一任务只会被处理一次。
-- 每个子任务提交前先写 submitting，拿到任务 ID 立刻写回；提交失败不重试。
-- 重启时：有任务 ID 的继续查询；停在 submitting 且没有 ID 的标成 unknown，不重新提交。
+- 生成按段进行（见 pipeline.py）：每段提交前先写 submitting，拿到任务 ID 立刻写回；提交失败不重试。
+- 重启时：有任务 ID 的段继续查询；停在 submitting 且没有 ID 的标成 unknown，不重新提交。
+- 照片从云端取走后立即删除云端那份；Mac 本地缓存到任务结束（重启后还能接着提交后面的段），结束即删。
 """
-import base64, json, os, sys, threading, time, traceback
+import base64, json, os, shutil, sys, threading, time, traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
-from _compass import submit as compass_submit, check as compass_check, is_internal  # noqa: E402
+from _compass import submit as compass_submit, check as compass_check  # noqa: E402
+from pipeline import Pipeline, blob_publisher  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
 
@@ -26,6 +28,8 @@ class Worker:
         self.submit, self.check = submit, check
         self.poll_s, self.check_s, self.log = poll_s, check_s, log
         self.active = set(); self.lock = threading.Lock(); self.last_beat = 0
+        self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
+                             publish=blob_publisher(blob, log), log=log, check_s=check_s)
 
     # ---------- 数据库 ----------
     def save(self, job):
@@ -49,19 +53,10 @@ class Worker:
 
     # ---------- 主循环 ----------
     def resume(self):
+        """接着处理重启前没做完的任务（段落级的防重提由 pipeline 负责）。"""
         rows, _ = self.db.q("SELECT id FROM MyVideoJob WHERE status IN ('claimed','running')", [])
         for r in rows:
-            job = self.load(r['id'])
-            changed = False
-            for t in job['tasks']:
-                if t['status'] == 'submitting' and not t.get('task_id'):
-                    t['status'] = 'unknown'; changed = True
-                    t['error'] = '提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提'
-                elif t['status'] == 'queued':   # 还没轮到提交就中断了：这部分没有提交过，可以继续
-                    pass
-            if changed:
-                self.save(job)
-            self.start(job, images=None)
+            self.start(self.load(r['id']), images=None)
 
     def tick(self):
         self.heartbeat()
@@ -106,67 +101,26 @@ class Worker:
                 self.active.discard(job['id'])
 
     # ---------- 单个任务 ----------
+    def cache_dir(self, job):
+        return self.out / '.req' / job['id']
+
     def process(self, job, images):
         p = job['params']
+        d = self.cache_dir(job)
+        if images is not None:
+            d.mkdir(parents=True, exist_ok=True)
+            for i, b in enumerate(images):
+                (d / f'img{i + 1:02d}.jpg').write_bytes(b)
+        elif d.exists():   # 重启：从 Mac 本地缓存取回照片
+            images = [f.read_bytes() for f in sorted(d.glob('img*.jpg'))]
         job['status'] = 'running'
-        for t in job['tasks']:
-            if t['status'] != 'queued':
-                continue
-            if images is None:   # 重启后照片已删，无法补提：如实标失败
-                t['status'] = 'failed'; t['error'] = 'Mac 重启前还没提交，照片已不在云端，请重新生成'
-                continue
-            t['status'] = 'submitting'; self.save(job)
-            try:
-                tid, err, ratio = self.submit(self.base, self.token, t, job['prompt'], p['ratio'], images)
-            except Exception as e:   # 网络异常：是否已建任务未知，不重提
-                tid, err, ratio = None, f'提交时网络出错，是否已建任务未知：{type(e).__name__}', t['ratio']
-                t['status'] = 'unknown'; t['error'] = err; self.save(job); continue
-            t['ratio'] = ratio
-            if tid:
-                t.update(task_id=tid, status='running', submitted_at=time.time(), error=None)
-            else:
-                t.update(status='failed', error=err)
-            self.save(job)
-
-        while any(t['status'] == 'running' for t in job['tasks']):
-            for t in job['tasks']:
-                if t['status'] != 'running':
-                    continue
-                try:
-                    r = self.check(self.base, self.token, t['tool'], t['task_id'])
-                except Exception as e:
-                    t['error'] = f'查询暂时出错，稍后重试：{type(e).__name__}'; continue
-                if r['status'] == 'running':
-                    continue
-                t['usd_actual'] = r.get('usd')
-                if r['status'] == 'failed':
-                    t.update(status='failed', error=r.get('error')); continue
-                self.deliver(job, t, r['video_url'])
-            self.save(job)
-            if any(t['status'] == 'running' for t in job['tasks']):
-                time.sleep(self.check_s)
-
+        self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
+                      audio=p.get('audio', True), n_img=p.get('n_images'))
         ok = [t for t in job['tasks'] if t['status'] == 'done']
         job['status'] = 'done' if ok else 'failed'
         self.save(job)
-        self.log('任务结束', job['id'], [(t['name'], t['status']) for t in job['tasks']])
-
-    def deliver(self, job, t, url):
-        """本机存一份，并一律转存到 Blob（7 天自动删除）给手机看：
-        Compass 内网链接外网打不开；可灵（12 小时）、Seedance 的原始链接是限时签名，过期就看不了。
-        公网链接转存失败时退回原链接（至少当下能看）；内网链接转存失败则报错。"""
-        data = self.get(url)
-        local = self.out / f'{job["id"]}_{t["tool"]}_{t["n"]}.mp4'
-        local.write_bytes(data)
-        try:
-            t['video'] = self.blob.put(f'myvideo/out/{local.name}', data, 'video/mp4', ttl_days=7)
-            t['rehosted'] = True
-        except Exception as e:
-            if is_internal(url):
-                raise
-            self.log('转存失败，先给原链接（会过期）', job['id'], t['tool'], type(e).__name__, str(e)[:120])
-            t['video'] = url
-        t.update(status='done', local=str(local), finished_at=time.time(), error=None)
+        shutil.rmtree(d, ignore_errors=True)
+        self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
 
     def loop(self, stop=None):
         self.heartbeat(force=True)

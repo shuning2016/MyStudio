@@ -17,7 +17,7 @@ mimetypes.add_type('application/manifest+json', '.webmanifest')
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
-from _core import TOOLS, RATIO_VAL, plan, estimate  # noqa: E402
+from _core import TOOLS, RATIO_VAL, plan, estimate, make_tasks  # noqa: E402
 
 JOBS = ROOT / 'jobs'
 OUTS = ROOT / 'outputs'
@@ -75,42 +75,25 @@ def save_job(job):
         (JOBS / f'{job["id"]}.json').write_text(json.dumps(job, ensure_ascii=False, indent=1))
 
 
-def run_task(job, task, imgs):
+def _pipeline():
+    from pipeline import Pipeline
+    return Pipeline(base=BASE, token=TOKEN, submit=compass_submit, check=compass_check,
+                    get=lambda u: requests.get(u, timeout=600).content, outdir=OUTS,
+                    publish=lambda t, local, src: f'/outputs/{Path(local).name}',   # 本机版直接从本机播放
+                    log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
+
+
+def run_job(job):
+    """分段接力生成（见 pipeline.py），出错如实记录，不自动重提。"""
     try:
-        if not task.get('task_id'):
-            task['status'] = 'submitting'; save_job(job)
-            data = [Path(p).read_bytes() for p in imgs]
-            tid, err, ratio = compass_submit(BASE, TOKEN, task, job['prompt'], job['ratio'], data)
-            task['ratio'] = ratio
-            if not tid:
-                task['status'] = 'failed'; task['error'] = err; save_job(job); return
-            task['task_id'] = tid; task['status'] = 'running'; task['submitted_at'] = time.time(); save_job(job)
-        poll(job, task)
-    except Exception as e:   # 不自动重提：任务 id 若已落盘，重启服务会继续轮询
-        task['status'] = 'error' if not task.get('task_id') else 'running'
-        task['error'] = f'{type(e).__name__}: {e}'[:300]; save_job(job)
-
-
-def poll(job, task):
-    out = OUTS / f'{job["id"]}_{task["tool"]}_{task["n"]}.mp4'
-    errors = 0
-    for _ in range(240):   # 最长约 1 小时
-        try:
-            r = compass_check(BASE, TOKEN, task['tool'], task['task_id'])
-        except (requests.RequestException, ValueError, KeyError) as e:   # 临时错误：稍后再查，不重新提交
-            errors += 1; task['error'] = f'查询暂时出错，稍后重试：{type(e).__name__}'; save_job(job)
-            if errors > 20:
-                break
-            time.sleep(30); continue
-        if r['status'] == 'running':
-            time.sleep(15); continue
-        task['usd_actual'] = r.get('usd')
-        if r['status'] == 'failed':
-            task['status'] = 'failed'; task['error'] = r.get('error'); save_job(job); return
-        out.write_bytes(requests.get(r['video_url'], timeout=600).content)   # 本机版下载存档，链接过期也不怕
-        task.pop('error', None); task['status'] = 'done'; task['video'] = f'/outputs/{out.name}'; task['finished_at'] = time.time()
-        save_job(job); return
-    task['status'] = 'unknown' if errors > 20 else 'timeout'; save_job(job)
+        imgs = [Path(p).read_bytes() for p in job.get('images') or []]
+        _pipeline().run(job['id'], job['tasks'], job['prompt'], job['ratio'], imgs, save=lambda: save_job(job),
+                        audio=job.get('audio', True), n_img=len(imgs))
+    except Exception as e:
+        for t in job['tasks']:
+            if t['status'] not in ('done', 'failed', 'unknown'):
+                t['status'] = 'error'; t['error'] = f'本机处理出错：{type(e).__name__}: {e}'[:300]
+        save_job(job)
 
 
 def start_job(req):
@@ -136,26 +119,19 @@ def start_job(req):
     for i, u in enumerate(req.get('images') or []):
         f = jdir / f'img{i + 1}.jpg'; f.write_bytes(decode_data_url(u)); imgs.append(str(f))
     job = dict(id=jid, created=time.time(), prompt=req['prompt'], resolution=req['resolution'], duration=req['duration'],
-               ratio=req['ratio'], count=req['count'], images=imgs, est_usd=total, tasks=[])
-    for x in p:
-        for n in range(1, x['count'] + 1):
-            job['tasks'].append(dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'],
-                                     ratio=x['ratio'], notes=x['notes'], usd_est=x['usd_each'], status='queued'))
+               ratio=req['ratio'], count=req['count'], audio=p[0]['audio'] if p else True, images=imgs, est_usd=total,
+               tasks=make_tasks(p))
     save_job(job)
-    for task in job['tasks']:
-        threading.Thread(target=run_task, args=(job, task, imgs), daemon=True).start()
+    threading.Thread(target=run_job, args=(job,), daemon=True).start()
     return job
 
 
 def resume():
+    """重启后接着做没完成的任务（段落级防重提由 pipeline 负责）。"""
     for f in JOBS.glob('*.json'):
         job = json.loads(f.read_text())
-        for task in job['tasks']:
-            if task.get('task_id') and task['status'] in ('running', 'submitting'):
-                threading.Thread(target=run_task, args=(job, task, job['images']), daemon=True).start()
-            elif task['status'] == 'submitting' and not task.get('task_id'):
-                task['status'] = 'unknown'; task['error'] = '提交中途服务中断，是否已建任务未知：请先到 Compass 任务列表核对，不要直接重提'
-                save_job(job)
+        if any(t['status'] not in ('done', 'failed', 'unknown', 'error', 'timeout') for t in job['tasks']):
+            threading.Thread(target=run_job, args=(job,), daemon=True).start()
 
 
 # ---------------- HTTP ----------------

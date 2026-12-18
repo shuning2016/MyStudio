@@ -2,7 +2,7 @@
 运行：python3 tests/relay_test.py"""
 import base64, json, os, sqlite3, sys, tempfile, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'api'))
+sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'api')); sys.path.insert(0, os.path.join(ROOT, 'tests'))
 os.environ.setdefault('MAX_JOB_USD', '30')
 os.environ['INTERNAL_HOST_SUFFIXES'] = 'corp-internal.example'
 from generate import enqueue          # noqa: E402  Vercel 端入队逻辑
@@ -50,10 +50,13 @@ class FakeCompass:
         return {'status': 'done', 'video_url': url, 'usd': 1.23}
 
 
+from media_fixture import sample_mp4   # noqa: E402  用 ffmpeg 生成的真 mp4（2 秒），分段截帧/拼接要用
+
+
 def http_get_factory(blob):
     def get(u):
         if u in blob.files: return blob.files[u]
-        return b'FAKEVIDEO:' + u.encode()
+        return sample_mp4()
     return get
 
 
@@ -99,19 +102,21 @@ for _ in range(100):
 j = read_job(db, job['id'])
 by = {t['tool']: t for t in j['tasks']}
 check('照片取走后从 Blob 删除', row['request_url'] in blob.deleted)
-check('照片按顺序交给模型（2 张）', all(n == 2 for _, n in cp.submitted), str(cp.submitted))
+check('照片按顺序交给模型（2 张作首尾帧；Veo 第 2 段用上一段最后一帧）', cp.submitted == [('seedance', 2), ('kling', 2), ('veo', 2), ('veo', 1)], str(cp.submitted))
 check('Seedance 提交被拒 → failed、不重试', by['seedance']['status'] == 'failed' and [s for s, _ in cp.submitted].count('seedance') == 1)
 check('可灵：限时签名链接也转存到 Blob（7 天）', by['kling']['status'] == 'done' and by['kling']['video'].startswith('https://blob.test/myvideo/out/') and 'ttl=7' in by['kling']['video'])
 check('Veo：内网链接转存到 Blob（7 天）', by['veo']['status'] == 'done' and by['veo']['video'].startswith('https://blob.test/myvideo/out/') and 'ttl=7' in by['veo']['video'])
 check('本机各存一份视频', all(os.path.exists(by[k]['local']) for k in ('kling', 'veo')))
-check('实际费用写回', by['kling'].get('usd_actual') == 1.23)
+check('实际费用写回（Veo 两段相加）', by['kling'].get('usd_actual') == 1.23 and by['veo'].get('usd_actual') == 2.46)
+check('Veo 两段拼成一条', by['veo']['progress'] == '2/2' and abs(by['veo']['actual_duration'] - 4) < 0.3, str(by['veo'].get('actual_duration')))
 check('任务整体 done、Mac 在线', j['status'] == 'done' and j['worker_online'] is True)
 
 # 4 重启：提交到一半（无任务 ID）→ unknown，不重提；已有 ID 的继续查
 before = len(cp.submitted)
-job2 = enqueue({**req, 'tools': ['kling', 'veo']}, db, blob)
+job2 = enqueue({**req, 'tools': ['kling', 'veo'], 'duration': 8}, db, blob)
 tasks = json.loads(db.q('SELECT tasks FROM MyVideoJob WHERE id=?', [job2['id']])[0][0]['tasks'])
-tasks[0].update(status='submitting'); tasks[1].update(status='running', task_id='tid-veo-9')
+tasks[0]['segs'][0].update(status='submitting'); tasks[1]['segs'][0].update(status='running', task_id='tid-veo-9')
+tasks[0]['status'] = tasks[1]['status'] = 'running'
 db.q("UPDATE MyVideoJob SET status='running', tasks=? WHERE id=?", [json.dumps(tasks), job2['id']])
 w3 = mk(); w3.resume()
 for _ in range(100):

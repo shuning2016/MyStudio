@@ -69,7 +69,7 @@ def submit(base, token, task, prompt, ratio_req, images):
         elif images:
             content += [dict(type='image_url', image_url={'url': url(d)}, role='reference_image') for d in images[:9]]
         body = dict(model=cap['model'], content=content, duration=task['duration'], resolution=task['resolution'],
-                    ratio=ratio, generate_audio=True)
+                    ratio=ratio, generate_audio=bool(task.get('audio', True)))
         r = requests.post(base + '/contents/generations/tasks', headers=H, json=body, timeout=55)
         key = 'id'
     elif t == 'kling':
@@ -98,7 +98,7 @@ def submit(base, token, task, prompt, ratio_req, images):
             if len(cimgs) >= 2:
                 inst['lastFrame'] = {'bytesBase64Encoded': b64(cimgs[-1]), 'mimeType': 'image/jpeg'}
         body = {'instances': [inst], 'parameters': {'durationSeconds': task['duration'], 'resolution': task['resolution'],
-                                                    'aspectRatio': ratio, 'generateAudio': True, 'sampleCount': 1,
+                                                    'aspectRatio': ratio, 'generateAudio': bool(task.get('audio', True)), 'sampleCount': 1,
                                                     'personGeneration': 'allow_all'}}
         r = requests.post(f'{base}/models/{cap["model"]}:predictLongRunning', headers=H, json=body, timeout=55)
         key = 'name'

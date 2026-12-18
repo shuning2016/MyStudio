@@ -2,7 +2,7 @@
 import base64, json, os, sys, time, uuid
 from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
-from _core import plan  # noqa: E402
+from _core import plan, make_tasks  # noqa: E402
 from _http import send, body  # noqa: E402
 from _auth import allowed, configured, MAX_JOB_USD  # noqa: E402
 
@@ -29,9 +29,9 @@ def enqueue(req, db, blob):
     if 'kling' in req['tools'] and not images:
         raise ValueError('可灵需要至少 1 张照片')
     jid = time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6]
-    params = {k: req[k] for k in ('resolution', 'duration', 'ratio', 'count', 'tools')} | {'est_usd': total, 'n_images': len(images)}
-    tasks = [dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'], ratio=x['ratio'],
-                  notes=x['notes'], usd_est=x['usd_each'], status='queued') for x in p for n in range(1, x['count'] + 1)]
+    params = {k: req[k] for k in ('resolution', 'duration', 'ratio', 'count', 'tools')} | {
+        'est_usd': total, 'n_images': len(images), 'audio': p[0]['audio'] if p else True}
+    tasks = make_tasks(p)
     # 照片只给 Mac 用：随机文件名、1 天自动过期，Mac 取走后立即删除
     url = blob.put(f'myvideo/req/{jid}.json', json.dumps({'images': images}).encode(), 'application/json', ttl_days=1)
     now = time.time()

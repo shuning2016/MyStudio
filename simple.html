@@ -58,6 +58,7 @@ button:disabled{cursor:not-allowed;opacity:.5}
 .spin{width:26px;height:26px;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:sp 1s linear infinite;margin:0 auto 6px}
 @keyframes sp{to{transform:rotate(360deg)}}
 .err{color:var(--red-d);font-size:12px;word-break:break-all}
+.hint{margin-top:6px;font-size:12px;color:var(--t-text);background:var(--t-soft);border-radius:12px;padding:6px 10px}
 
 /* 编辑区 */
 .photos{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 8px}
@@ -83,7 +84,7 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .sec h3{font-size:14px;font-weight:600;margin-bottom:8px;display:flex;gap:8px;align-items:baseline}
 .sec h3 small{font-family:var(--body);font-weight:600;color:var(--g6);font-size:12px}
 .opts{display:grid;gap:8px}
-.o3{grid-template-columns:repeat(3,1fr)} .o4{grid-template-columns:repeat(4,1fr)} .o7{grid-template-columns:repeat(7,1fr)}
+.o2{grid-template-columns:repeat(2,1fr)} .o3{grid-template-columns:repeat(3,1fr)} .o4{grid-template-columns:repeat(4,1fr)} .o7{grid-template-columns:repeat(7,1fr)}
 .opt{border:2px solid var(--line);background:#fff;border-radius:14px;padding:10px 6px;font-weight:500;font-size:14px;text-align:center}
 .opt:hover{border-color:var(--g4)}
 .opt.on{border-color:var(--red);background:var(--c-soft);color:var(--red-d)}
@@ -92,7 +93,7 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .stepper button{font-size:20px;font-weight:600}
 .stepper button:hover{background:var(--g1)}
 .stepper input{border:none;text-align:center;font-family:var(--display);font-size:15px;width:100%;color:var(--ink);background:#fff}
-.durrow{display:grid;grid-template-columns:repeat(3,1fr) 1.4fr;gap:8px}
+.durrow{display:grid;grid-template-columns:repeat(4,1fr) 1.4fr;gap:8px}
 
 /* 工具 */
 .tools{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
@@ -118,7 +119,7 @@ th,td{text-align:left;padding:6px 6px;border-bottom:2px solid var(--g1);vertical
 th{font-family:var(--display);font-weight:600;color:var(--g7);font-size:12px}
 
 @media (max-width:640px){
-  .o7{grid-template-columns:repeat(4,1fr)} .tools{grid-template-columns:1fr} .durrow{grid-template-columns:repeat(3,1fr)} .durrow .stepper{grid-column:1/-1}
+  .o7{grid-template-columns:repeat(4,1fr)} .tools{grid-template-columns:1fr} .durrow{grid-template-columns:repeat(4,1fr)} .durrow .stepper{grid-column:1/-1}
   .brand small{display:none}
 }
 </style>
@@ -148,6 +149,7 @@ th{font-family:var(--display);font-weight:600;color:var(--g7);font-size:12px}
     <div class="photos" id="photos"></div>
     <input type="file" id="file" accept="image/*" multiple hidden>
     <textarea id="prompt" placeholder="描述你想要的视频，例如：制作二十秒视频，背景音乐无声，保持画风，三幅图转景自然……可以用「图片1」「图片2」指代上面的照片。"></textarea>
+    <div class="hint" id="pHint" hidden></div>
     <div class="bar">
       <span class="pill p-grey" id="summary">1080p · 10s · 自适应 · ×1</span>
       <span class="pill p-teal" id="toolsum"></span>
@@ -162,8 +164,9 @@ th{font-family:var(--display);font-weight:600;color:var(--g7);font-size:12px}
     <div class="sec" style="margin-top:0"><h3>AI 工具 <small>可多选，同一份照片和提示词分别生成，方便对比</small></h3>
       <div class="tools" id="tools"></div></div>
     <div class="sec"><h3>清晰度</h3><div class="opts o3" id="res"></div></div>
-    <div class="sec"><h3>生成时长 <small>支持 3 ~ 30s，超出某个工具上限时该工具自动截到上限</small> <span id="durShow" style="margin-left:auto"></span></h3>
+    <div class="sec"><h3>生成时长 <small>最长 60s，超过工具上限会自动分段接力</small> <span id="durShow" style="margin-left:auto"></span></h3>
       <div class="durrow" id="dur"></div></div>
+    <div class="sec"><h3>声音 <small>无声更便宜（Veo 约省一半）</small></h3><div class="opts o2" id="audio"></div></div>
     <div class="sec"><h3>比例</h3><div class="opts o7" id="ratio"></div></div>
     <div class="sec"><h3>生成数量 <small>每个工具各生成几条</small></h3><div class="opts o4" id="count"></div></div>
   </section>
@@ -185,11 +188,11 @@ th{font-family:var(--display);font-weight:600;color:var(--g7);font-size:12px}
 </dialog>
 
 <script>
-const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,tools:['seedance','kling','veo']};
+const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,audio:true,tools:['seedance','kling','veo']};
 const TOOLS={
-  seedance:{name:'Seedance 2.5',d:'字节 · 4–30 秒 · 支持 4K · 多图可作参考图'},
-  kling:{name:'可灵 V4',d:'快手 · 3–15 秒 · 首帧 / 首尾帧 · 人物稳定'},
-  veo:{name:'Veo 3.1',d:'Google · 最长 8 秒 · 支持 4K · 只有 16:9 / 9:16'},
+  seedance:{name:'Seedance 2.5',d:'字节 · 每段 4–30 秒 · 支持 4K · 不收清晰真人照片'},
+  kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物稳定'},
+  veo:{name:'Veo 3.1',d:'Google · 每段 4/6/8 秒 · 支持 4K · 只有 16:9 / 9:16'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http'); // 能调接口（本机或在线预览）
@@ -232,10 +235,10 @@ function opts(id,list,key,fmt){
   $(id).querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S[key]=isNaN(+b.dataset.v)||key==='res'?b.dataset.v:+b.dataset.v;renderAll();});
 }
 function renderDur(){
-  $('dur').innerHTML=[5,10,30].map(v=>`<button class="opt ${S.dur===v?'on':''}" data-v="${v}">${v}s</button>`).join('')
+  $('dur').innerHTML=[5,10,20,30].map(v=>`<button class="opt ${S.dur===v?'on':''}" data-v="${v}">${v}s</button>`).join('')
    +`<div class="stepper"><button id="dm">−</button><input id="dv" value="${S.dur}s" inputmode="numeric"><button id="dp">＋</button></div>`;
   $('dur').querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S.dur=+b.dataset.v;renderAll();});
-  const set=v=>{S.dur=Math.max(3,Math.min(30,v||10));renderAll();};
+  const set=v=>{S.dur=Math.max(3,Math.min(60,v||10));renderAll();};
   $('dm').onclick=()=>set(S.dur-1); $('dp').onclick=()=>set(S.dur+1);
   $('dv').onchange=e=>set(parseInt(e.target.value));
   $('durShow').textContent=S.dur+'s';
@@ -257,13 +260,29 @@ function renderTools(){
 function renderAll(){
   opts('res',['720p','1080p','4k'],'res',v=>v==='4k'?'4K':v);
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
+  $('audio').innerHTML=[[true,'有声音'],[false,'无声']].map(([v,n])=>`<button class="opt ${S.audio===v?'on':''}" data-v="${v}">${n}</button>`).join('');
+  $('audio').querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S.audio=b.dataset.v==='true';renderAll();});
   update();
 }
+
+/* ---------- 提示词里写的时长 / 无声 → 自动同步到设置（以设置为准提交，避免模型自己拉长、费用对不上） ---------- */
+const CN={零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
+function cnNum(t){if(/^\d+$/.test(t))return +t;if(t.includes('十')){const[a,b]=t.split('十');return (a?CN[a]??1:1)*10+(b?CN[b]??0:0);}return t.length===1?CN[t]:null;}
+function promptDur(p){for(const m of p.matchAll(/([0-9]{1,3}|[零一二两三四五六七八九十]{1,4})\s*(?:秒钟|秒|s\b|sec\b|seconds?\b)/gi)){const n=cnNum(m[1]);if(n>=3&&n<=120)return n;}return null;}
+let lastSeen={dur:null,mute:false};
+function syncPrompt(){
+  const p=$('prompt').value, d=promptDur(p), mute=/无声|静音|不要声音|没有声音|不要音乐/.test(p), msg=[];
+  if(d&&d!==lastSeen.dur){const v=Math.max(3,Math.min(60,d));if(S.dur!==v){S.dur=v;msg.push(`时长已按提示词设为 ${v} 秒`+(d>60?'（最长 60 秒）':''));}}
+  if(mute&&!lastSeen.mute&&S.audio){S.audio=false;msg.push('提示词写了无声，已切到「无声」');}
+  lastSeen={dur:d,mute};
+  if(msg.length){$('pHint').textContent='✓ '+msg.join('；')+'。可在下方设置里改。';$('pHint').hidden=false;renderAll();}
+}
+$('prompt').addEventListener('input',()=>{clearTimeout(syncPrompt.t);syncPrompt.t=setTimeout(syncPrompt,400);});
 
 /* ---------- 预估 ---------- */
 let estTimer;
 function update(){
-  $('summary').textContent=`${S.res==='4k'?'4K':S.res} · ${S.dur}s · ${ratioName(S.ratio)} · ×${S.count}`;
+  $('summary').textContent=`${S.res==='4k'?'4K':S.res} · ${S.dur}s · ${ratioName(S.ratio)}${S.audio?'':' · 无声'} · ×${S.count}`;
   $('toolsum').textContent=S.tools.length?S.tools.map(k=>TOOLS[k].name).join(' + '):'未选工具';
   renderTools();
   clearTimeout(estTimer);
@@ -278,7 +297,7 @@ function update(){
   },250);
 }
 function payload(withImages){
-  return {prompt:$('prompt').value,resolution:S.res,duration:S.dur,ratio:S.ratio,count:S.count,tools:S.tools,
+  return {prompt:$('prompt').value,resolution:S.res,duration:S.dur,ratio:S.ratio,count:S.count,tools:S.tools,audio:S.audio,
           image_count:S.photos.length,...(withImages?{images:S.photos}:{})};
 }
 
@@ -323,7 +342,7 @@ $('ok').onclick=async()=>{
   finally{$('ok').disabled=!['local','relay'].includes(MODE);}
 };
 
-const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],done:['完成','p-teal'],
+const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],stitching:['拼接中','p-grey'],done:['完成','p-teal'],
           failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
 let watching=null;
 async function watch(id){
@@ -355,9 +374,9 @@ function renderJob(j){
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
     return `<div class="res"><div class="screen">${t.video?`<video src="${t.video}" controls playsinline preload="metadata"></video>`
       :['failed','error','timeout','unknown'].includes(t.status)?`<div style="padding:12px;text-align:center">✕</div>`
-      :`<div style="text-align:center"><div class="spin"></div><span class="tiny">${sn}${el!==null?' · '+el+' 分钟':''}</span></div>`}</div>
+      :`<div style="text-align:center"><div class="spin"></div><span class="tiny">${sn}${t.segs&&t.segs.length>1?' · 已完成 '+t.progress+' 段':''}${el!==null?' · '+el+' 分钟':''}</span></div>`}</div>
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${j.count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
-      <div class="muted">${t.resolution} · ${t.duration}s · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 $'+(+t.usd_actual).toFixed(2):'预估 $'+t.usd_est.toFixed(2)}</div>
+      <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 $'+(+t.usd_actual).toFixed(2):'预估 $'+t.usd_est.toFixed(2)}</div>
       ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='relay'?'<span class="tiny muted"> · 链接几天后会失效，请及时下载</span>':''}`:''}
       ${t.internal?`<div class="err">⚠ 这个视频存在公司内网：手机要连公司网络才能播放 / 下载</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}</div></div>`}).join('');
@@ -386,7 +405,7 @@ function setMode(m){MODE=m;const b=$('offline');
   const can=m==='local'||m==='relay'; $('ok').disabled=!can; $('ok').textContent=can?'确认生成':'在线预览不能生成';}
 async function loadDemo(){ // 插画示例图，不含任何真实照片
   S.photos=[];for(const i of [1,2,3]){const b=await (await fetch(`samples/sample${i}.svg`)).blob();S.photos.push(await shrink(new File([b],`s${i}.svg`,{type:'image/svg+xml'})));}
-  $('prompt').value='制作二十秒视频，背景音乐无声，保持画风，三幅图转景自然：从清晨的河边小路，走到红叶山寺，最后看到海边日落。';S.dur=20;S.ratio='3:4';renderPhotos();renderAll();
+  $('prompt').value='制作二十秒视频，背景音乐无声，保持画风，三幅图转景自然：从清晨的河边小路，走到红叶山寺，最后看到海边日落。';S.dur=20;S.ratio='3:4';S.audio=false;lastSeen={dur:20,mute:true};renderPhotos();renderAll();
 }
 renderPhotos(); renderAll();
 (async()=>{

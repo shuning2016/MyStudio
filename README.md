@@ -34,6 +34,15 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - Mac 不在线时，手机仍可提交，任务排队；页面会提示。
 - 测试：`python3 tests/relay_test.py`（真 SQLite + 假 Blob + 假 Compass，不连外部服务）；`python3 tests/pwa_check.py <网址>`。
 
+## 分段接力（时长达标、照片全用上）
+
+- 规划在 `api/_core.py`（`segments`），执行在 `pipeline.py`（Mac 取件员和本机版共用）。
+- 照片按顺序两两作首尾帧：图1→图2、图2→图3……每张照片一定出现；单段放不下的时长，从上一段最后一帧接着生成；最后用 ffmpeg 拼成一条。
+- 提示词里写的时长（如「二十秒」）页面会自动同步到时长设置；提交给模型的分段提示词会去掉时长字样，避免模型自己拉长（可灵曾因此出 20 秒、扣双倍）。
+- 某段失败后不再提交后面的段；已完成的段留在 `outputs/`。
+- **Mac 需要 ffmpeg**：`brew install ffmpeg`，或把 imageio-ffmpeg 轮子里的 `ffmpeg-macos-aarch64-*` 放到 `~/.local/bin/ffmpeg`；也可用环境变量 `FFMPEG_BIN` 指定。
+- 测试：`python3 tests/pipeline_test.py`、`python3 tests/relay_test.py`（都不连外部服务）。
+
 ## 防扣费设计
 
 - 确认框先列出每个工具的实际参数与预估费用，确认后才提交；单次预估超过上限（默认 $30）直接拒绝。

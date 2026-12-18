@@ -1,0 +1,311 @@
+"""分段接力生成（只在 Mac 上运行；Mac 取件员 worker.py 和本机版 server.py 共用）。
+
+为什么分段：
+- 各工具单次时长有上限（Veo 8 秒、可灵 15 秒），只提交一次达不到要的总时长；
+- 一次给 3 张以上照片时，模型只认首尾两张（或只当“参考”），中间的照片经常不出现。
+做法（段落由 api/_core.segments 规划）：
+- 照片按顺序两两作首尾帧：图1→图2、图2→图3……每张照片都一定出现在画面里；
+- 时长还不够，就从上一段视频的最后一帧接着生成；
+- 最后用 ffmpeg 把各段拼成一条。
+
+防扣费规则（与原来一致）：
+- 每段提交前写 submitting，拿到任务 ID 立刻写回；提交失败不重试；
+- 重启后：有任务 ID 的段继续查询；停在 submitting 且没有 ID 的标 unknown，不重提；
+- 某段失败后，还没提交的段一律不再提交（不再继续花钱），已在跑的段等它结束以便记下费用。
+"""
+import os, re, shutil, subprocess, tempfile, time
+from pathlib import Path
+
+from _core import segments, strip_duration_words, RATIO_VAL
+from _compass import image_size, is_internal
+
+TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
+SEG_BAD = ('failed', 'unknown')
+SEG_TIMEOUT_S = 90 * 60
+
+
+# ---------------- ffmpeg ----------------
+def ffmpeg_bin():
+    for c in (os.environ.get('FFMPEG_BIN'), shutil.which('ffmpeg'), str(Path.home() / '.local/bin/ffmpeg')):
+        if c and Path(c).exists():
+            return c
+    raise RuntimeError('Mac 上没有 ffmpeg：分段拼接需要它（见 README「ffmpeg」）')
+
+
+def _run(args, timeout=1800):
+    r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-y', *args], capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError('ffmpeg 出错：' + r.stderr.strip().splitlines()[-1][:200] if r.stderr.strip() else 'ffmpeg 出错')
+    return r
+
+
+def probe(path):
+    """读宽高、帧率、有没有声音（解析 ffmpeg -i 的输出，不需要 ffprobe）。"""
+    r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-i', str(path)], capture_output=True, text=True)
+    err = r.stderr
+    m = re.search(r'Video:.*?(\d{2,5})x(\d{2,5})', err)
+    f = re.search(r'([\d.]+) fps', err)
+    d = re.search(r'Duration: (\d+):(\d+):([\d.]+)', err)
+    return dict(w=int(m.group(1)) if m else None, h=int(m.group(2)) if m else None,
+                fps=float(f.group(1)) if f else 24.0, audio='Audio:' in err,
+                dur=(int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3))) if d else None)
+
+
+def last_frame(path):
+    """视频最后一帧（JPEG 字节），作为下一段的首帧。"""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / 'last.jpg'
+        _run(['-v', 'error', '-sseof', '-0.25', '-i', str(path), '-frames:v', '1', '-update', '1', '-q:v', '2', str(out)])
+        if not out.exists():   # 极短的视频 -sseof 可能取不到，退回整段解码取最后一帧
+            _run(['-v', 'error', '-i', str(path), '-update', '1', '-q:v', '2', str(out)])
+        return out.read_bytes()
+
+
+def stitch(paths, out, audio=True):
+    """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。"""
+    infos = [probe(p) for p in paths]
+    W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
+    fps = infos[0]['fps']
+    use_audio = audio and all(i['audio'] for i in infos)
+    args, fl, cat = [], [], ''
+    for i, p in enumerate(paths):
+        args += ['-i', str(p)]
+        fl.append(f'[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,'
+                  f'setsar=1,fps={fps},format=yuv420p[v{i}]')
+        cat += f'[v{i}]'
+        if use_audio:
+            fl.append(f'[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}]')
+            cat += f'[a{i}]'
+    fl.append(f'{cat}concat=n={len(paths)}:v=1:a={1 if use_audio else 0}[v]' + ('[a]' if use_audio else ''))
+    maps = ['-map', '[v]'] + (['-map', '[a]', '-c:a', 'aac', '-b:a', '192k'] if use_audio else ['-an'])
+    _run([*args, '-filter_complex', ';'.join(fl), *maps, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
+          '-movflags', '+faststart', str(out)])
+    return out
+
+
+def strip_audio(src, out):
+    _run(['-i', str(src), '-map', '0:v', '-c:v', 'copy', '-an', '-movflags', '+faststart', str(out)])
+    return out
+
+
+def nearest_ratio(img):
+    """多段时“自适应”要定死成一个比例，否则各段画幅会不一样。"""
+    w, h = image_size(img)
+    return min((k for k in RATIO_VAL if k != 'adaptive'), key=lambda k: abs(RATIO_VAL[k] - w / h))
+
+
+def segment_prompt(prompt, segs, s):
+    """整体故事 + 本段的位置，让每段只演属于自己的那部分。"""
+    base = strip_duration_words(prompt) or prompt
+    k = len(segs)
+    if k == 1:
+        return base
+    start = sum(x['duration'] for x in segs[:s['i']])
+    where = (f'画面从图片{s["first"] + 1}开始' if isinstance(s['first'], int) else
+             '画面紧接上一段的最后一个画面开始' if s['first'] == 'prev' else '')
+    if s['last'] is not None:
+        where += f'，自然过渡到图片{s["last"] + 1}结束'
+    return (f'{base}\n\n【分段说明】整条视频分 {k} 段拼接，这是第 {s["i"] + 1} 段'
+            f'（全片第 {start}–{start + s["duration"]} 秒），{where}。只表现故事里对应这一段的内容，'
+            f'动作和画风与前后段保持连贯。')
+
+
+# ---------------- 主流程 ----------------
+def ensure_segs(task, n_img):
+    """老任务（分段功能上线前建的）补上 segs：已有任务 ID 的当作一段继续查询。"""
+    if task.get('segs'):
+        return
+    if task.get('task_id'):
+        st = task['status'] if task['status'] in ('running', 'submitting', 'done', 'failed', 'unknown') else 'running'
+        task['segs'] = [dict(i=0, first=None, last=None, duration=task['duration'], status=st, task_id=task['task_id'],
+                             submitted_at=task.get('submitted_at'))]
+    else:
+        task['segs'] = segments(task['tool'], n_img, int(task['duration']))
+    for s in task['segs']:
+        s.setdefault('status', 'queued')
+
+
+class Pipeline:
+    def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep):
+        """publish(task, local_path, src_url) -> 给页面播放的链接。"""
+        self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
+        self.out = Path(outdir); self.publish, self.log = publish, log
+        self.check_s, self.sleep = check_s, sleep
+
+    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None):
+        """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。"""
+        n_img = len(images) if images is not None else (n_img or 0)
+        for t in tasks:
+            ensure_segs(t, n_img)
+            t.setdefault('audio', audio)
+            for s in t['segs']:
+                if s['status'] == 'submitting' and not s.get('task_id'):
+                    s['status'] = 'unknown'
+                    s['error'] = '提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提'
+            if len(t['segs']) > 1 and ratio_req == 'adaptive' and images:
+                t['ratio_req'] = nearest_ratio(images[0])
+                if t['tool'] == 'seedance':
+                    t['ratio'] = t['ratio_req']
+            self._sum(t)
+        save()
+        while True:
+            busy = False; changed = False
+            for t in tasks:
+                if t['status'] in TASK_FINAL:
+                    continue
+                busy = True
+                changed |= self._step(job_id, t, prompt, ratio_req, images)
+            if changed:
+                save()
+            if not busy:
+                return
+            if any(s['status'] == 'running' for t in tasks for s in t.get('segs', [])):
+                self.sleep(self.check_s)
+
+    # ---- 单个工具的一轮推进 ----
+    def _step(self, job_id, t, prompt, ratio_req, images):
+        segs = t['segs']; changed = False
+        bad = [s for s in segs if s['status'] in SEG_BAD]
+        for s in segs:
+            if s['status'] == 'running':
+                changed |= self._poll(job_id, t, s)
+            elif s['status'] == 'queued' and not bad and self._ready(t, s):
+                self._submit(t, s, prompt, ratio_req, images); changed = True
+                if s['status'] in SEG_BAD:
+                    bad.append(s)
+        bad = [s for s in segs if s['status'] in SEG_BAD]
+        if bad:
+            for s in segs:
+                if s['status'] == 'queued':
+                    s['status'] = 'skipped'; changed = True
+            if not any(s['status'] in ('running', 'submitting') for s in segs):
+                b = bad[0]; k = len(segs)
+                where = f'第 {b["i"] + 1}/{k} 段：' if k > 1 else ''
+                done = sum(1 for s in segs if s['status'] == 'done')
+                tail = f'（已生成的 {done} 段已计费，存在 Mac 的 outputs 里）' if done else ''
+                t.update(status='unknown' if b['status'] == 'unknown' else 'failed',
+                         error=f'{where}{b.get("error") or "失败"}{tail}')
+                changed = True
+        elif all(s['status'] == 'done' for s in segs):
+            self._finish(job_id, t); changed = True
+        self._sum(t)
+        return changed
+
+    def _ready(self, t, s):
+        if s['first'] != 'prev':
+            return True
+        prev = t['segs'][s['i'] - 1]
+        return prev['status'] == 'done' and prev.get('local') and Path(prev['local']).exists()
+
+    def _submit(self, t, s, prompt, ratio_req, images):
+        segs = t['segs']
+        try:
+            imgs = []
+            if s['first'] == 'prev':
+                imgs.append(last_frame(segs[s['i'] - 1]['local']))
+            elif s['first'] is not None or s['last'] is not None:
+                if images is None:
+                    s.update(status='failed', error='Mac 重启前还没提交这一段，照片已不在，请重新生成'); return
+                if s['first'] is not None:
+                    imgs.append(images[s['first']])
+            if s['last'] is not None:
+                if images is None:
+                    s.update(status='failed', error='Mac 重启前还没提交这一段，照片已不在，请重新生成'); return
+                imgs.append(images[s['last']])
+        except Exception as e:   # 截帧失败：还没提交，不花钱
+            s.update(status='failed', error=f'准备第 {s["i"] + 1} 段首帧出错：{type(e).__name__}: {e}'[:200]); return
+        sub = dict(tool=t['tool'], name=t['name'], n=t.get('n', 1), seg=s['i'], ratio=t['ratio'], duration=s['duration'],
+                   resolution=t['resolution'], audio=t.get('audio', True))
+        s['status'] = 'submitting'
+        t['status'] = 'running'
+        try:
+            tid, err, ratio = self.submit(self.base, self.token, sub, segment_prompt(prompt, segs, s),
+                                          t.get('ratio_req', ratio_req), imgs)
+        except Exception as e:   # 网络异常：是否已建任务未知，不重提
+            s.update(status='unknown', error=f'提交时网络出错，是否已建任务未知：{type(e).__name__}'); return
+        if ratio and ratio != 'auto':
+            t['ratio'] = ratio   # Veo 的“自适应”第一段定下横竖后，后面各段跟着用
+        if tid:
+            now = time.time()
+            s.update(task_id=tid, status='running', submitted_at=now, error=None)
+            t.setdefault('submitted_at', now); t.setdefault('task_id', tid)
+        else:
+            s.update(status='failed', error=err)
+
+    def _poll(self, job_id, t, s):
+        try:
+            r = self.check(self.base, self.token, t['tool'], s['task_id'])
+        except Exception as e:
+            s['check_errors'] = s.get('check_errors', 0) + 1
+            if s['check_errors'] > 40:
+                s.update(status='unknown', error=f'连续查询失败，状态未知：{type(e).__name__}')
+                return True
+            return False
+        s['check_errors'] = 0
+        if r['status'] == 'running':
+            if time.time() - (s.get('submitted_at') or time.time()) > SEG_TIMEOUT_S:
+                s.update(status='unknown', error='生成超过 90 分钟仍未完成，请到 Compass 核对')
+                return True
+            return False
+        s['usd_actual'] = r.get('usd')
+        if r['status'] == 'failed':
+            s.update(status='failed', error=r.get('error') or '生成失败'); return True
+        k = len(t['segs'])
+        name = f'{job_id}_{t["tool"]}_{t["n"]}' + (f'_seg{s["i"] + 1}' if k > 1 else '_raw')
+        local = self.out / f'{name}.mp4'
+        local.write_bytes(self.get(r['video_url']))
+        s.update(status='done', local=str(local), src=r['video_url'], finished_at=time.time(), error=None)
+        return True
+
+    def _finish(self, job_id, t):
+        segs = t['segs']
+        final = self.out / f'{job_id}_{t["tool"]}_{t["n"]}.mp4'
+        src = None
+        try:
+            if len(segs) > 1:
+                t['status'] = 'stitching'
+                stitch([s['local'] for s in segs], final, audio=t.get('audio', True))
+                for s in segs:   # 拼好后删掉分段文件，只留成片
+                    Path(s['local']).unlink(missing_ok=True)
+            else:
+                raw = Path(segs[0]['local'])
+                if not t.get('audio', True) and probe(raw)['audio']:
+                    strip_audio(raw, final); raw.unlink(missing_ok=True)
+                else:
+                    raw.replace(final); src = segs[0].get('src')
+                segs[0]['local'] = str(final)
+        except Exception as e:
+            t.update(status='failed', error=f'各段都生成好了，但拼接出错：{e}（分段文件留在 Mac 的 outputs 里）'[:300])
+            self.log('拼接失败', job_id, t['tool'], str(e)[:200])
+            return
+        try:
+            t['video'] = self.publish(t, final, src)
+        except Exception as e:
+            t.update(status='failed', local=str(final), error=f'视频已生成并存在 Mac 上，但上传给手机失败：{type(e).__name__}: {e}'[:300])
+            return
+        info = probe(final)
+        t.update(status='done', local=str(final), finished_at=time.time(), error=None,
+                 actual_duration=round(info['dur'], 1) if info['dur'] else None)
+
+    @staticmethod
+    def _sum(t):
+        segs = t.get('segs') or []
+        costs = [s['usd_actual'] for s in segs if s.get('usd_actual') is not None]
+        if costs:
+            t['usd_actual'] = round(sum(float(c) for c in costs), 4)
+        t['progress'] = f'{sum(1 for s in segs if s["status"] == "done")}/{len(segs)}'
+
+
+def blob_publisher(blob, log=print):
+    """取件员用：成片一律转存 Blob（7 天自动删除）。原链接可公网访问时，转存失败退回原链接。"""
+    def publish(t, local, src):
+        try:
+            url = blob.put(f'myvideo/out/{Path(local).name}', Path(local).read_bytes(), 'video/mp4', ttl_days=7)
+            t['rehosted'] = True
+            return url
+        except Exception as e:
+            if src and not is_internal(src):
+                log('转存失败，先给原链接（会过期）', Path(local).name, type(e).__name__, str(e)[:120])
+                return src
+            raise
+    return publish
