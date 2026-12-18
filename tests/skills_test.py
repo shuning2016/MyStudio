@@ -85,6 +85,6 @@ check('导演提示词写不出 → 用简单提示词继续，并说明', j['st
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
 check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
-check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.0)
+check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 3.98)
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

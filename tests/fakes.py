@@ -30,13 +30,18 @@ class FakeCompassAI:
         self.calls.append(url)
         if not self.balance:
             return Resp(402, {'retcode': 40200, 'message': 'Team: X, balance not enough.'})
-        if url.endswith('/chat/completions'):
+        if url.endswith('/chat/completions') or url.endswith('/messages'):
+            anth = url.endswith('/messages')
+            if anth and 'claude' not in json.get('model', ''):
+                return Resp(404, {'retcode': 40403})
+            if not anth and 'claude' in json.get('model', ''):
+                return Resp(404, {'retcode': 40403, 'message': 'Model not supported by this endpoint'})   # 和真 Compass 一样
             text = json['messages'][0]['content'][0]['text']
-            n = sum(1 for c in json['messages'][0]['content'] if c['type'] == 'image_url')
+            n = sum(1 for c in json['messages'][0]['content'] if c['type'] in ('image_url', 'image'))
             self.texts.append(text)
             if 'Segments to write' in text:
                 if self.direct == 'fail':
-                    return Resp(200, {'choices': [{'message': {'content': '抱歉，写不出来'}}]})
+                    return Resp(200, {'content': [{'type': 'text', 'text': '抱歉，写不出来'}], 'stop_reason': 'end_turn'})
                 bad = self.direct == 'fix' and 'Fix ONLY these problems' not in text
                 out = {'prompts': {}}
                 for k, dur, last in re.findall(r'- key "(\S+)": (\d+) seconds\..*?Last frame = (image \d+|none)', text):
@@ -53,7 +58,10 @@ class FakeCompassAI:
             else:
                 keys = re.findall(r'^- (\S+)：', text, re.M)
                 out = {'beats': {k: f'AI 写的分镜 {k}' for k in keys}}
-            return Resp(200, {'choices': [{'message': {'content': '好的：\n```json\n' + __import__('json').dumps(out, ensure_ascii=False) + '\n```'}}]})
+            reply = '好的：\n```json\n' + __import__('json').dumps(out, ensure_ascii=False) + '\n```'
+            if anth:
+                return Resp(200, {'content': [{'type': 'thinking', 'thinking': ''}, {'type': 'text', 'text': reply}], 'stop_reason': 'end_turn'})
+            return Resp(200, {'choices': [{'message': {'content': reply}}]})
         if ':generateContent' in url:
             if not self.music_ok:
                 return Resp(500, {'error': 'x'})

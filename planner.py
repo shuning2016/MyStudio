@@ -16,7 +16,7 @@ import skillbook
 from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_words
 
 CHAT_MODEL = 'claude-fable-5-2'          # 看图和写中文分镜（Anthropic 最好的）
-MUSIC_MODELS = ('lyria-3-pro-preview', 'lyria-002')   # 先用 Lyria 3 Pro；不可用时退到 Lyria 2（30 秒一段，循环）
+MUSIC_MODELS = ('lyria-3-pro-preview', 'lyria-002')   # 先试 Lyria 3 Pro（2026-12-18 经 Compass 仍报参数错误）；实际由 Lyria 2 出（30 秒一段，循环）
 
 
 class PlanError(Exception):
@@ -69,15 +69,38 @@ class Planner:
         self.base, self.token, self.post, self.log = base, token, post, log
 
     def chat(self, content, max_tokens=2500):
+        """content 用 OpenAI 写法（text / image_url）。Claude 在 Compass 上只走 /messages（Anthropic 格式），
+        /chat/completions 会返回 404「Model not supported by this endpoint」（2026-12-18 实测）；其他厂商走 /chat/completions。"""
+        H = {'Authorization': 'Bearer ' + self.token}
+        claude = CHAT_MODEL.startswith('claude')
+        if claude:
+            blocks = []
+            for c in content:
+                if c['type'] == 'text':
+                    blocks.append({'type': 'text', 'text': c['text']})
+                else:
+                    head, data = c['image_url']['url'].split(',', 1)
+                    blocks.append({'type': 'image', 'source': {'type': 'base64', 'media_type': head[5:].split(';')[0], 'data': data}})
+            url, body = self.base + '/messages', dict(model=CHAT_MODEL, max_tokens=max_tokens + 4000,   # 回复前有思考，留出余量
+                                                       messages=[{'role': 'user', 'content': blocks}])
+            H['anthropic-version'] = '2023-06-01'
+        else:
+            url, body = self.base + '/chat/completions', dict(model=CHAT_MODEL, max_completion_tokens=max_tokens,
+                                                               messages=[{'role': 'user', 'content': content}])
         try:
-            r = self.post(self.base + '/chat/completions', headers={'Authorization': 'Bearer ' + self.token}, timeout=180,
-                          json=dict(model=CHAT_MODEL, max_tokens=max_tokens, messages=[{'role': 'user', 'content': content}]))
+            r = self.post(url, headers=H, timeout=300, json=body)
         except requests.RequestException as e:
             raise PlanError(f'连不上 Compass：{type(e).__name__}')
         if r.status_code != 200:
             raise PlanError(friendly_http(r.status_code, r.text))
         try:
-            return r.json()['choices'][0]['message']['content']
+            d = r.json()
+            if claude:
+                text = ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
+                if d.get('stop_reason') == 'max_tokens':
+                    raise PlanError('AI 回复太长被截断了，请重试')
+                return text
+            return d['choices'][0]['message']['content']
         except (ValueError, KeyError, IndexError, TypeError):
             raise PlanError('Compass 返回格式不对')
 
@@ -238,16 +261,24 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
         text = f'{prompt}. Instrumental only, no vocals. About {int(seconds)} seconds long, with a gentle natural ending.'
         errs = []
         for m in MUSIC_MODELS:
-            if m == 'lyria-002':
-                body = {'instances': [{'prompt': text}], 'parameters': {'sample_count': 1}}
+            if m == 'lyria-002':   # 2026-12-18 经 Compass 实测可用：返回 48kHz WAV（约 30 秒）
+                clean = re.sub(r',?\s*(no vocals|instrumental only|without vocals)\.?', '', prompt, flags=re.I).strip(' ,.')
+                body = {'instances': [{'prompt': f'{clean}. Instrumental.', 'negative_prompt': 'vocals, singing, speech, lyrics'}],
+                        'parameters': {'sample_count': 1}}
                 url = f'{self.base}/models/{m}:predict'
             else:
-                body = {'contents': [{'role': 'user', 'parts': [{'text': text}]}]}
+                body = {'contents': [{'role': 'user', 'parts': [{'text': text}]}], 'generationConfig': {'responseModalities': ['AUDIO']}}
                 url = f'{self.base}/models/{m}:generateContent'
-            try:
-                r = self.post(url, headers={'Authorization': 'Bearer ' + self.token}, json=body, timeout=300)
-            except requests.RequestException as e:
-                errs.append(f'{m}: {type(e).__name__}'); continue
+            r = None
+            for attempt in range(2 if m == 'lyria-002' else 1):   # Lyria 2 偶发 400，重试一次
+                try:
+                    r = self.post(url, headers={'Authorization': 'Bearer ' + self.token}, json=body, timeout=300)
+                except requests.RequestException as e:
+                    r = None; err = type(e).__name__; continue
+                if r.status_code == 200 or r.status_code == 402:
+                    break
+            if r is None:
+                errs.append(f'{m}: {err}'); continue
             if r.status_code == 402:
                 raise PlanError(friendly_http(402, r.text))
             if r.status_code != 200:
