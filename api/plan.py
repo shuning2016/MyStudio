@@ -3,9 +3,9 @@ auto=true 时 Mac 写完分镜直接开始生成（“跳过分镜”），所�
 import base64, json, os, re, sys, time, uuid
 from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
-from _core import plan_estimate, sound_of, MAX_TOTAL_S, TOOLS  # noqa: E402
+from _core import DEFAULT_RES, plan_estimate, sound_of, MAX_TOTAL_S, TOOLS  # noqa: E402
 from _http import send, body  # noqa: E402
-from _auth import allowed, configured, MAX_JOB_USD  # noqa: E402
+from _auth import require, MAX_JOB_USD  # noqa: E402
 
 LIMIT = int(4.4 * 1024 * 1024)
 MAX_PHOTOS = 9
@@ -52,7 +52,7 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
         raise ValueError('可灵需要至少 1 张照片')
     dur = max(3, min(MAX_TOTAL_S, int(req.get('duration') or 10)))
     params = dict(mode='storyboard', duration=dur, sound=sound_of(req), tools=tools,
-                  resolution=req.get('resolution') or '1080p', ratio=req.get('ratio') or 'adaptive',
+                  resolution=req.get('resolution') or DEFAULT_RES, ratio=req.get('ratio') or 'adaptive',
                   count=max(1, min(4, int(req.get('count') or 1))), n_images=len(images), auto=bool(req.get('auto')))
     if music:
         params.update(music_asset=music, sound='music')
@@ -72,17 +72,18 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if not configured():
-            return send(self, 403, {'error': '云端还没配置队列，暂时不能生成'})
-        if not allowed(self):
-            return send(self, 401, {'error': '家庭口令不对'})
+        u = require(self, send)
+        if not u:
+            return
         try:
             req = body(self, LIMIT)
         except ValueError:
             return send(self, 413, {'error': '照片总大小超过 4MB，请减少张数'})
         from _mvqueue import turso_from_env, Blob
         try:
-            job = new_plan_job(req, turso_from_env(), Blob(os.environ['BLOB_READ_WRITE_TOKEN']))
+            from _owner import Owned
+            db = Owned(turso_from_env(), u['id'])
+            job = new_plan_job(req, db, Blob(os.environ['BLOB_READ_WRITE_TOKEN']), lib_db=db)
         except (ValueError, KeyError, TypeError, LookupError) as e:
             return send(self, 400, {'error': str(e)})
         send(self, 200, job)

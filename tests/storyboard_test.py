@@ -58,7 +58,9 @@ def drain(w):
 db, blob, vid, ai, w = setup()
 job = new_plan_job({'prompt': '制作二十秒视频，我们三个在鸭川散步', 'images': PHOTOS, 'duration': 20}, db, blob)
 check('提交分镜：状态 plan_queued，照片进 Blob', job['status'] == 'plan_queued' and len(blob.files) == 1)
-check('看分镜前给出价格区间（可灵 / Veo）', job['params']['est_range'] == [4.36, 4.56], str(job['params']['est_range']))
+check('默认 480p 试片；看分镜前给出价格区间（可灵 / Seedance）', job['params']['resolution'] == '480p' and job['params']['est_range'] == [2.64, 4.36], str(job['params']['est_range']))
+from plan import plan_estimate
+check('1080p 时区间仍是可灵 / Veo', plan_estimate({'image_count': 3, 'duration': 20, 'resolution': '1080p', 'ratio': 'adaptive'}) == (4.36, 4.56))
 drain(w)
 j = read_job(db, job['id']); sb = j['params'].get('storyboard') or {}
 check('分镜写好：状态 planned', j['status'] == 'planned', j['status'] + ' ' + str(j.get('error')))
@@ -101,10 +103,10 @@ check('生成结束后本机照片缓存删除', not w.cache_dir(j).exists())
 
 # 3 风景照 → Veo；跳过分镜直接生成；配乐失败 → 给无声版并说明
 db, blob, vid, ai, w = setup(FakeCompassAI(people=False, music_ok=False))
-job = new_plan_job({'prompt': '红叶山寺', 'images': PHOTOS[:2], 'duration': 10, 'auto': True}, db, blob)
+job = new_plan_job({'prompt': '红叶山寺', 'images': PHOTOS[:2], 'duration': 10, 'auto': True, 'resolution': '1080p'}, db, blob)
 drain(w)
 j = read_job(db, job['id']); t = j['tasks'][0] if j['tasks'] else {}
-check('风景 → 推荐 Veo', j['params']['storyboard']['tool'] == 'veo')
+check('1080p 风景 → 推荐 Veo', j['params']['storyboard']['tool'] == 'veo')
 check('跳过分镜：不用确认直接生成完成', j['status'] == 'done' and t.get('status') == 'done', f"{j['status']} {t.get('error')}")
 check('Veo 10s = 图1→图2 6s + 续接 4s，续接段用续接分镜', [c['n_img'] for c in vid.calls] == [2, 1] and 'key "tail1"' in next(x for x in ai.texts if 'Segments to write' in x))
 check('配乐失败 → 发布无声版并写明原因', not probe(t['local'])['audio'] and '配乐没生成成功' in (t.get('warn') or ''), t.get('warn'))

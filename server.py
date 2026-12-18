@@ -101,7 +101,7 @@ def local_job(jid):
 
 
 def local_jobs(n=20):
-    rows, _ = LOCAL_DB.q('SELECT id, created, updated, status, prompt, params, tasks, error FROM MyVideoJob ORDER BY created DESC LIMIT ?', [n])
+    rows, _ = LOCAL_DB.q("SELECT id, created, updated, status, prompt, params, tasks, error FROM MyVideoJob WHERE status != 'deleted' ORDER BY created DESC LIMIT ?", [n])
     return [job_row_to_dict(r) for r in rows]
 
 
@@ -113,6 +113,13 @@ from _mvqueue import turso_from_env, Blob  # noqa: E402
 RELAY_DB = turso_from_env(RELAY_ENV)
 RELAY_BLOB = Blob(RELAY_ENV['BLOB_READ_WRITE_TOKEN']) if RELAY_ENV.get('BLOB_READ_WRITE_TOKEN') else None
 LIB_DB = RELAY_DB or LOCAL_DB
+# 素材库按人分开（fuofuo.com 账号）。本机页面只有 Mac 主人自己用：LOCAL_OWNER 写在 .env.local（Shuning 的 fuofuo 用户 id）
+LOCAL_OWNER = _ENV.get('LOCAL_OWNER') or 'local'
+
+
+def my_lib():
+    from _owner import Owned
+    return Owned(LIB_DB, LOCAL_OWNER)
 
 
 def _lib_job(where, jid):
@@ -150,7 +157,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/':
             self.send_response(302); self.send_header('Location', '/simple.html'); self.end_headers(); return
         if path == '/api/tools':
-            return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS})
+            return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS, 'user': {'name': '本机', 'username': 'local'}})
         if path == '/api/jobs':
             return self._json(200, local_jobs())
         if path == '/api/job' or re.fullmatch(r'/api/jobs/[\w-]+', path):
@@ -160,11 +167,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(200 if j else 404, j or {'error': '找不到这个任务'})
         if path == '/api/library':
             from urllib.parse import parse_qs
-            return self._lib(lambda: lib.handle_get(LIB_DB, parse_qs(urlparse(self.path).query)))
+            return self._lib(lambda: lib.handle_get(my_lib(), parse_qs(urlparse(self.path).query)))
         if path == '/api/library/file':
             from urllib.parse import parse_qs
             try:
-                a = lib.get_asset(LIB_DB, parse_qs(urlparse(self.path).query).get('id', [''])[0], alive=False)
+                a = lib.get_asset(my_lib(), parse_qs(urlparse(self.path).query).get('id', [''])[0], alive=False)
                 f = LIBRARY.path(a)
             except (LookupError, ValueError):
                 self.send_error(404); return
@@ -237,7 +244,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception:
             return self._json(400, {'error': '请求格式错误'})
         if path == '/api/library':
-            return self._lib(lambda: lib.handle_post(LIB_DB, req, local=True, find_job=lambda j: _lib_job('local', j)))
+            return self._lib(lambda: lib.handle_post(my_lib(), req, local=True, find_job=lambda j: _lib_job('local', j)))
         try:
             if path == '/api/estimate':
                 return self._json(200, estimate(req, MAX_JOB_USD))
@@ -245,11 +252,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 raise ValueError('本机还没配置 Compass：设置 COMPASS_BASE_URL 和 COMPASS_AUTH_TOKEN 后重启')
             if path == '/api/plan':
                 from plan import new_plan_job
-                return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD, lib_db=LIB_DB))
+                return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD, lib_db=my_lib()))
             if path == '/api/confirm':
                 from confirm import handle
                 try:
-                    return self._json(200, handle(LOCAL_DB, req, MAX_JOB_USD, LIB_DB))
+                    return self._json(200, handle(LOCAL_DB, req, MAX_JOB_USD, my_lib()))
+                except LookupError as e:
+                    return self._json(404, {'error': str(e)})
+                except PermissionError as e:
+                    return self._json(409, {'error': str(e)})
+            if path == '/api/jobs':
+                from jobs import delete_job
+                try:
+                    if req.get('op') != 'delete':
+                        raise ValueError('不支持的操作')
+                    return self._json(200, delete_job(LOCAL_DB, req.get('id')))
                 except LookupError as e:
                     return self._json(404, {'error': str(e)})
                 except PermissionError as e:

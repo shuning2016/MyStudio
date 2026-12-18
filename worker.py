@@ -270,7 +270,7 @@ class Worker:
         if images and not p.get('auto'):
             p['photo_previews'] = self.previews(job)
         try:
-            sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'), extra)
+            sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'), extra, p.get('resolution') or '480p')
         except PlanError as e:
             p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
             job.update(status='plan_failed', error=str(e)); self.save_all(job)

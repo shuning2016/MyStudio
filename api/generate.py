@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
 from _core import plan, make_tasks, job_total  # noqa: E402
 from _http import send, body  # noqa: E402
-from _auth import allowed, configured, MAX_JOB_USD  # noqa: E402
+from _auth import require, MAX_JOB_USD  # noqa: E402
 
 LIMIT = int(4.4 * 1024 * 1024)   # Vercel 请求体上限约 4.5MB
 
@@ -43,17 +43,17 @@ def enqueue(req, db, blob):
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if not configured():
-            return send(self, 403, {'error': '云端还没配置队列，暂时不能生成'})
-        if not allowed(self):
-            return send(self, 401, {'error': '家庭口令不对'})
+        u = require(self, send)
+        if not u:
+            return
         try:
             req = body(self, LIMIT)
         except ValueError:
             return send(self, 413, {'error': '照片总大小超过 4MB，请减少张数'})
         from _mvqueue import turso_from_env, Blob
         try:
-            job = enqueue(req, turso_from_env(), Blob(os.environ['BLOB_READ_WRITE_TOKEN']))
+            from _owner import Owned
+            job = enqueue(req, Owned(turso_from_env(), u['id']), Blob(os.environ['BLOB_READ_WRITE_TOKEN']))
         except (ValueError, KeyError, TypeError) as e:
             return send(self, 400, {'error': str(e)})
         send(self, 200, job)

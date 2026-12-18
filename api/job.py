@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, os.path.dirname(__file__))
 from _http import send  # noqa: E402
-from _auth import allowed, WORKER_STALE_S  # noqa: E402
+from _auth import require, WORKER_STALE_S  # noqa: E402
 
 
 def read_job(db, jid):
@@ -20,9 +20,11 @@ def read_job(db, jid):
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if not allowed(self):
-            return send(self, 401, {'error': '家庭口令不对'})
+        u = require(self, send)
+        if not u:
+            return
         jid = parse_qs(urlparse(self.path).query).get('id', [''])[0]
         from _mvqueue import turso_from_env
-        j = read_job(turso_from_env(), jid) if jid else None
+        from _owner import Owned
+        j = read_job(Owned(turso_from_env(), u['id']), jid) if jid else None
         send(self, 200 if j else 404, j or {'error': '找不到这个任务'})

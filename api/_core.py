@@ -102,12 +102,18 @@ def sound_of(req):
     return 'music'
 
 
-def recommend_tool(photos):
-    """按画面内容选工具（专业版结论：按镜头类型路由）。photos 是看图结果 [{people, ...}]。"""
+DEFAULT_RES = '480p'   # Shuning 2026-12-18 定：默认先出 480p 试片，满意了再变清晰
+
+
+def recommend_tool(photos, res=DEFAULT_RES):
+    """按画面内容选工具（专业版结论：按镜头类型路由）。photos 是看图结果 [{people, ...}]。
+    480p 试片时，没有真人就用 Seedance：只有它的 480p 真便宜，之后还能用同一份草稿正式出高清。"""
+    if photos and any(p.get('people') for p in photos):
+        return 'kling', '照片里有真人：可灵人物最稳定，也不会像 Seedance 那样拒收真人照片'
+    if res == '480p':
+        return 'seedance', ('没有真人' if photos else '没有照片') + '，先出 480p 试片：Seedance 的 480p 约是 1080p 的五分之一价，满意后能用同一份草稿出高清'
     if not photos:
         return 'veo', '没有照片：Veo 文生视频最有电影感'
-    if any(p.get('people') for p in photos):
-        return 'kling', '照片里有人物：可灵人物最稳定，也不会像 Seedance 那样拒收真人照片'
     return 'veo', '都是风景 / 空镜：Veo 画面最有电影感'
 
 
@@ -239,7 +245,8 @@ DEFAULT_MUSIC = 'warm, gentle cinematic instrumental, soft piano and strings, sl
 def plan_estimate(req):
     """看分镜之前的预估：没指定工具时按推荐范围（可灵 / Veo）给最低到最高。"""
     tools = [t for t in (req.get('tools') or []) if t in TOOLS]
-    cands = [tools] if tools else ([['kling'], ['veo']] if int(req.get('image_count') or 0) else [['veo']])
+    alt = 'seedance' if req.get('resolution', DEFAULT_RES) == '480p' else 'veo'
+    cands = [tools] if tools else ([['kling'], [alt]] if int(req.get('image_count') or 0) else [[alt]])
     totals = [job_total(plan(dict(req, tools=c)))[0] for c in cands]
     return min(totals), max(totals)
 
@@ -251,7 +258,9 @@ def resolve_plan(params, choice=None):
     choice = choice or {}
     sb = params.get('storyboard') or {}
     want = choice['tools'] if isinstance(choice.get('tools'), list) else (params.get('tools') or sb.get('tools') or [])
-    tools = [t for t in want if t in TOOLS] or [sb.get('tool') or 'kling']   # 空列表 = 用 AI 推荐的
+    res = choice.get('resolution') or params.get('resolution', DEFAULT_RES)
+    rec, why = recommend_tool(sb['photos'], res) if isinstance(sb.get('photos'), list) and sb.get('tool') else (sb.get('tool'), sb.get('reason'))
+    tools = [t for t in want if t in TOOLS] or [rec or 'kling']   # 空列表 = 用 AI 推荐的（清晰度变了推荐可能跟着变）
     n_img = int(params.get('n_images') or 0)
     if 'kling' in tools and not n_img:
         raise ValueError('可灵需要至少 1 张照片')
@@ -261,7 +270,7 @@ def resolve_plan(params, choice=None):
         own = None
     req = dict(tools=tools, image_count=n_img, sound=sound, music_asset=own,
                duration=max(3, min(MAX_TOTAL_S, int(choice.get('duration') or params['duration']))),
-               resolution=choice.get('resolution') or params.get('resolution', '1080p'),
+               resolution=res,
                ratio=choice.get('ratio') or params.get('ratio', 'adaptive'),
                count=choice.get('count') or params.get('count', 1))
     p = plan(req)
@@ -289,7 +298,7 @@ def resolve_plan(params, choice=None):
     if 'skill_assets' in choice:
         newp['skill_assets'] = choice['skill_assets'] or []
         sb2['skills'] = [x for x in sb.get('skills') or [] if x.get('why') != '素材库'] + [dict(name=x['name'], why='素材库') for x in newp['skill_assets']]
-    return dict(params=newp, plan=p, storyboard=sb2, keys=keys, missing=missing, total=newp['est_usd'], music_usd=music_usd, fill_usd=fill,
+    return dict(rec=[rec, why], params=newp, plan=p, storyboard=sb2, keys=keys, missing=missing, total=newp['est_usd'], music_usd=music_usd, fill_usd=fill,
                 direct_usd=round(DIRECT_USD * len(p), 2), review_usd=round(sum(review_usd(x['duration']) * x['count'] for x in p), 2))
 
 

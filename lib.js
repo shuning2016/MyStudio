@@ -14,20 +14,13 @@ const isText = a => a.kind === 'prompt' || a.kind === 'skill';
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------- 接口 ---------- */
-function code() {
-  let c = localStorage.getItem('mv.code') || '';
-  if (!c) { c = (prompt('请输入家庭口令（只需输入一次）') || '').trim(); if (c) localStorage.setItem('mv.code', c); }
-  if (!c) throw new Error('需要家庭口令才能打开素材库');
-  return c;
-}
 async function call(url, body, raw) {
   const h = raw ? {'Content-Type': 'application/octet-stream'} : body ? {'Content-Type': 'application/json'} : {};
-  if (!LOCAL) h['X-Access-Code'] = code();
   let r;
   try { r = await fetch(url, body ? {method: 'POST', headers: h, body: raw ? body : JSON.stringify(body)} : {headers: h, cache: 'no-store'}); }
   catch (e) { throw new Error(LOCAL ? '连不上本机服务，请确认 server.py 在运行' : '网络不通，请稍后再试'); }
   const d = await r.json().catch(() => ({error: `服务器返回异常（HTTP ${r.status}）`}));
-  if (r.status === 401) { localStorage.removeItem('mv.code'); throw new Error('家庭口令不对，请重新打开素材库输入'); }
+  if (r.status === 401) { if (window.FUOFUO_LOGIN) window.FUOFUO_LOGIN(d.login); throw new Error('请先登录 fuofuo.com'); }
   if (!r.ok) throw new Error(d.error || '请求失败');
   return d;
 }

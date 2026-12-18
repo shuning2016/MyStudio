@@ -102,6 +102,23 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - 生成视频时可以直接选素材：图片当首尾帧，视频取开头或结尾画面，音频当配乐（不再买 AI 配乐），skill 交给 AI 导演参考。
 - Mac 端处理在 `maclib.py`，由 `server.py` 启动。测试：`tests/library_test.py`、`tests/library_ui_test.py`。
 
+## 登录与每人一套数据（2026-12-18）
+
+- 用 fuofuo.com 的账号，不再用家庭口令。fuofuo 的登录 cookie 设在 `.fuofuo.com`，`myvideo.fuofuo.com` 收得到；
+  `api/_auth.py` 拿它去问 `https://fuofuo.com/api/auth/session`（同 FamilyBalance 网关的做法，不需要 Fuofuo 的密钥），结果缓存 60 秒。
+- 只有家人（admin / member）能用；没登录的页面由 `pwa.js` 跳到 `fuofuo.com/login?callbackUrl=…`，登录完回来。
+- 任务、文件夹、素材按 `owner`（fuofuo 用户 id）分开：Vercel 接口一律用 `api/_owner.Owned(db, 用户id)`，自动加 owner 条件；Mac 取件员和素材库处理用原始 db，处理所有人的。
+- 本机页面（127.0.0.1）只有 Mac 主人用，素材库按 `.env.local` 的 `LOCAL_OWNER` 读写。
+- 「我的视频」来自云端（`/api/jobs`，可删除），换手机也在。测试：`tests/auth_test.py`。
+
+## 制作流程
+
+每条视频下面有一个流程区：① 生成 → ② 检查修改（可以多轮）→ ③ 定稿 → ④ 变清晰 → ⑤ 保存，只给当前这一步的按钮。
+
+- 检查修改：AI 复核 + 自己加的问题 → 勾选 → 改提示词（看标出的改动）→ 生成新片段 → **自动拼回完整视频并重新检查**，进入下一轮（`t['round']`、`t['rounds']`）。
+- 定稿（`op=finalize`）后修改区收起、不能再重做；「继续修改」（`op=reopen`）可以撤回。
+- 默认清晰度 480p。没有真人时 480p 推荐 Seedance（便宜，之后能用同一草稿出高清），有真人仍推荐可灵。
+
 ## 单段重做 + 多版本
 
 成片结果卡的「分段与版本」里，每段可以「重做这段」，也可以在已有版本之间切换（免费，Mac 重新拼接）。

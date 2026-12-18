@@ -120,6 +120,8 @@ class LocalDB:
         for s in SCHEMA + LIB_SCHEMA:
             self.c.execute(s)
         self.c.commit()
+        from _owner import migrate
+        migrate(self)
 
     def q(self, sql, args=()):
         check_tables(sql)

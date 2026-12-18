@@ -5,7 +5,7 @@
 
 流程（专业版的结论搬到简单版）：
 1. 看图：每张照片一句描述、有没有人物、横竖；全片统一的画面风格；配乐的情绪。
-2. 选工具：有人物 → 可灵；风景空镜 → Veo（_core.recommend_tool）。
+2. 选工具：有真人 → 可灵；没有真人 → 480p 试片用 Seedance，高清用 Veo（_core.recommend_tool）。
 3. 写分镜：按选定工具的分段，每段一句“这一段演什么”，用户可在手机上改。
 4. 成片后配乐：视频一律无声生成，最后整条配一首音乐（分段视频各自的原生声音在接缝处会跳）。
 
@@ -282,11 +282,11 @@ class Planner:
             info['style'] = str(d['style']).strip()[:300]
         return {k: beats[k] for k, _ in keys_plan}
 
-    def storyboard(self, idea, images, duration, tools=None, extra=()):
+    def storyboard(self, idea, images, duration, tools=None, extra=(), res='480p'):
         """返回给手机展示和确认的分镜（不花视频的钱）。tools 为空 = 自动推荐。"""
         idea = (idea or '').strip()
         info = self.analyze(strip_duration_words(idea) or idea, images)
-        rec, reason = recommend_tool(info['photos'])
+        rec, reason = recommend_tool(info['photos'], res)
         chosen = [t for t in (tools or []) if t in TOOLS] or [rec]
         n = len(images)
         main = chosen[0] if rec not in chosen else rec

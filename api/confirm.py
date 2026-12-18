@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
 from _core import confirm_plan, resolve_plan  # noqa: E402
 from _http import send, body  # noqa: E402
-from _auth import allowed, configured, MAX_JOB_USD  # noqa: E402
+from _auth import require, MAX_JOB_USD  # noqa: E402
 
 
 def _load(db, jid):
@@ -34,7 +34,7 @@ def quote(db, jid, choice, max_usd=MAX_JOB_USD, lib_db=None):
     """按页面上最新的设置报价，不改任何东西。"""
     _, params = _load(db, jid)
     r = resolve_plan(params, _choice(choice, lib_db or db))
-    return {k: r[k] for k in ('plan', 'keys', 'missing', 'total', 'music_usd', 'fill_usd', 'direct_usd', 'review_usd')} | {'max': max_usd}
+    return {k: r[k] for k in ('rec', 'plan', 'keys', 'missing', 'total', 'music_usd', 'fill_usd', 'direct_usd', 'review_usd')} | {'max': max_usd}
 
 
 def confirm(db, jid, choice, max_usd=MAX_JOB_USD, lib_db=None, expect=None):
@@ -83,17 +83,18 @@ def handle(db, req, max_usd=MAX_JOB_USD, lib_db=None):
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if not configured():
-            return send(self, 403, {'error': '云端还没配置队列'})
-        if not allowed(self):
-            return send(self, 401, {'error': '家庭口令不对'})
+        u = require(self, send)
+        if not u:
+            return
         try:
             req = body(self, 64 * 1024)
         except ValueError:
             return send(self, 413, {'error': '请求太大'})
         from _mvqueue import turso_from_env
         try:
-            out = handle(turso_from_env(), req)
+            from _owner import Owned
+            db = Owned(turso_from_env(), u['id'])
+            out = handle(db, req, MAX_JOB_USD, db)
         except LookupError as e:
             return send(self, 404, {'error': str(e)})
         except PermissionError as e:

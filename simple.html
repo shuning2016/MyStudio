@@ -111,6 +111,8 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .history{display:flex;flex-direction:column;gap:6px}
 .hrow{display:flex;gap:10px;align-items:center;padding:8px 10px;border:2px solid var(--line);border-radius:14px;background:#fff;font-size:13px;text-align:left;width:100%}
 .hrow:hover{border-color:var(--g4)}
+.hline{display:flex;gap:8px;align-items:center}.hline .hrow{flex:1;min-width:0}
+.who{font-size:13px;color:var(--g7);white-space:nowrap;margin-right:8px}.who a{color:var(--g6)}
 .hrow .p{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* 确认框 */
@@ -235,6 +237,18 @@ h1{font-size:24px;letter-spacing:.04em}
 #sbGo,[data-fixgo]{min-height:44px}
 .res .meta{padding:16px;line-height:1.65;font-size:13px}
 .res .meta>div:first-child b,.rv>b:first-child{font-size:16px}
+/* 制作流程：生成 → 检查修改（可多轮）→ 定稿 → 变清晰 → 保存 */
+.flow{border:2px solid var(--line);border-radius:16px;background:var(--paper);padding:10px 12px;margin:10px 0}
+.flow ol{display:flex;gap:4px;list-style:none;margin:0 0 8px;padding:0;flex-wrap:wrap}
+.flow li{flex:1 1 0;min-width:56px;text-align:center;font-family:var(--display);font-size:12px;border-radius:999px;padding:3px 4px;background:var(--g1);color:var(--g6);border:2px solid var(--line);white-space:nowrap}
+.flow li.ok{background:var(--t-soft);color:var(--t-text);border-color:#CFE8E3}
+.flow li.on{background:var(--c-soft);color:var(--red-d);border-color:#F6D3C7}
+.flow .nx b{font-family:var(--display);font-size:16px;display:block}
+.flow .nx p{margin:3px 0 0;font-size:13px;color:var(--g7)}
+.flow .nx .bar{margin-top:8px}
+.flow .hist{font-size:12px;color:var(--g6);margin-top:6px}
+.flow .spin{border-color:var(--g2);border-top-color:var(--red);width:18px;height:18px;display:inline-block;vertical-align:-3px;margin:0 6px 0 0}
+.closed{font-size:12px;color:var(--g6);margin:6px 0}
 .filmActions{display:flex;gap:8px;margin:12px 0}
 .filmActions>*{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 2px;text-align:center;text-decoration:none;font-weight:600;background:var(--g1);font-size:14px}
 .res .meta>details.pr{border-top:1px solid var(--line);padding:4px 0}
@@ -292,6 +306,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   <div class="seal">AIS</div>
   <div class="brand">MyAIS Studio</div>
   <div class="spacer"></div>
+  <span class="who" id="who"></span>
   <div class="mode"><span class="on">简单版</span><a href="studio.html">专业版</a><a href="library.html">素材库</a></div>
 </div></header>
 
@@ -345,7 +360,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   </section>
 
   <section class="card" id="histCard" hidden>
-    <h3 style="font-size:14px;margin-bottom:8px">最近生成</h3>
+    <h3 style="font-size:14px;margin-bottom:8px">我的视频 <small class="muted tiny" style="font-family:var(--body)">只有你自己看得到</small></h3>
     <div class="history" id="history"></div>
   </section>
 </main>
@@ -364,7 +379,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
 
 <script src="/lib.js"></script>
 <script>
-const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,sound:'music',tools:[],music:null,skills:[]}; // tools 为空 = AI 自动推荐
+const S={photos:[],res:'480p',dur:10,ratio:'adaptive',count:1,sound:'music',tools:[],music:null,skills:[]}; // tools 为空 = AI 自动推荐
 const TOOLS={
   seedance:{name:'Seedance 2.5',d:'字节 · 每段 4–30 秒 · 支持 4K · 不收清晰真人照片'},
   kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物最稳定（有人物时推荐）'},
@@ -519,24 +534,18 @@ function update(){
 let pendingPreview=null;
 let CUR=null; // 当前任务
 /* ---------- 接口 ---------- */
-const LS={jobs:()=>JSON.parse(localStorage.getItem('mv.jobs')||'[]'),save:js=>localStorage.setItem('mv.jobs',JSON.stringify(js.slice(0,20))),
-  code:()=>localStorage.getItem('mv.code')||''};
-function getCode(){let c=LS.code();if(!c){c=(prompt('请输入家庭口令（只需输入一次）')||'').trim();if(c)localStorage.setItem('mv.code',c);}return c;}
+// 用 fuofuo.com 的账号登录；历史视频存在云端、按人分开，换手机也在
+const goLogin=u=>window.FUOFUO_LOGIN?FUOFUO_LOGIN(u):location.href='https://fuofuo.com/login?callbackUrl='+encodeURIComponent(location.href);
+const myJobs=()=>api('/api/jobs');
 async function api(path,body){
   const h={'Content-Type':'application/json'};
-  if(MODE==='relay'){const c=getCode();if(!c)throw new Error('需要家庭口令');h['X-Access-Code']=c;}
   const r=await fetch(path,body?{method:'POST',headers:h,body:JSON.stringify(body)}:{headers:h,cache:'no-store'});
   const d=await r.json().catch(()=>({error:'服务器返回异常（HTTP '+r.status+'）'}));
-  if(r.status===401){localStorage.removeItem('mv.code');throw new Error('家庭口令不对，请重新输入');}
+  if(r.status===401){goLogin(d.login);throw new Error('请先登录 fuofuo.com');}
   if(!r.ok){const e=new Error(d.error||'请求失败');e.status=r.status;throw e;}
   return d;
 }
-function remember(j){ // 手机：任务记录存在本机浏览器
-  if(MODE!=='relay')return;
-  const {photo_previews,...params}=j.params||{};
-  const js=LS.jobs(),keep={id:j.id,created:j.created,prompt:j.prompt,status:j.status,params,tasks:j.tasks};
-  LS.save([keep,...js.filter(x=>x.id!==j.id)]);
-}
+function remember(){} // 以前手机把历史存在浏览器里；现在存在云端，按 fuofuo 账号分开
 async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;if(d.mode)setMode(d.mode);}catch(e){}}
 
 /* ---------- ① → ② 提交看图 ---------- */
@@ -610,7 +619,7 @@ async function watch(id,accepted=null){
   try{
     let j;
     try{j=accepted||await api('/api/job?id='+encodeURIComponent(id));}
-    catch(e){if(e.status===404&&MODE==='relay'){const js=LS.jobs(),x=js.find(y=>y.id===id);if(x){x.status='failed';LS.save(js);}}throw e;}
+    catch(e){throw e;}
     if(watching!==id)return;
     const previous=CUR;
     if(previous&&previous.id!==id)saveReview();
@@ -692,7 +701,7 @@ function renderStoryboard(j){
 /* 这一单的设置 → 页面控件 */
 function loadSettings(j){
   const p=j.params||{};
-  Object.assign(S,{res:p.resolution||'1080p',dur:+p.duration||10,ratio:p.ratio||'adaptive',count:p.count||1,sound:p.sound==='silent'?'silent':'music',
+  Object.assign(S,{res:p.resolution||'480p',dur:+p.duration||10,ratio:p.ratio||'adaptive',count:p.count||1,sound:p.sound==='silent'?'silent':'music',
     tools:[...(p.tools||[])],music:p.music_asset||null,skills:[...(p.skill_assets||[])]});
   $('prompt').value=j.prompt||''; $('pHint').hidden=true;
   lastSeen={dur:promptDur(j.prompt||''),mute:/无声|静音|不要声音|没有声音|不要音乐/.test(j.prompt||'')}; // 想法里原有的时长字样不再覆盖设置
@@ -735,8 +744,9 @@ async function quoteSb(){
 function drawSb(q){
   const name=k=>TOOLS[k]?.name||k, sb=SB.sb, tools=q.plan.map(x=>x.tool), multi=tools.length>1;
   $('sbInfo').textContent=(sb.title?'《'+sb.title+'》 · ':'')+`${q.plan.map(x=>x.duration+'s').filter((x,i,a)=>a.indexOf(x)===i).join(' / ')} · ${q.keys.length} 段`;
-  $('sbRec').innerHTML=multi?`对比模式：<b>${tools.map(name).join(' + ')}</b> 各出一条（AI 推荐的是 ${name(sb.tool)}）`
-    :tools[0]===sb.tool?`推荐用 <b>${name(sb.tool)}</b>：${esc(sb.reason)}`:`将用你选的 <b>${name(tools[0])}</b>（AI 推荐的是 ${name(sb.tool)}：${esc(sb.reason)}）`;
+  const rt=q.rec?.[0]||sb.tool, rr=q.rec?.[1]||sb.reason;
+  $('sbRec').innerHTML=multi?`对比模式：<b>${tools.map(name).join(' + ')}</b> 各出一条（AI 推荐的是 ${name(rt)}）`
+    :tools[0]===rt?`推荐用 <b>${name(rt)}</b>：${esc(rr)}`:`将用你选的 <b>${name(tools[0])}</b>（AI 推荐的是 ${name(rt)}：${esc(rr)}）`;
   $('sbSet').innerHTML='<span class="tiny muted">当前设置</span>'+[S.dur+'s',S.res==='4k'?'4K':S.res,ratioName(S.ratio),S.count+' 条',S.sound==='music'?'配乐':'无声'].map(x=>`<span class="pill p-grey">${x}</span>`).join('');
   const sk=[...(sb.skills||[]).filter(x=>x.why!=='素材库').map(x=>SKN[x.name]||x.name),...S.skills.map(x=>x.name)];
   $('sbSkills').textContent=sk.length?`导演 Skill · ${sk.join(' · ')}`:'';
@@ -880,7 +890,7 @@ function renderJob(j,previous=CUR){
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b>${notice?'':`<span class="pill ${sc}">${sn}</span>`}</div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a><button data-save="${ti}">存入素材库</button></div>${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
-      ${latestClips(t,ti)}${fixHtml(j,t,ti)}${hdHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti,notice)}
+      ${flowHtml(j,t,ti)}${t.final?`${hdHtml(j,t,ti)}<div class="closed">已定稿，检查和分段修改已收起。要再改就点「继续修改」。</div>`:`${latestClips(t,ti)}${fixHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti,notice)}${(t.hd||[]).length?hdHtml(j,t,ti):''}`}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>当前提示词</summary>${skillsHtml(t.skills_used)}${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div>${x.pick&&x.prompt_en&&takeOf(x)?.prompt?'<div class="tiny muted">和原片的提示词相比：</div>'+diffHtml(x.prompt_en,promptOf(x)):`<pre>${esc(promptOf(x))}</pre>`}`).join('')}</details>`:''}</div></div>`}).join('');
@@ -910,7 +920,7 @@ function renderJob(j,previous=CUR){
   $('results').querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{const[ti,i,k]=b.dataset.pick.split(',').map(Number);
     if(!confirm(`第 ${i+1} 段改用版本 ${k+1}？\n不花钱，Mac 会重新拼成片（约半分钟）。`))return;
     try{const accepted=await api('/api/redo',{op:'pick',id:j.id,n:ti,seg:i,take:k});watch(j.id,accepted);}catch(e){alert(e.message);}});
-  $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{if(await MyLib.saveJob(j.id,+b.dataset.save,p.storyboard?.title||j.prompt.slice(0,20),shown(j,j.tasks[+b.dataset.save],+b.dataset.save).hd?.i)){b.textContent='✓ 已存进素材库';b.disabled=true;}}catch(e){alert(e.message);}});
+  $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{const ti=+b.dataset.save,hd=shown(j,j.tasks[ti],ti).hd?.i;if(await MyLib.saveJob(j.id,ti,p.storyboard?.title||j.prompt.slice(0,20),hd)){b.textContent='✓ 已存进素材库';b.disabled=true;if(j.status==='done')api('/api/redo',{op:'saved',id:j.id,n:ti,hd:hd??null}).then(r=>{CUR=r;renderJob(r,j);}).catch(()=>{});}}catch(e){alert(e.message);}});
 }
 /* ---------- 单段重做 + 多版本 ---------- */
 const TKS={queued:'排队中',submitting:'提交中',running:'生成中',failed:'失败',unknown:'状态未知'};
@@ -1012,6 +1022,52 @@ function shown(j,t,ti){
   const ok=(t.hd||[]).filter(h=>h.status==='done'&&h.url), v=VIEW.get(j.id+':'+ti);
   const h=v==='orig'?null:ok.find(x=>x.i===v)||ok.filter(x=>!x.stale).pop(); return h?{url:h.url,hd:h}:{url:t.video,hd:null};
 }
+/* ---------- 制作流程：每条视频只给一个“下一步” ---------- */
+const SKIPHD=new Set(); // 定稿后选了“不用变清晰”
+function flowStage(j,t){
+  const busy=RB(j), hd=t.hd||[], low=['480p','720p'].includes(t.resolution);
+  if(t.status!=='done')return 1;
+  if(!t.final)return 2;
+  if(hd.some(HDO))return 4;
+  if(low&&!hd.some(h=>h.status==='done'&&!h.stale)&&!SKIPHD.has(j.id+':'+t.n))return 4;
+  return 5;
+}
+function flowHtml(j,t,ti){
+  if(['failed','error','timeout','unknown'].includes(t.status))return '';
+  const st=flowStage(j,t), busy=RB(j), iss=allIss(t), hi=iss.filter(x=>x.severity==='high').length, round=t.round||1, low=['480p','720p'].includes(t.resolution);
+  const steps=['生成',`检查修改${round>1?' · 第'+round+'轮':''}`,'定稿','变清晰','保存'];
+  const saved=!!t.saved, sp='<span class="spin"></span>';
+  let title='',desc='',btns='';
+  if(st===1){title=sp+'正在生成';desc='生成好后 AI 会自动检查一遍，然后告诉你下一步。';}
+  else if(st===2){
+    const fx=t.fix?.status, run=(t.segs||[]).some(s=>(s.takes||[]).some(x=>['queued','submitting','running'].includes(x.status)));
+    if(t.reviewing){title=sp+'AI 正在检查成片';desc='视频已经可以看了。检查完会列出问题，你也可以自己加。';}
+    else if(['queued','writing'].includes(fx)){title=sp+'正在改提示词';desc='只改有问题的那几段，写好后先给你看改了哪里，还不花视频的钱。';}
+    else if(fx==='ready'){title='新提示词写好了';desc='看一下标出来的改动，满意就生成新片段。';btns=`<button class="btn btn-main btn-s" data-flow="${ti},tofix">去看改动 ↓</button>`;}
+    else if(run){title=sp+'正在生成新片段';desc='做好后会<b>自动拼回完整视频</b>，再自动检查一遍，进入下一轮。原来的视频这期间还能看。';}
+    else if(busy){title=sp+'正在拼接完整视频';desc='用每段选中的版本拼成一条，约半分钟。';}
+    else{
+      const ai=iss.filter(x=>!x.mine).length, my=iss.filter(x=>x.mine&&!x.used).length, n=ai+my;
+      title=(round>1?`第 ${round} 轮检查：`:'')+(ai?`AI ${round>1?'还有':'找到'} ${ai} 个问题${hi?`（${hi} 个明显）`:''}`:'AI 没发现明显问题')+(my?`，你记了 ${my} 个`:'');
+      desc=n?'勾选要改的问题（也可以加上你自己看出的），AI 会只改那几段的提示词，再重新生成那几段。满意了就定稿。':'自己再看一遍：有不满意的地方就加上问题；满意了就定稿。';
+      btns=`${n?`<button class="btn ${hi?'btn-main':'btn-sub'} btn-s" data-flow="${ti},toreview">勾选问题，修改 ↓</button>`:`<button class="btn btn-sub btn-s" data-addiss="${ti}">＋ 加上我看出的问题</button>`}
+        <button class="btn ${hi?'btn-sub':'btn-main'} btn-s" data-flow="${ti},final">满意了，定稿 →</button>`;
+    }
+  }else if(st===4){
+    if((t.hd||[]).some(HDO)){title=sp+'正在变清晰';desc='放大可能要半小时左右，做好后这里会直接播放高清版。';}
+    else{title=`已定稿。下一步：变清晰（现在是 ${t.resolution}）`;desc='先试最便宜的放大；脸或细节不够好，再正式出高清。';
+      btns=`<button class="btn btn-main btn-s" data-hd="${ti},up-pro">变清晰…</button><button class="linkbtn tiny" data-flow="${ti},skiphd">不用了，直接保存</button>`;}
+  }else{
+    const v=shown(j,t,ti);
+    title=saved?'✓ 已存进素材库':'最后一步：保存';
+    desc=saved?'在素材库里能找到，以后做新视频时也能直接用。':(v.hd?`会保存高清版（${esc(v.hd.name)}）。`:low?`会保存 ${t.resolution} 版本。`:'')+'存进素材库，或者下载到手机。';
+    btns=`${saved?'':`<button class="btn btn-main btn-s" data-save="${ti}">存进素材库</button>`}<a class="btn btn-sub btn-s" href="${esc(v.url)}" download target="_blank" rel="noopener">下载 MP4</a>`;
+  }
+  if(t.final&&!busy)btns+=`<button class="linkbtn tiny" data-flow="${ti},reopen">继续修改</button>`;
+  const hist=(t.rounds||[]).map(r=>`第 ${r.round} 轮 ${r.issues} 个问题`).concat(t.round>1&&t.review&&!t.review.error?[`第 ${t.round} 轮 ${iss.filter(x=>!x.mine).length} 个问题`]:[]);
+  return `<div class="flow" data-flowbox="${ti}"><ol>${steps.map((s,i)=>`<li class="${i+1<st||(i===4&&saved)?'ok':i+1===st?'on':''}">${i+1<st||(i===4&&saved)?'✓ ':''}${s}</li>`).join('')}</ol>
+    <div class="nx"><b>${title}</b><p>${desc}</p>${btns?`<div class="bar">${btns}</div>`:''}</div>${hist.length>1?`<div class="hist">${hist.join(' → ')}</div>`:''}</div>`;
+}
 function hdHtml(j,t,ti){
   if(t.status!=='done')return ''; const hd=t.hd||[], low=['480p','720p'].includes(t.resolution), busy=RB(j);
   if(!low&&!hd.length)return ''; const v=shown(j,t,ti);
@@ -1021,7 +1077,7 @@ function hdHtml(j,t,ti){
       ${h.error?`<div class="err">${esc(h.error)}</div>`:''}</div>`).join('');
   return `<div class="rv tiny"><b>变清晰</b> <span class="muted">原片 ${t.resolution}</span><div>放大保留原动作。${t.tool==='seedance'&&t.resolution==='480p'?'各段草稿有效时，还可重新生成 1080p 或 4K，画面可能略有变化。':''}</div>${rows}
     ${hd.some(HDO)?'<div class="hint">Mac 正在做高清版，放大可能要半小时左右；原来的视频还能看</div>':''}
-    ${low?`<div class="bar" style="margin-top:6px"><button class="btn btn-sub btn-s" data-hd="${ti},up-pro" ${busy?'disabled':''}>放大到 1080p</button>${t.tool==='seedance'&&t.resolution==='480p'?`<button class="btn btn-sub btn-s" data-hd="${ti},final-1080p" ${busy?'disabled':''}>高清重生成选项</button>`:''}</div>`:''}</div>`;
+    ${low&&!(t.final&&flowStage(j,t)===4)?`<div class="bar" style="margin-top:6px"><button class="btn btn-sub btn-s" data-hd="${ti},up-pro" ${busy?'disabled':''}>放大到 1080p</button>${t.tool==='seedance'&&t.resolution==='480p'?`<button class="btn btn-sub btn-s" data-hd="${ti},final-1080p" ${busy?'disabled':''}>高清重生成选项</button>`:''}</div>`:''}</div>`;
 }
 async function openHd(j,ti,want){
   let o;try{o=(await api('/api/redo',{op:'hd_quote',id:j.id,n:ti})).options;}catch(e){alert(e.message);return;}
@@ -1038,6 +1094,12 @@ async function openHd(j,ti,want){
 }
 function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
   const R=$('results'), each=(s,f)=>R.querySelectorAll(s).forEach(f), busy=RB(j);
+  each('[data-flow]',b=>b.onclick=async()=>{const[a,op]=b.dataset.flow.split(','),ti=+a,box=R.querySelectorAll('.res')[ti];
+    if(op==='tofix'){box.querySelector('[data-fix]')?.scrollIntoView({behavior:'smooth',block:'start'});return;}
+    if(op==='toreview'){const d=box.querySelector('[data-iss]')?.closest('details');if(d)d.open=true;(d||box.querySelector('.rv'))?.scrollIntoView({behavior:'smooth',block:'start'});return;}
+    if(op==='skiphd'){SKIPHD.add(j.id+':'+j.tasks[ti].n);renderJob(j);return;}
+    if(op==='final'&&!confirm('定稿后，检查和分段修改会收起，下一步是变清晰、保存。以后还能点「继续修改」。现在定稿？'))return;
+    b.disabled=true;try{const r=await api('/api/redo',{op:op==='final'?'finalize':'reopen',id:j.id,n:ti});CUR=r;renderJob(r,j);}catch(e){alert(e.message);b.disabled=false;}});
   each('[data-clip]',b=>b.onclick=()=>{
     const [ti,i,k]=b.dataset.clip.split(',').map(Number);
     const dlg=$('clipDlg'),video=dlg.querySelector('video');
@@ -1152,11 +1214,12 @@ const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-act
 const HST={redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;
-  try{const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();
+  try{const js=await myJobs(); const BUSYJ=['plan_queued','planning','queued','claimed','running','redo_queued','redoing'];
     $('histCard').hidden=!js.length;
     $('history').innerHTML=js.map(j=>{const ts=j.tasks||[],done=ts.filter(t=>t.status==='done').length;
       const pill=HST[j.status]?`<span class="pill ${j.status==='plan_failed'?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
-      return `<button class="hrow" data-id="${j.id}">${pill}<span class="p">${esc(j.prompt)}</span><span class="tiny muted">${[...new Set(ts.map(t=>t.name))].join(' / ')}</span></button>`}).join('');
+      return `<div class="hline"><button class="hrow" data-id="${j.id}">${pill}${ts.some(t=>t.final)?'<span class="pill p-teal">已定稿</span>':''}<span class="p">${esc(j.prompt)}</span><span class="tiny muted">${[...new Set(ts.map(t=>t.name))].join(' / ')} · ${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSYJ.includes(j.status)?'':`<button class="linkbtn tiny" data-hdel="${j.id}" title="从列表里删掉">删除</button>`}</div>`}).join('');
+    $('history').querySelectorAll('[data-hdel]').forEach(b=>b.onclick=async()=>{if(!confirm('从「我的视频」里删掉这一条？视频文件不会再显示。'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.hdel});if(CUR?.id===b.dataset.hdel){CUR=null;$('resCard').hidden=true;}loadHistory();}catch(e){alert(e.message);}});
     $('history').querySelectorAll('.hrow').forEach(b=>b.onclick=async()=>{SBDONE=null;await watch(b.dataset.id);$($('sbCard').hidden?'resCard':'sbCard').scrollIntoView({behavior:'smooth'});});
   }catch(e){}
 }
@@ -1166,6 +1229,7 @@ const BANNER={
     :'暂时连不上服务器（可能是网络不好），正在自动重试… 照片和文字不会丢。 <button class="pill p-teal" id="retryBtn">立即重试</button>',
   preview:'这是<b>在线预览</b>：可以试界面和预估费用，但<b>不能生成视频</b>。 <button class="pill p-teal" id="demoBtn" style="margin-left:6px">放入示例照片</button>',
   relay:'',
+  login:'这个 fuofuo 账号不能使用 AI 视频，请换家人的账号登录。 <a class="pill p-teal" href="https://fuofuo.com/login">换账号</a>',
   nokey:'本机服务已启动，但还没配置 Compass：在 <code>.env.local</code> 里写好 <code>COMPASS_BASE_URL</code> 和 <code>COMPASS_AUTH_TOKEN</code> 后重启 <code>server.py</code>。',
 };
 function setMode(m){MODE=m;const b=$('offline');
@@ -1193,7 +1257,10 @@ async function connect(manual){
   if(!location.protocol.startsWith('http')){ONLINE=false;setMode('offline');return;}
   const d=await fetchTools();
   if(!d){ONLINE=false;setMode('offline');retryT=setTimeout(connect,15000);return;}
-  ONLINE=true; WORKER=d.worker_online; setMode(d.mode||'preview');
+  ONLINE=true; WORKER=d.worker_online;
+  if(d.mode==='login'&&!d.denied){goLogin(d.login);return;}
+  if(d.user)$('who').innerHTML=`${esc(d.user.name)}${MODE!=='local'&&d.mode!=='local'?' · <a href="https://fuofuo.com/dashboard">fuofuo</a>':''}`;
+  setMode(d.mode||'preview');
   if(connected&&!manual) return; connected=true;
   loadHistory();
   if(useId||new URLSearchParams(location.search).has('demo')||watching)return;
@@ -1202,7 +1269,7 @@ async function connect(manual){
   if(!id){
     try{
       // 手机上历史按最后查看时间排列，包括已完成但仍可复核的成片。
-      const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();
+      const js=await myJobs();
       id=js[0]?.id;
     }catch{return;}
   }

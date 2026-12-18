@@ -255,6 +255,11 @@ class Redo:
         mix_music(f, data, ext, tmp); tmp.replace(f)
 
     def _review(self, job, t):
+        """换了新片段就是新的一轮：上一轮的结论留个底（第几轮、几个问题），再重新检查。"""
+        old = t.get('review') or {}
+        if old and not old.get('error'):
+            t.setdefault('rounds', []).append(dict(round=t.get('round', 1), verdict=old.get('verdict'), issues=len(old.get('issues') or []), at=time.time()))
+        t['round'] = t.get('round', 1) + 1
         try:
             segs = [dict(s, local=picked(s)['local'], duration=picked(s).get('dur') or s['duration']) for s in t['segs']]
             t['review'] = self.planner.review(t['local'], job['prompt'], job['params'].get('storyboard'), segs, None)

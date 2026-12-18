@@ -152,6 +152,7 @@ check('提示词清空 → 拒绝', '个字符' in err(lambda: R(db, jid, op='re
 R(db, jid, op='redo_fix', prompts={'1': fx['items'][1]['prompt'] + ' EDITED BY USER'}, expect=q['usd'])
 n_ai = len(asks); drain(w); j = read_job(db, jid); t = j['tasks'][0]; sub = vid.full[n0:]
 check('两段都重做，用的是看过、改过的提示词，没有再写一遍', len(sub) == 2 and sub[1]['prompt'].endswith('EDITED BY USER') and len([x for x in ai.texts if 'REVISION of segment' in x]) == n_ai, len(sub))
+check('重做后自动进入第 2 轮：上一轮的问题数留底', t.get('round') == 2 and t['rounds'][0]['round'] == 1 and t['rounds'][0]['issues'] == 3, str(t.get('rounds')))
 check('重做仍是 480p 草稿，自动换上新版本，新提示词面板收起', all(s['pick'] == 1 and s['takes'][1].get('draft') for s in t['segs']) and 'fix' not in t)
 
 check('重做后标出“已交给版本 2”', t['my_issues'][0]['used'] == 2, t['my_issues'])

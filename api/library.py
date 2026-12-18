@@ -5,16 +5,18 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, os.path.dirname(__file__))
 import _library as lib  # noqa: E402
 from _http import send, body  # noqa: E402
-from _auth import allowed, configured  # noqa: E402
+from _auth import require  # noqa: E402
 
 
 class handler(BaseHTTPRequestHandler):
     def _guard(self):
-        if not configured():
-            send(self, 403, {'error': '云端还没配置素材库'}); return False
-        if not allowed(self):
-            send(self, 401, {'error': '家庭口令不对'}); return False
-        return True
+        self.user = require(self, send)
+        return bool(self.user)
+
+    def _db(self):
+        from _mvqueue import turso_from_env
+        from _owner import Owned
+        return Owned(turso_from_env(), self.user['id'])
 
     def _run(self, fn):
         try:
@@ -27,8 +29,7 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._guard():
             return
-        from _mvqueue import turso_from_env
-        self._run(lambda: lib.handle_get(turso_from_env(), parse_qs(urlparse(self.path).query)))
+        self._run(lambda: lib.handle_get(self._db(), parse_qs(urlparse(self.path).query)))
 
     def do_POST(self):
         if not self._guard():
@@ -41,5 +42,5 @@ class handler(BaseHTTPRequestHandler):
             data = self.rfile.read(n)
             return self._run(lambda: lib.put_part(Blob(os.environ['BLOB_READ_WRITE_TOKEN']), data))
         from job import read_job
-        db = turso_from_env()
+        db = self._db()
         self._run(lambda: lib.handle_post(db, body(self, 1 << 20), find_job=lambda j: read_job(db, j)))

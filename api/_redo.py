@@ -252,7 +252,8 @@ def _commit(db, jid, job, read_job, status='redo_queued'):
 
 def request(db, jid, req, max_usd, read_job):
     """不花钱：quote 报价、hd_quote 变清晰的选项和价格、pick 换用某个版本（Mac 重新拼接）、drop_fix 放弃写好的提示词、
-    issue_add / issue_del 记下或删掉用户自己看出的问题。
+    issue_add / issue_del 记下或删掉用户自己看出的问题、
+    finalize / reopen 定稿或继续修改、saved 记下已存进素材库。
     要花钱（都先报价，expect 对不上就不提交）：redo 直接重做；prompts 先按问题重写提示词；redo_fix 用写好的提示词重做；hd 变清晰。"""
     job = read_job(db, jid)
     if not job:
@@ -266,6 +267,8 @@ def request(db, jid, req, max_usd, read_job):
         raise PermissionError('上一个修改还在处理，等它做完再改')
     if job['status'] != 'done':
         raise ValueError('视频还没生成好')
+    if op in ('redo', 'prompts', 'redo_fix', 'pick') and _find(job, req.get('n'), 0)[0].get('final'):
+        raise ValueError('这条已经定稿了；要再改，先点「继续修改」')
     if op == 'pick':
         t, i, s = _find(job, req.get('n'), req.get('seg')); ensure_takes(t)
         try:
@@ -278,6 +281,20 @@ def request(db, jid, req, max_usd, read_job):
         if k == s.get('pick', 0) and not t.get('redo_error'):
             return job
         s['pick'] = k; t['restitch'] = True
+    elif op in ('finalize', 'reopen', 'saved'):
+        t, _, _ = _find(job, req.get('n'), 0)
+        if op == 'finalize':
+            if (t.get('fix') or {}).get('status') == 'ready':
+                raise ValueError('还有一份写好的新提示词没用：先用它重做，或者点「不要了」')
+            t['final'] = time.time()
+        elif op == 'reopen':
+            t.pop('final', None)
+        else:
+            hd = req.get('hd')
+            if hd is not None and not (isinstance(hd, int) and 0 <= hd < len(t.get('hd') or []) and t['hd'][hd]['status'] == 'done'):
+                raise ValueError('找不到这个高清版本')
+            t['saved'] = dict(hd=hd, at=time.time())
+        return _commit(db, jid, job, read_job, 'done')
     elif op == 'redo':
         q = quote(job, req, max_usd); t, segs = _segs(job, req); _expect(req, q['usd'])
         _add_takes(t, segs, q, _notes(t, segs, req)); _used(t, req.get('issues')); t.pop('fix', None)
