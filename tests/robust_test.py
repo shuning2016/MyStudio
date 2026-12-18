@@ -174,6 +174,6 @@ try:
 finally:
     _compass.requests.post = _orig
 _w, _h = _compass.image_size(_b64.b64decode(_sent['content'][1]['image_url']['url'].split(',')[1]))
-check('Seedance 首尾帧：比例发 adaptive，照片先裁成 3:4', _sent['ratio'] == 'adaptive' and (_w, _h) == (1080, 1440))
+check('Seedance 首尾帧：比例发 adaptive，照片先裁成 3:4', lambda: _sent['ratio'] == 'adaptive' and (_w, _h) == (1080, 1440))
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)
