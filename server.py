@@ -247,9 +247,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 from plan import new_plan_job
                 return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD, lib_db=LIB_DB))
             if path == '/api/confirm':
-                from confirm import confirm
+                from confirm import handle
                 try:
-                    return self._json(200, confirm(LOCAL_DB, str(req.get('id') or ''), req.get('choice') or {}, MAX_JOB_USD))
+                    return self._json(200, handle(LOCAL_DB, req, MAX_JOB_USD, LIB_DB))
                 except LookupError as e:
                     return self._json(404, {'error': str(e)})
                 except PermissionError as e:

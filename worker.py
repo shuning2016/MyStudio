@@ -206,8 +206,22 @@ class Worker:
                 self.active.discard(jid)
 
     # ---------- 分镜 ----------
+    def rewrite_plan(self, job):
+        """想法改了只重写分镜文字；失败就保留原来的分镜，可以继续用。"""
+        p = job['params']; err = None
+        try:
+            p['storyboard'] = self.planner.rewrite(job['prompt'], p['storyboard'], p['duration'], p.get('tools'), self.skills_of(p))
+        except (PlanError, ValueError, LookupError) as e:
+            err = f'分镜没重写成功，下面还是原来的：{str(e)[:160]}'
+        p.pop('rewrite', None)
+        p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
+        job.update(status='planned', error=err); self.save_all(job)
+        self.log('分镜按新想法重写' + ('失败' if err else '好了'), job['id'])
+
     def make_plan(self, job):
         p = job['params']
+        if p.get('rewrite') and p.get('storyboard'):
+            return self.rewrite_plan(job)
         try:
             images = self.fetch_images(job); extra = self.skills_of(p)
         except (ValueError, LookupError) as e:
@@ -289,10 +303,25 @@ class Worker:
     def direct(self, job, images):
         """用 skills/ 里的导演 skill 把分镜写成英文提示词，存进每段的 prompt_en（已写过的不重写）。
         同一工具的几条共用一份；写不出来就停在这里、不提交视频（视频几美元一条，不拿简单提示词硬做）。"""
-        from _core import seg_keys
+        from _core import attach_beats, seg_keys
         p = job['params']; sb = p.get('storyboard')
         if not sb:
             return
+        miss = p.get('beats_missing')
+        if miss and not any(x.get('task_id') for t in job['tasks'] for x in t['segs']):   # 看图后改了时长 / 工具，多出来的段先补写
+            try:
+                sb['beats'].update(self.planner.fill_beats(job['prompt'], sb, miss, self.skills_of(p)))
+            except Exception as e:
+                for t in job['tasks']:
+                    if t['status'] not in TASK_FINAL:
+                        t.update(status='failed', error=f'新增的段落没写成分镜，视频还没开始生成、没有扣视频费：{str(e)[:160]}')
+                self.log('补写分镜失败', job['id'], str(e)[:160])
+            else:
+                for t in job['tasks']:
+                    attach_beats(t['segs'], sb['beats'])
+                p['beats_missing'] = []
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
+            self.save_all(job)
         todo = {}
         for t in job['tasks']:
             if t['status'] in TASK_FINAL or any(x.get('task_id') for x in t['segs']):

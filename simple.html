@@ -147,6 +147,8 @@ details.adv>summary b{white-space:nowrap}
 details.pr{margin-top:6px} details.pr summary{cursor:pointer;font-size:12px;color:var(--t-text)}
 details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;font-size:11px;background:var(--g1);border:2px solid var(--line);border-radius:10px;padding:8px;margin-top:4px;max-height:260px;overflow:auto}
 .linkbtn{color:var(--g7);font-size:13px;text-decoration:underline;font-family:var(--body)}
+.seg.new{border-style:dashed;border-color:var(--teal)}
+.setnow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
 @media (max-width:640px){.seg{grid-template-columns:1fr}}
 
 @media (max-width:640px){
@@ -383,7 +385,7 @@ async function estimate(body){const r=await fetch('/api/estimate',{method:'POST'
 function update(){
   $('summary').textContent=`${S.dur}s · ${S.sound==='music'?'配乐':'无声'}`+(S.res!=='1080p'?` · ${S.res==='4k'?'4K':S.res}`:'')+(S.ratio!=='adaptive'?` · ${S.ratio}`:'')+(S.count>1?` · ×${S.count}`:'');
   $('toolsum').textContent=S.tools.length?S.tools.map(k=>TOOLS[k].name).join(' + ')+(S.tools.length>1?'（对比）':''):'工具：AI 推荐';
-  renderTools(); renderSteps();
+  renderTools(); renderSteps(); refreshSb();
   clearTimeout(estTimer);
   const can=['local','relay'].includes(MODE);
   $('go').disabled=!ONLINE||!can; $('goAuto').disabled=!ONLINE||!can;
@@ -391,6 +393,7 @@ function update(){
   estTimer=setTimeout(async()=>{
     try{const d=await estimate(payload(false)); EST=d; plan={}; (d.plan||[]).forEach(p=>plan[p.tool]=p);
       const v=d.range?(d.range[0]===d.range[1]?money(d.range[0]):`${money(d.range[0])}–${money(d.range[1])}`):money(d.total);
+      if(sbLive()){$('est').textContent='价格见下面的分镜卡，会随设置更新';renderTools();return;}
       $('est').textContent=`看分镜约 ${money(d.plan_usd||0)} · 生成约 ${v}`+(d.total>d.max?`（超过单次上限 $${d.max}）`:'');
       renderTools();
     }catch(e){$('est').textContent='';}
@@ -432,7 +435,7 @@ async function submitPlan(auto){
   const body=JSON.stringify(payload(true));
   if(MODE==='relay'&&body.length>4.3*1024*1024){alert('照片总大小超过 4MB，请减少照片张数');return;}
   $('go').disabled=$('goAuto').disabled=true;
-  try{const j=await api('/api/plan',{...payload(true),auto});SBDONE=null;remember(j);watch(j.id);$('sbCard').scrollIntoView({behavior:'smooth',block:'start'});}
+  try{const src={photos:[...S.photos],idea:$('prompt').value.trim()};const j=await api('/api/plan',{...payload(true),auto});SBDONE=null;SRC={id:j.id,own:true,...src};remember(j);watch(j.id);$('sbCard').scrollIntoView({behavior:'smooth',block:'start'});}
   catch(e){alert(e.message);}
   finally{update();}
 }
@@ -465,7 +468,7 @@ async function watch(id){
     let j;
     try{j=await api('/api/job?id='+encodeURIComponent(id));}
     catch(e){if(e.status===404&&MODE==='relay'){const js=LS.jobs(),x=js.find(y=>y.id===id);if(x){x.status='failed';LS.save(js);}}throw e;}
-    CUR=j; remember(j); renderSteps();
+    CUR=j; remember(j); renderSteps(); $('go').textContent=j.status==='planned'?'换了照片？重新看图':'下一步：看分镜';
     if(PLANNING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
     if(j.tasks&&j.tasks.length) renderJob(j);
     const live=PLANNING.includes(j.status)||['queued','claimed','running','redo_queued','redoing'].includes(j.status);
@@ -483,7 +486,7 @@ function renderStoryboard(j){
   if(PLANNING.includes(j.status)){
     $('sbInfo').textContent='';
     $('sbBody').innerHTML=`<div class="empty"><div class="spin" style="border-color:var(--g2);border-top-color:var(--red)"></div>
-      <b>AI 正在看照片、写分镜…</b>大约 30 秒，不花视频的钱`
+      <b>${p.rewrite?'AI 正在按新想法重写分镜…':'AI 正在看照片、写分镜…'}</b>大约 30 秒，不花视频的钱`
       +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里的 Mac 不在线：等 Mac 开机并连上公司网络后才会开始</div>`:'')+`</div>`;
     return;
   }
@@ -498,41 +501,110 @@ function renderStoryboard(j){
     return;
   }
   if(SBDONE===j.id) return; // 已经渲染过，别冲掉正在改的文字
-  SBDONE=j.id; SBPHOTOS=S.photos.length===p.n_images;
-  const name=k=>TOOLS[k]?.name||k, tools=sb.tools||[sb.tool], compare=tools.length>1;
-  $('sbInfo').textContent=(sb.title?'《'+sb.title+'》 · ':'')+`${p.duration}s · ${sb.segs.length} 段`;
+  SBDONE=j.id;
+  if(SRC.id!==j.id) loadSettings(j); // 刷新页面或从「最近生成」打开：把这一单的设置放回页面，之后照样随便改
+  SBPHOTOS=SRC.own&&S.photos.length===p.n_images;
+  SB={id:j.id,sb,beats:{...(sb.beats||{})},q:null,sig:'',seq:0};
   const ph=(sb.photos||[]).map((x,i)=>`<div class="chip"><div class="th" style="${thumb(i)}"></div>
      <div class="tags"><span class="pill p-grey">图${i+1}</span>${x.people?'<span class="pill p-red">有人物</span>':'<span class="pill p-teal">风景</span>'}${x.orientation?`<span class="pill p-grey">${x.orientation}</span>`:''}</div>${esc(x.caption)}</div>`).join('');
-  const seg=sb.segs.map((s,i)=>{const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${thumb(s.first)}">${thumb(s.first)?'':'图'+(s.first+1)}</div>`;
-    const b=s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
-    return `<div class="seg"><div><div class="lab"><span>第 ${i+1} 段</span><span>${s.duration}s</span></div><div class="pair">${a}${b}</div></div>
-      <div><div class="lab"><span>${esc(sb.key_desc?.[s.key]||'')}</span></div><textarea data-key="${s.key}">${esc(sb.beats[s.key]||'')}</textarea></div></div>`}).join('');
-  $('sbBody').innerHTML=`<div class="rec" style="margin-top:8px">${compare?`对比模式：<b>${tools.map(name).join(' + ')}</b> 各出一条（AI 推荐的是 ${name(sb.tool)}）`:`推荐用 <b>${name(sb.tool)}</b>：${esc(sb.reason)}`}</div>
+  $('sbBody').innerHTML=`${j.error?`<div class="warn">${esc(j.error)}</div>`:''}<div class="rec" id="sbRec" style="margin-top:8px"></div>
+    <div class="setnow" id="sbSet"></div>
+    <div class="warn" id="sbWarn" hidden></div>
     ${ph?`<div class="chips">${ph}</div>`:''}
-    ${sb.style?`<div class="tiny muted">画面风格：${esc(sb.style)}</div>`:''}
-    ${(sb.skills||[]).length?`<div class="tiny muted" style="margin-top:4px">导演 skill：${sb.skills.map(x=>esc(SKN[x.name]||x.name)).join(' · ')}（确认后按它们把分镜写成发给模型的提示词）</div>`:''}
-    <div class="segs">${seg}</div>
-    ${p.sound==='music'&&p.music_asset?`<div class="tiny muted" style="margin-top:10px">配乐：素材库「${esc(p.music_asset.name)}」</div>`:p.sound==='music'?`<div class="sec music"><h3>配乐 <small>整条一首，可改</small></h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>`:''}
+    <div class="sec music"><h3>画面风格 <small>全片统一，可改</small></h3><textarea id="sbStyle">${esc(sb.style||'')}</textarea></div>
+    <div class="tiny muted" id="sbSkills" style="margin-top:6px"></div>
+    <div class="segs" id="sbSegs"></div>
+    <div class="sec music" id="sbMusicBox"><h3>配乐 <small>整条一首，可改</small></h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>
+    <div class="tiny muted" id="sbOwnMusic" style="margin-top:10px"></div>
     <div class="bar"><span class="tiny muted" id="sbEst">计算费用…</span><div class="spacer"></div>
-      <button class="linkbtn" id="sbBack">改想法重来</button><button class="btn btn-main" id="sbGo" disabled>生成</button></div>`;
-  $('sbBack').onclick=()=>{$('prompt').focus();$('prompt').scrollIntoView({behavior:'smooth',block:'center'});};
-  estimate({tools,image_count:p.n_images,duration:p.duration,resolution:p.resolution,ratio:p.ratio,count:p.count,sound:p.sound,music_asset:p.music_asset?.id}).then(d=>{
-    $('sbEst').textContent=`预估约 ${money(d.total)}`+(d.music_usd?`（含配乐 ${money(d.music_usd)}）`:'');
-    $('sbGo').textContent=`生成 · 约 ${money(d.total)}`; $('sbGo').disabled=d.total>d.max||!['local','relay'].includes(MODE);
-    $('sbGo').onclick=()=>openConfirm('确认生成？',`<tr><th>工具</th><th>实际参数</th><th>预估</th></tr>`+d.plan.map(x=>`<tr><td><b>${x.name}</b> ×${x.count}</td>
+      <button class="linkbtn" id="sbBack">改设置 / 想法</button><button class="btn btn-main" id="sbGo" disabled>生成</button></div>`;
+  $('sbBack').onclick=()=>{$('prompt').scrollIntoView({behavior:'smooth',block:'center'});};
+  $('sbGo').onclick=askGenerate;
+  renderAll();
+}
+/* 这一单的设置 → 页面控件 */
+function loadSettings(j){
+  const p=j.params||{};
+  Object.assign(S,{res:p.resolution||'1080p',dur:+p.duration||10,ratio:p.ratio||'adaptive',count:p.count||1,sound:p.sound==='silent'?'silent':'music',
+    tools:[...(p.tools||[])],music:p.music_asset||null,skills:[...(p.skill_assets||[])]});
+  $('prompt').value=j.prompt||''; $('pHint').hidden=true;
+  lastSeen={dur:promptDur(j.prompt||''),mute:/无声|静音|不要声音|没有声音|不要音乐/.test(j.prompt||'')}; // 想法里原有的时长字样不再覆盖设置
+  SRC={id:j.id,own:false,photos:[...S.photos],idea:(j.prompt||'').trim()};
+}
+/* ---------- 分镜卡：永远按页面上最新的设置和文字 ---------- */
+let SRC={id:null,own:false,photos:[],idea:''}, SB=null;
+const sbLive=()=>!!(SB&&CUR&&CUR.id===SB.id&&CUR.status==='planned');
+function sbChoice(){
+  const c={tools:[...S.tools],duration:S.dur,resolution:S.res,ratio:S.ratio,count:S.count,sound:S.sound,music_asset:S.sound==='music'&&S.music?S.music.id:null,
+    skill_assets:S.skills.map(x=>x.id),beats:{...SB.beats},prompt:$('prompt').value.trim()};
+  if($('sbStyle'))c.style=$('sbStyle').value; if($('sbMusic'))c.music_zh=$('sbMusic').value; return c;
+}
+const photosChanged=()=>S.photos.length!==SRC.photos.length||S.photos.some((u,i)=>u!==SRC.photos[i]);
+const ideaChanged=()=>{const v=$('prompt').value.trim();return !!v&&v!==SRC.idea;};
+let sbTimer;
+function refreshSb(){ // 任何设置、文字一变就调用：先锁住按钮，拿到新价格再放开，避免按旧价格提交
+  if(!sbLive()||!$('sbGo'))return;
+  SB.q=null; SB.seq++; $('sbGo').disabled=true; $('sbEst').textContent='按最新设置重新算价格…';
+  clearTimeout(sbTimer); sbTimer=setTimeout(quoteSb,250);
+}
+async function quoteSb(){
+  if(!sbLive())return; const n=SB.seq, c=sbChoice(); let q;
+  try{q=await api('/api/confirm',{id:SB.id,op:'quote',choice:c});}
+  catch(e){if(!sbLive()||n!==SB.seq)return; if(e.status===409){watch(SB.id);return;} $('sbEst').innerHTML=`<span style="color:var(--red-d)">${esc(e.message)}</span>`; $('sbGo').textContent='生成'; return;}
+  if(!sbLive()||n!==SB.seq)return; // 期间又改了：等下一次
+  SB.q=q; SB.choice=c; drawSb(q);
+}
+function drawSb(q){
+  const name=k=>TOOLS[k]?.name||k, sb=SB.sb, tools=q.plan.map(x=>x.tool), multi=tools.length>1;
+  $('sbInfo').textContent=(sb.title?'《'+sb.title+'》 · ':'')+`${q.plan.map(x=>x.duration+'s').filter((x,i,a)=>a.indexOf(x)===i).join(' / ')} · ${q.keys.length} 段`;
+  $('sbRec').innerHTML=multi?`对比模式：<b>${tools.map(name).join(' + ')}</b> 各出一条（AI 推荐的是 ${name(sb.tool)}）`
+    :tools[0]===sb.tool?`推荐用 <b>${name(sb.tool)}</b>：${esc(sb.reason)}`:`将用你选的 <b>${name(tools[0])}</b>（AI 推荐的是 ${name(sb.tool)}：${esc(sb.reason)}）`;
+  $('sbSet').innerHTML='<span class="tiny muted">当前设置</span>'+[S.dur+'s',S.res==='4k'?'4K':S.res,ratioName(S.ratio),S.count+' 条',S.sound==='music'?'配乐':'无声'].map(x=>`<span class="pill p-grey">${x}</span>`).join('')+'<span class="tiny muted">随时可改，立即生效</span>';
+  const sk=[...(sb.skills||[]).filter(x=>x.why!=='素材库').map(x=>SKN[x.name]||x.name),...S.skills.map(x=>x.name)];
+  $('sbSkills').textContent=sk.length?`导演 skill：${sk.join(' · ')}（确认后按它们把分镜写成发给模型的提示词）`:'';
+  $('sbMusicBox').hidden=S.sound!=='music'||!!S.music; $('sbOwnMusic').textContent=S.sound==='music'&&S.music?`配乐：素材库「${S.music.name}」`:'';
+  // 段落：键或时长变了才重画，正在输入的框不动
+  const segs=q.keys.map(k=>({k,in:q.plan.map(x=>({t:x.tool,s:x.segs.find(y=>y.key===k)})).filter(x=>x.s)}));
+  const sig=JSON.stringify(segs.map(x=>[x.k,x.in.map(y=>[y.t,y.s.duration])]));
+  if(sig!==SB.sig){SB.sig=sig;
+    $('sbSegs').innerHTML=segs.map((x,i)=>{const s=x.in[0].s,isNew=!(SB.beats[x.k]||'').trim();
+      const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${thumb(s.first)}">${thumb(s.first)?'':'图'+(s.first+1)}</div>`;
+      const b=s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
+      return `<div class="seg ${isNew?'new':''}"><div><div class="lab"><span>第 ${i+1} 段</span><span>${multi?x.in.map(y=>name(y.t)+' '+y.s.duration+'s').join('<br>'):s.duration+'s'}</span></div><div class="pair">${a}${b}</div></div>
+        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea></div></div>`}).join('');
+    $('sbSegs').querySelectorAll('textarea').forEach(t=>t.oninput=()=>{SB.beats[t.dataset.key]=t.value;t.closest('.seg').classList.toggle('new',!t.value.trim());refreshSb();});
+  }
+  // 提醒：照片变了要重新看图；想法变了可以一键重写；时长变短会少掉哪些段
+  const w=[], pc=photosChanged(), dropped=Object.keys(SB.beats).filter(k=>(SB.beats[k]||'').trim()&&!q.keys.includes(k));
+  if(pc)w.push('照片换过或调过顺序，这份分镜还是按原来的照片写的。请点上面的「重新看图」，或把照片改回来。');
+  if(ideaChanged())w.push('想法改过了：生成时会带上新想法，但下面的分镜文字还是按旧想法写的。 <button class="pill p-teal" id="sbRewrite">按新想法重写分镜（约 $0.06，不用重新看图）</button>');
+  if(dropped.length)w.push(`按现在的设置不会生成这 ${dropped.length} 段，里面的情节不会出现（把时长改回来就会恢复）：`+dropped.map(k=>`「${esc(SB.beats[k].slice(0,24))}…」`).join(''));
+  $('sbWarn').innerHTML=w.map(x=>`<div>${x}</div>`).join(''); $('sbWarn').hidden=!w.length;
+  if($('sbRewrite'))$('sbRewrite').onclick=rewriteSb;
+  $('sbEst').textContent=`按最新设置约 ${money(q.total)}`+(q.music_usd?`（含配乐 ${money(q.music_usd)}）`:'')+(q.total>q.max?`，超过单次上限 $${q.max}`:'');
+  $('sbGo').textContent=`生成 · 约 ${money(q.total)}`; $('sbGo').disabled=pc||q.total>q.max||!['local','relay'].includes(MODE);
+}
+['sbStyle','sbMusic'].forEach(id=>document.addEventListener('input',e=>{if(e.target.id===id)refreshSb();}));
+$('prompt').addEventListener('input',()=>refreshSb());
+function askGenerate(){
+  const d=SB?.q; if(!d)return;
+  openConfirm('确认生成？',`<tr><th>工具</th><th>实际参数</th><th>预估</th></tr>`+d.plan.map(x=>`<tr><td><b>${x.name}</b> ×${x.count}</td>
        <td>${x.resolution} · ${x.duration}s · ${ratioName(x.ratio)}${x.notes.length?`<div class="tiny" style="color:var(--red-d)">${x.notes.map(esc).join('<br>')}</div>`:''}</td><td>${money(x.usd)}</td></tr>`).join('')
+       +(d.fill_usd?`<tr><td colspan="2">补写 ${d.missing.length} 段空着的分镜</td><td>${money(d.fill_usd)}</td></tr>`:'')
        +(d.direct_usd?`<tr><td colspan="2">导演提示词（按 skill 写，每个工具一次）</td><td>${money(d.direct_usd)}</td></tr>`:'')
        +(d.review_usd?`<tr><td colspan="2">成片 AI 复核（只挑问题，不会自动重做）</td><td>${money(d.review_usd)}</td></tr>`:'')
        +(d.music_usd?`<tr><td colspan="2">配乐（整条一首）</td><td>${money(d.music_usd)}</td></tr>`:'')
-       +`<tr><td colspan="2"><b>合计</b></td><td><b>${money(d.total)}</b></td></tr>`,()=>confirmPlan(j.id));
-  }).catch(()=>{$('sbEst').textContent='';});
+       +`<tr><td colspan="2"><b>合计</b></td><td><b>${money(d.total)}</b></td></tr>`,()=>confirmPlan(SB.id,SB.choice,d.total));
 }
-async function confirmPlan(id){
-  const beats={};document.querySelectorAll('#sbBody textarea[data-key]').forEach(t=>beats[t.dataset.key]=t.value);
-  const choice={beats};if($('sbMusic'))choice.music_zh=$('sbMusic').value;
-  try{const j=await api('/api/confirm',{id,choice});CUR=j;remember({...j,created:CUR.created||Date.now()/1000,prompt:$('prompt').value});
+async function rewriteSb(){
+  $('sbGo').disabled=true; const idea=$('prompt').value.trim();
+  try{const j=await api('/api/confirm',{id:SB.id,op:'rewrite',choice:sbChoice()});SRC.idea=idea;SRC.id=j.id;SBDONE=null;SB=null;watch(j.id);}
+  catch(e){alert(e.message);refreshSb();}
+}
+async function confirmPlan(id,choice,expect){
+  try{const j=await api('/api/confirm',{id,choice,expect});CUR=j;remember({...j,created:CUR.created||Date.now()/1000});
     $('sbCard').hidden=true;watch(id);$('resCard').scrollIntoView({behavior:'smooth'});}
-  catch(e){alert(e.message+(e.status===409?'':'\n如果不确定是否已经提交，请先看「最近生成」，不要直接重试。'));}
+  catch(e){alert(e.message+([400,409].includes(e.status)?'':'\n如果不确定是否已经提交，请先看「最近生成」，不要直接重试。'));refreshSb();}
 }
 
 /* ---------- ④ ⑤ 结果 ---------- */

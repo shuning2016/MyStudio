@@ -116,6 +116,24 @@ def own_skills(extra):
     return ''.join(f'\n\n<user_skill name="{n}">\n{t[:30000]}\n</user_skill>' for n, t in extra or [])
 
 
+def key_desc(k):
+    """段落键 → 给人看的说明。"""
+    if k.startswith('tail'):
+        return '紧接上一段的最后一个画面，继续往下演'
+    a, b = k.split('-')
+    if a == 'None':
+        return '开场（没有照片，纯文字生成）'
+    return f'从图片{int(a) + 1}的画面' + ('开始' if b == 'None' else f'过渡到图片{int(b) + 1}的画面')
+
+
+def layout(main, chosen, n, duration):
+    """分段，以及所有选中工具的段落键并集（不同工具续接段数不同）。"""
+    keys = []
+    for t in [main] + [x for x in chosen if x != main]:
+        keys += [k for k in seg_keys(segments(t, n, duration)) if k not in keys]
+    return segments(main, n, duration), keys, {k: key_desc(k) for k in keys}
+
+
 class Planner:
     def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5):
         self.claude_key, self.retry_s = claude_key, retry_s   # 个人 Anthropic 密钥；base/token 只用于配乐
@@ -228,10 +246,14 @@ class Planner:
                     music_zh=str(d.get('music_zh') or '')[:200], music=str(d.get('music') or '')[:400])
 
     # ---- 3 写分镜 ----
-    def write_beats(self, idea, info, keys_plan, extra=()):
-        """keys_plan: [(key, 说明)]。返回 {key: 一句分镜}。"""
+    def write_beats(self, idea, info, keys_plan, extra=(), fixed=None, restyle=False):
+        """keys_plan: [(key, 说明)]。返回 {key: 一句分镜}。fixed：已经定下、不能改的段（只补写其余的）。
+        restyle：想法改了，顺便更新 info['style']。"""
         caps = '\n'.join(f'图片{p["i"]}：{p.get("caption", "")}' for p in info['photos']) or '（没有照片）'
         lines = '\n'.join(f'- {k}：{desc}' for k, desc in keys_plan)
+        done = '\n'.join(f'- {k}：{v}' for k, v in (fixed or {}).items())
+        done = f'\n已经定下的段落（不要改、不要重复里面的情节，只让新写的段落和它们衔接）：\n{done}\n' if done else ''
+        st = '，"style": "按新想法更新后的全片画面风格一句话"' if restyle else ''
         ask = f'''你是家庭短视频的导演。用户的想法：
 「{idea}」
 照片内容：
@@ -246,15 +268,17 @@ class Planner:
 <导演 skill 要点（原文）>
 {skillbook.beat_guide()}
 </导演 skill 要点>{own_skills(extra)}
-段落：
+{done}要写的段落：
 {lines}
-只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}}}，键必须和上面完全一致。'''
+只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}{st}}}，键必须和上面完全一致。'''
         d = parse_json(self.chat([{'type': 'text', 'text': ask}], max_tokens=2000, step='写分镜'))
         beats = {k: str(v).strip()[:300] for k, v in (d.get('beats') or {}).items() if str(v).strip()}
         missing = [k for k, _ in keys_plan if k not in beats]
         if missing:
             raise PlanError(f'AI 漏写了 {len(missing)} 段分镜，请重试')
-        return beats
+        if restyle and str(d.get('style') or '').strip():
+            info['style'] = str(d['style']).strip()[:300]
+        return {k: beats[k] for k, _ in keys_plan}
 
     def storyboard(self, idea, images, duration, tools=None, extra=()):
         """返回给手机展示和确认的分镜（不花视频的钱）。tools 为空 = 自动推荐。"""
@@ -264,29 +288,28 @@ class Planner:
         chosen = [t for t in (tools or []) if t in TOOLS] or [rec]
         n = len(images)
         main = chosen[0] if rec not in chosen else rec
-        segs = segments(main, n, duration)
-        # 分镜键取所有选中工具的并集（不同工具续接段数不同）
-        keys, desc = [], {}
-        for t in [main] + [x for x in chosen if x != main]:
-            ss = segments(t, n, duration)
-            for s, k in zip(ss, seg_keys(ss)):
-                if k in desc:
-                    continue
-                if s['first'] == 'prev':
-                    desc[k] = '紧接上一段的最后一个画面，继续往下演'
-                elif s['first'] is None:
-                    desc[k] = '开场（没有照片，纯文字生成）'
-                elif s['last'] is None:
-                    desc[k] = f'从图片{s["first"] + 1}的画面开始'
-                else:
-                    desc[k] = f'从图片{s["first"] + 1}的画面过渡到图片{s["last"] + 1}的画面'
-                keys.append(k)
+        segs, keys, desc = layout(main, chosen, n, duration)
         beats = self.write_beats(idea, info, [(k, desc[k]) for k in keys], extra)
         picked = skillbook.pick(idea, info['photos'], n)
         return dict(info, tool=rec, reason=reason, tools=chosen, beats=beats, keys=keys, key_desc=desc,
                     segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))], model=CHAT_MODEL,
                     models={k: v[0] for k, v in STEP_MODELS.items()},
                     skills=[dict(name=k, why=w) for k, w in picked] + [dict(name=k, why='素材库') for k, _ in extra])
+
+    def rewrite(self, idea, sb, duration, tools=None, extra=()):
+        """想法或设置改了：沿用看图结果，只重写分镜文字（不重新看图）。"""
+        sb = dict(sb); rec = sb['tool']; n = len(sb.get('photos') or [])
+        chosen = [t for t in (tools or []) if t in TOOLS] or [rec]
+        main = chosen[0] if rec not in chosen else rec
+        segs, keys, desc = layout(main, chosen, n, duration)
+        beats = self.write_beats(idea, sb, [(k, desc[k]) for k in keys], extra, restyle=True)
+        return dict(sb, tools=chosen, beats=beats, keys=keys, key_desc=desc, segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))],
+                    skills=[dict(name=k, why=w) for k, w in skillbook.pick(idea, sb.get('photos'), n)] + [dict(name=k, why='素材库') for k, _ in extra])
+
+    def fill_beats(self, idea, sb, keys, extra=()):
+        """只补写缺的段；用户已经定下的段原样不动。"""
+        fixed = {k: v for k, v in (sb.get('beats') or {}).items() if v and k not in keys}
+        return self.write_beats(idea, sb, [(k, key_desc(k)) for k in keys], extra, fixed=fixed)
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
     def compile(self, idea, sb, tool, segs, images, sound='music', extra=()):

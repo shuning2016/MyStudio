@@ -23,6 +23,7 @@ MAX_TOTAL_S = 60   # 单条视频的总时长上限（分段接力后拼接）
 MUSIC_USD = 0.06   # Lyria 2 一段 30 秒（Vertex 标价 $0.06/30 秒），视频更长就循环
 PLAN_USD = 0.08    # 看图 Sonnet 5.5 + 写分镜 Fable 5.2；2026-12-18 实测 1 张图 $0.008 + $0.042，多图留余量
 DIRECT_USD = 0.17  # 每个工具：导演提示词 Opus 5.5（首次写缓存）+ 修正轮（读缓存）；2026-12-18 实测 $0.096 + $0.066
+FILL_USD = 0.06    # 看完图后改了时长 / 工具、多出来的段由 Fable 补写分镜（只用文字，不重新看图）
 
 
 def review_usd(seconds):
@@ -175,6 +176,8 @@ def plan(req):
         want = max(3, min(MAX_TOTAL_S, int(req['duration'])))
         lo, hi = cap['dur']
         segs = segments(t, n_img, want)
+        for s, k in zip(segs, seg_keys(segs)):
+            s['key'] = k
         dur = sum(x['duration'] for x in segs)
         if len(segs) > 1:
             notes.append(f'分 {len(segs)} 段接力再拼成一条：' + ' · '.join(seg_label(x) for x in segs))
@@ -235,36 +238,59 @@ def plan_estimate(req):
     return min(totals), max(totals)
 
 
-def confirm_plan(params, choice=None):
-    """确认分镜 → 生成任务。Vercel 的 /api/confirm 和 Mac 的“跳过分镜”共用。
-    choice 可改：tools（对比模式）、beats（改写的分镜）、music_zh、sound、resolution、ratio、count。"""
+def resolve_plan(params, choice=None):
+    """看完图之后，用户随时可以改设置和分镜文字：这里把“任务里存的”和“页面上最新的”合成最终方案。
+    报价和确认都走这一个函数，所以页面显示的价格就是实际提交的价格。choice 里没带的项沿用任务里的。
+    返回 dict(params, plan, storyboard, keys, missing, total, …)。"""
     choice = choice or {}
     sb = params.get('storyboard') or {}
-    tools = [t for t in (choice.get('tools') or sb.get('tools') or []) if t in TOOLS] or [sb.get('tool') or 'kling']
+    want = choice['tools'] if isinstance(choice.get('tools'), list) else (params.get('tools') or sb.get('tools') or [])
+    tools = [t for t in want if t in TOOLS] or [sb.get('tool') or 'kling']   # 空列表 = 用 AI 推荐的
     n_img = int(params.get('n_images') or 0)
     if 'kling' in tools and not n_img:
         raise ValueError('可灵需要至少 1 张照片')
+    own = choice['music_asset'] if 'music_asset' in choice else params.get('music_asset')
     sound = choice.get('sound') if choice.get('sound') in SOUNDS else params.get('sound', 'music')
-    req = dict(tools=tools, image_count=n_img, duration=params['duration'], sound=sound, music_asset=params.get('music_asset'),
+    if sound != 'music':
+        own = None
+    req = dict(tools=tools, image_count=n_img, sound=sound, music_asset=own,
+               duration=max(3, min(MAX_TOTAL_S, int(choice.get('duration') or params['duration']))),
                resolution=choice.get('resolution') or params.get('resolution', '1080p'),
                ratio=choice.get('ratio') or params.get('ratio', 'adaptive'),
                count=choice.get('count') or params.get('count', 1))
     p = plan(req)
+    keys = []
+    for x in p:
+        keys += [s['key'] for s in x['segs'] if s['key'] not in keys]
     beats = dict(sb.get('beats') or {})
     for k, v in (choice.get('beats') or {}).items():
-        if k in beats and isinstance(v, str) and v.strip():
-            beats[k] = v.strip()[:300]
-    sb2 = dict(sb, beats=beats)
+        if isinstance(v, str) and re.fullmatch(r'(None|\d+)-(None|\d+)|tail\d+', str(k)):
+            beats[k] = v.strip()[:300]   # 清空 = 让 AI 补写
+    missing = [k for k in keys if not beats.get(k)]   # 时长变长、换工具多出来的段
+    sb2 = dict(sb, beats={k: v for k, v in beats.items() if v})
+    if isinstance(choice.get('style'), str):
+        sb2['style'] = choice['style'].strip()[:300]
     music = None
-    if sound == 'music':
+    if sound == 'music' and not own:
         edited = (choice.get('music_zh') or '').strip()[:200]
         music = edited if edited and edited != sb.get('music_zh') else (sb.get('music') or sb.get('music_zh') or DEFAULT_MUSIC)
         if edited:
             sb2['music_zh'] = edited
-    total, _ = job_total(p)
-    newp = dict(params, tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'],
-                count=p[0]['count'] if p else 1, est_usd=total, storyboard=sb2, music=music)
-    return newp, make_tasks(p, sb2), total
+    total, music_usd = job_total(p)
+    fill = FILL_USD if missing else 0
+    newp = dict(params, tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'], duration=req['duration'],
+                count=p[0]['count'], est_usd=round(total + fill, 2), storyboard=sb2, music=music, music_asset=own, beats_missing=missing)
+    if 'skill_assets' in choice:
+        newp['skill_assets'] = choice['skill_assets'] or []
+        sb2['skills'] = [x for x in sb.get('skills') or [] if x.get('why') != '素材库'] + [dict(name=x['name'], why='素材库') for x in newp['skill_assets']]
+    return dict(params=newp, plan=p, storyboard=sb2, keys=keys, missing=missing, total=newp['est_usd'], music_usd=music_usd, fill_usd=fill,
+                direct_usd=round(DIRECT_USD * len(p), 2), review_usd=round(sum(review_usd(x['duration']) * x['count'] for x in p), 2))
+
+
+def confirm_plan(params, choice=None):
+    """确认分镜 → 生成任务。Vercel 的 /api/confirm 和 Mac 的“跳过分镜”共用。"""
+    r = resolve_plan(params, choice)
+    return r['params'], make_tasks(r['plan'], r['storyboard']), r['total']
 
 
 def estimate(req, max_usd=MAX_JOB_USD_DEFAULT):
