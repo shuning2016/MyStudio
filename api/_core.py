@@ -72,6 +72,8 @@ def plan(req):
             notes.append(f'只用第 1 张和第 {n_img} 张作首尾帧，中间 {n_img - 2} 张不参与')
         if n_img > 9 and t == 'seedance':
             notes.append('Seedance 只用前 9 张参考图')
+        if n_img and t == 'seedance':
+            notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res if t != 'kling' else '1080p') * dur, 2)
         out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff,
                         notes=notes, usd_each=usd, count=count, usd=round(usd * count, 2)))

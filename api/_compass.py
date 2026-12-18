@@ -5,7 +5,7 @@
   kling     POST /contents/generations/tasks  {model, contents:[prompt, first_frame, last_frame], options:{duration}}
   veo       POST /models/{m}:predictLongRunning（Vertex 格式）；查询 POST /models/{m}:fetchPredictOperation
 """
-import base64, io, json, os, shutil, subprocess, tempfile
+import base64, io, json, os, re, shutil, subprocess, tempfile
 import requests
 
 from _core import TOOLS, RATIO_VAL
@@ -110,8 +110,20 @@ def submit(base, token, task, prompt, ratio_req, images):
         d = {}
     tid = d.get(key)
     if r.status_code != 200 or not tid:
-        return None, f'提交被拒（HTTP {r.status_code}）：{r.text[:300]}', ratio
+        return None, friendly_reject(t, r.status_code, r.text), ratio
     return tid, None, ratio
+
+
+def friendly_reject(tool, status, text):
+    """把厂商的拒绝原因翻成中文；认不出的保留原文前 300 字。"""
+    if 'SensitiveContent' in text or 'PrivacyInformation' in text:
+        idx = sorted({int(n) for n in re.findall(r"content\[(\d+)\]", text)})
+        # content[0] 是文字，content[1] 起才是照片；Seedance 的下标从照片 1 开始对应
+        which = '、'.join(f'第 {i} 张' for i in idx if i >= 1) if tool == 'seedance' else ''
+        who = {'seedance': 'Seedance', 'kling': '可灵', 'veo': 'Veo'}.get(tool, tool)
+        return (f'{who} 认为{which or "某张"}照片里有真人，按隐私规则拒绝了（没有扣费）。'
+                f'有人物的照片请改用可灵或 Veo，或换成没有清晰人脸的照片。')
+    return f'提交被拒（HTTP {status}）：{text[:300]}'
 
 
 def is_internal(url):
