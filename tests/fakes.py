@@ -53,13 +53,15 @@ class FakeCompassAI:
                     return Resp(200, {'content': [{'type': 'text', 'text': '抱歉，写不出来'}], 'stop_reason': 'end_turn'})
                 bad = self.direct == 'fix' and 'Fix ONLY these problems' not in text
                 out = {'prompts': {}}
-                for k, dur, last in re.findall(r'- key "(\S+)": (\d+) seconds\..*?Last frame = (image \d+|none)', text):
+                for k, dur, last, rest in re.findall(r'- key "(\S+)": (\d+) seconds\..*?Last frame = (image \d+|none)(.*)', text):
                     body = ('SCENE CONTEXT\nA family walks along a river path at golden hour.\n\nACTIVE REFERENCES\n'
                             'First-frame image = the opening frame: the people, faces, clothes and place, 100% matching the reference.'
                             + (' Last-frame image = the closing frame the shot lands on.' if last != 'none' else '') +
                             '\n\nCAMERA\nEye-level 47° tracking shot moving at 3 km/h beside them.\n\nACTION\nThey walk forward together; '
                             f'END STATE at {dur}s: the frame holds the closing composition.\n\nLIGHTING\nLow sun from camera left, 4000K.\n\n'
-                            'POSITIVE LOCKS\nSame three people, same clothes, clean frame throughout.')
+                            'POSITIVE LOCKS\nSame three people, same clothes, clean frame throughout.'
+                            + ('\n\nHANDOFF IN\nPicks up exactly where the previous segment left off: tracking at 3 km/h already in progress.' if 'Seam INTO' in rest else '')
+                            + ('\n\nHANDOFF OUT\nThrough the final second: tracking at 3 km/h, still moving; light stays 4000K from camera left.' if 'Followed by another' in rest else ''))
                     out['prompts'][k] = ('不要回头，do not look back. 50° ' + body) if bad else body
             elif '"photos"' in text:
                 out = {'photos': [{'i': i + 1, 'caption': f'照片{i + 1}的画面', 'people': self.people} for i in range(n)],

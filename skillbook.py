@@ -16,6 +16,7 @@ ACTING = 'higgsfield-acting-director'      # higgsfield-acting-skill 是同一�
 LOCATIONS = 'higgsfield-locations'
 FIGHT = 'higgsfield-fight-scene'
 CREATURE = 'higgsfield-creature-sculpt-pipeline'
+TRANSITIONS = 'mystudio-transitions'      # 我们自己写的：多段拼接时怎么接缝（2026-12-18，见 skill 里的来源）
 
 FIGHT_WORDS = r'打斗|打架|格斗|功夫|武打|对打|截拳道|咏春|李小龙|叶问|拳击|fight|brawl|combat|kung ?fu|jkd|wing ?chun'
 CREATURE_WORDS = r'怪物|怪兽|妖怪|生物|外星|恐龙|巨龙|飞龙|精灵|仙子|人鱼|僵尸|monster|creature|alien|dragon|fairy|beast|undead'
@@ -27,7 +28,7 @@ FOV_STEPS = {180, 107, 84, 63, 47, 29, 18, 12, 8}
 BUDGET = {'kling': 2200, 'veo': 3500, 'seedance': 6000}   # 字符上限（可灵接口约 2500 字；Veo/Seedance 留余量），待实测校准
 MODEL_NOTE = {
     'seedance': 'Seedance 2.5 (dreamina-seedance-2-5). Use the full block structure from the prompt-writer skill.',
-    'kling': 'Kling V4. Its prompt field is short: keep only the blocks that matter (SCENE CONTEXT, ACTIVE REFERENCES, FIRST FRAME, CAMERA, ACTION with END STATE, PERFORMANCE if people, LIGHTING, POSITIVE LOCKS), dense sentences, within the character budget.',
+    'kling': 'Kling V4. Its prompt field is short: keep only the blocks that matter (SCENE CONTEXT, ACTIVE REFERENCES, FIRST FRAME, CAMERA, ACTION with END STATE, PERFORMANCE if people, LIGHTING, POSITIVE LOCKS, plus HANDOFF IN / HANDOFF OUT when the segment is chained), dense sentences, within the character budget.',
     'veo': 'Google Veo 3.1. Use the block structure, compact; Veo follows camera and lighting language well.',
 }
 
@@ -63,8 +64,8 @@ def has_characters(photos):
                                    re.search(CHAR_WORDS, f'{p.get("caption", "")} {p.get("composition", "")}', re.I)) for p in photos or [])
 
 
-def pick(idea, photos, n_img):
-    """这一单要用哪些 skill：返回 [(名字, 原因)]。"""
+def pick(idea, photos, n_img, chained=False):
+    """这一单要用哪些 skill：返回 [(名字, 原因)]。chained：有两段以上要拼接。"""
     idea = idea or ''
     people = has_characters(photos) or (not n_img and re.search(PEOPLE_WORDS + '|' + CHAR_WORDS, idea, re.I))
     out = [(WRITER, '提示词写法（所有工具）')]
@@ -72,6 +73,8 @@ def pick(idea, photos, n_img):
         out.append((ACTING, '画面里有角色：给每个角色表演任务，眼神不发直'))
     if n_img:
         out.append((LOCATIONS, '照片作首尾帧：写清每张图管什么'))
+    if chained:
+        out.append((TRANSITIONS, '分段拼接：按转场 skill 设计接缝，镜头不在段尾停住'))
     if re.search(FIGHT_WORDS, idea, re.I):
         out.append((FIGHT, '提到打斗：用动作编排和动作词典'))
     if re.search(CREATURE_WORDS, idea, re.I):
@@ -101,18 +104,25 @@ def bundle(picked, n_img, idea=''):
 def beat_guide():
     """写中文分镜时用的要点：直接取 skill 原文里的相关段落。"""
     w, a = load(WRITER), load(ACTING)
-    parts = [section(w, 'CORE PRINCIPLE'), section(w, 'DIRECTING'), section(w, 'PROMPTING RULES'), section(a, 'Core principle')]
+    t = load(TRANSITIONS)
+    parts = [section(w, 'CORE PRINCIPLE'), section(w, 'DIRECTING'), section(w, 'PROMPTING RULES'), section(a, 'Core principle'),
+             section(t, 'Core principle'), section(t, 'Choosing the transition'), section(t, 'Storyboard (Chinese beats)')]
     return '\n\n'.join(x for x in parts if x)
 
 
 REVISE_SLACK = 800   # 修改旧提示词时多给一点字数：否则为了塞进上限会顺手压缩没问题的句子，用户看不出真正改了哪里
 
 
-def house_rules(tool, sound, slack=0):
+def house_rules(tool, sound, slack=0, chained=False):
+    seam = ('''
+- The segments are joined into ONE film, so the seams must be invisible (see the mystudio-transitions skill). Every segment that follows another starts with a HANDOFF IN block; every segment that is followed by another ends with a HANDOFF OUT block. '''
+            '''A HANDOFF OUT and the next HANDOFF IN describe the same camera move, direction and km/h speed and the same subject action in progress, and repeat the same Kelvin and light direction. '''
+            '''A segment that has a next one keeps moving through its final second: it reaches the last-frame composition while still moving, it never settles or comes to rest. '''
+            '''Use the planned seam type for each join.''') if chained else ''
     return f'''HOUSE RULES FOR THIS PIPELINE (these override the skills above where they differ):
 - Target model: {MODEL_NOTE.get(tool, tool)} Each prompt must stay within {BUDGET.get(tool, 3000) + slack} characters.
 - There is no Higgsfield connector and no Elements: never write @tags. The photos are passed through the API as the FIRST-FRAME image and, when present, the LAST-FRAME image. In ACTIVE REFERENCES say what each one defines, e.g. "First-frame image = the opening frame: the people, their faces, clothes and the place. Last-frame image = the closing frame the shot must land on."
-- Each segment is generated separately and then stitched. Treat every segment as one continuous shot; the camera does not cut on its own. Write each prompt as a sealed document: describe only this segment, no other segments, no story summary.
+- Each segment is generated separately and then stitched. Treat every segment as one continuous shot; the camera does not cut on its own. Describe only what happens inside this segment, no story summary of the others.{seam}
 - If you mention seconds, stay inside this segment's own duration; never state a longer total length.
 - These are real family photos: keep every person exactly as in the images, add no people, invent no events that the idea and photos do not support.
 - {"The video is generated silent and music is added afterwards: omit the AUDIO block." if sound != "native" else "Native audio is generated: an AUDIO block with ambient sound only is allowed."}
@@ -122,6 +132,15 @@ def house_rules(tool, sound, slack=0):
 
 
 NEG = re.compile(r"\b(no|not|don't|doesn't|never|without|avoid|isn't|aren't|nothing)\b", re.I)
+
+
+STOP = re.compile(r"\b(settl\w*|comes? to (a )?(rest|stop|halt)|slows? (down )?to (a )?(stop|halt|standstill)|holds? (still|steady|on)|freez\w*|paus\w*|stops?|stands? still|motionless|static)\b", re.I)
+
+
+def block(prompt, name):
+    """取提示词里某个大写标题块的正文（到下一个大写标题为止）。"""
+    m = re.search(rf'^{name}\b.*?$(.*?)(?=^[A-Z][A-Z /&—–-]{{3,}}$|\Z)', prompt or '', re.M | re.S)
+    return m.group(1).strip() if m else ''
 
 
 def lint(prompt, seg, tool, slack=0):
@@ -150,4 +169,12 @@ def lint(prompt, seg, tool, slack=0):
         issues.append('say what the first-frame image defines')
     if seg.get('last') is not None and not re.search(r'last[- ]frame', prompt, re.I):
         issues.append('say what the last-frame image defines and land the END STATE on it')
+    if seg.get('has_prev') and not re.search(r'^HANDOFF IN\b', prompt, re.M):
+        issues.append('add a HANDOFF IN block: this segment starts with the previous segment\'s camera move and action already in progress, same direction and km/h')
+    if seg.get('has_next'):
+        out = block(prompt, 'HANDOFF OUT')
+        if not out:
+            issues.append('add a HANDOFF OUT block: through the final second the camera move and action continue at the same speed into the next segment')
+        elif STOP.search(out):
+            issues.append('in HANDOFF OUT keep the motion alive through the final second; reach the composition while still moving (found: ' + ', '.join(sorted({m.group(0).lower() for m in STOP.finditer(out)})) + ')')
     return issues

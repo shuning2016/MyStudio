@@ -102,16 +102,19 @@ class Redo:
     def _compile(self, job, t, i, tool, dur, note, anchors):
         """带上原来的提示词和要改的问题，让导演模型只重写这一段。"""
         first, last, prev, nxt = anchors; s = t['segs'][i]
-        seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=dur, beat=s.get('beat') or '')
+        seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=dur, beat=s.get('beat') or '', has_prev=prev, has_next=nxt)
         photos = (job['params'].get('storyboard') or {}).get('photos') or []
         ppl = any(p.get('people') for p in photos); chars = skillbook.has_characters(photos)   # 首尾帧是截图，有没有角色沿用看图的结论
         caps = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl, characters=chars),
                 dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl, characters=chars)]
         imgs = [first] + ([last] if last else [])
-        sb = dict((job['params'].get('storyboard') or {}), photos=caps[:len(imgs)])
+        sb0 = job['params'].get('storyboard') or {}
+        sb = dict(sb0, photos=caps[:len(imgs)], seams={'redo': (sb0.get('seams') or {}).get(s.get('key'), '')})
+        segs = t['segs']   # 前后两段不重做：把它们现在的接缝写法给导演，新的这段要接得上
+        nb = dict(prev=prompt_of(segs[i - 1]) if prev else '', next=prompt_of(segs[i + 1]) if nxt else '')
         extra = self.skills_of()
-        self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra)
-        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=prompt_of(s)[:7000], note=note)})
+        self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra, prev or nxt)
+        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=prompt_of(s)[:7000], note=note)}, neighbors=nb)
         return prompts['redo']
 
     def _write_prompts(self, job, t, fix, save):

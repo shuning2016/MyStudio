@@ -72,8 +72,100 @@ def frame_at(path, t, edge=1280):
         return out.read_bytes() if out.exists() else None
 
 
-def stitch(paths, out, audio=True):
-    """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。"""
+def _yavg(path, fps, chain):
+    """逐帧 YAVG（缩小、灰度后）；chain 里加 tblend 就是相邻帧的运动量。"""
+    r = subprocess.run([ffmpeg_bin(), '-v', 'error', '-i', str(path), '-vf',
+                        f'fps={fps},scale=320:-2,format=gray{chain},signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-',
+                        '-f', 'null', '-'], capture_output=True, text=True, timeout=600)
+    return [float(x) for x in re.findall(r'YAVG=([\d.]+)', r.stdout)]
+
+
+XFADE = 0.25        # 接缝处 6 帧的极短溶接：把残余的小跳变抹平，不像“转场特效”
+TAIL_MAX = 0.5      # 段尾“停住”的帧最多剪掉 0.5 秒
+HEAD_MAX = 3        # 段首和上一段末帧重复 / 起步前静止的帧最多剪 3 帧
+RAMP = 1.0          # 亮度差在下一段开头 1 秒内渐变消掉
+
+
+def seam_plan(paths, fps):
+    """量每段的运动和亮度，决定接缝怎么修：段尾剪掉停住的帧、段首剪掉重复帧、下一段开头补亮度差。
+    做法来自转场 skill 的「拼接后处理」：卡顿处剪 2–3 帧、只对后一段做一次单向调色、在动作中间切。"""
+    plan = []
+    for i, p in enumerate(paths):
+        mo, br = _yavg(p, fps, ',tblend=all_mode=difference'), _yavg(p, fps, '')
+        n = len(br)
+        if n < 2:
+            plan.append(dict(n=n, head=0, tail=0, gain=0.0, br=br)); continue
+        mid = sorted(mo[len(mo) // 4: 3 * len(mo) // 4] or mo)
+        still = max(0.3, 0.2 * mid[len(mid) // 2])
+        keep = max(int(fps), n // 2)        # 剪完至少留一秒、至少留一半
+        head = tail = 0
+        if i > 0:
+            while head < HEAD_MAX and head < len(mo) and mo[head] < still:
+                head += 1
+        if i < len(paths) - 1:
+            # 段尾常见两种：减速停住到末帧；或者先停住几帧、最后几帧猛地跳到锁定的末帧。
+            # 在最后 0.5 秒里找最早的一段「连续 ≥2 帧没动」，从它开始剪到段尾（停住和猛跳一起去掉）
+            lo = max(0, len(mo) - int(TAIL_MAX * fps))
+            for r in range(lo, len(mo) - 1):
+                if mo[r] < still and mo[r + 1] < still:
+                    tail = n - 1 - r
+                    break
+            else:
+                tail = 1 if mo and mo[-1] < still else 0
+        if n - head - tail < keep:
+            head = tail = 0
+        plan.append(dict(n=n, head=head, tail=tail, gain=0.0, br=br))
+    for a, b in zip(plan, plan[1:]):
+        if a['n'] < 2 or b['n'] < 2:
+            continue
+        ea = a['br'][a['n'] - a['tail'] - 4: a['n'] - a['tail']] or a['br'][-4:]
+        sb = b['br'][b['head']: b['head'] + 4]
+        d = sum(ea) / len(ea) - sum(sb) / len(sb)
+        if abs(d) > 2:
+            b['gain'] = max(-0.08, min(0.08, d / 255))
+    return [dict(head=x['head'], tail=x['tail'], gain=round(x['gain'], 4), dur=max(0, x['n'] - x['head'] - x['tail']) / fps) for x in plan]
+
+
+def stitch(paths, out, audio=True, smooth=True):
+    """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。
+    smooth：多段时按 seam_plan 修接缝（剪停住的帧、补亮度差、0.25 秒极短溶接）；量不出来就退回直接拼。"""
+    if smooth and len(paths) > 1:
+        try:
+            return _stitch_smooth(paths, out, audio)
+        except Exception:
+            pass
+    return _stitch_plain(paths, out, audio)
+
+
+def _stitch_smooth(paths, out, audio):
+    infos = [probe(p) for p in paths]
+    W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
+    fps = infos[0]['fps']
+    use_audio = audio and all(i['audio'] for i in infos)
+    plan = seam_plan(paths, fps)
+    x = min(XFADE, *(s['dur'] * 0.3 for s in plan))
+    args, fl = [], []
+    for i, (p, s) in enumerate(zip(paths, plan)):
+        args += ['-i', str(p)]
+        st, en = s['head'] / fps, s['head'] / fps + s['dur']
+        eq = f",eq=brightness='{s['gain']}*max(0,1-t/{RAMP})':eval=frame" if s['gain'] else ''
+        fl.append(f'[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,'
+                  f'setsar=1,fps={fps},format=yuv420p,trim=start={st:.4f}:end={en:.4f},setpts=PTS-STARTPTS{eq},settb=AVTB[v{i}]')
+        if use_audio:
+            fl.append(f'[{i}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=start={st:.4f}:end={en:.4f},asetpts=PTS-STARTPTS[a{i}]')
+    v, a, off = '[v0]', '[a0]', 0.0
+    for i in range(1, len(paths)):
+        off += plan[i - 1]['dur'] - x
+        fl.append(f'{v}[v{i}]xfade=transition=fade:duration={x:.4f}:offset={off:.4f}[x{i}]'); v = f'[x{i}]'
+        if use_audio:
+            fl.append(f'{a}[a{i}]acrossfade=d={x:.4f}[y{i}]'); a = f'[y{i}]'
+    maps = ['-map', v] + (['-map', a, '-c:a', 'aac', '-b:a', '192k'] if use_audio else ['-an'])
+    _run([*args, '-filter_complex', ';'.join(fl), *maps, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
+          '-movflags', '+faststart', str(out)])
+    return out
+
+
+def _stitch_plain(paths, out, audio=True):
     infos = [probe(p) for p in paths]
     W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
     fps = infos[0]['fps']

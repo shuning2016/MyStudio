@@ -74,7 +74,7 @@ kl = [c for c in cp.calls if c['tool'] == 'kling']
 check('可灵：图1→图2、图2→图3 各 10 秒', [(c['imgs'], c['dur']) for c in kl] == [(['图1', '图2'], 10), (['图2', '图3'], 10)])
 check('分段提示词带“第 i 段”且不含“二十秒”', all('分段说明' in c['prompt'] and '二十秒' not in c['prompt'] for c in cp.calls))
 check('三个工具都完成并拼成一条', all(t['status'] == 'done' for t in by.values()), str({k: (t['status'], t.get('error')) for k, t in by.items()}))
-check('Veo 成片 = 3 段拼接（假片段每段 2 秒 → 6 秒）', abs(by['veo']['actual_duration'] - 6) < 0.3, str(by['veo']['actual_duration']))
+check('Veo 成片 = 3 段拼接（假片段每段 2 秒，两个接缝各溶接 0.25 秒 → 5.5 秒）', abs(by['veo']['actual_duration'] - 5.5) < 0.3, str(by['veo']['actual_duration']))
 check('费用按段相加', by['veo']['usd_actual'] == 1.5 and by['kling']['usd_actual'] == 1.0)
 check('拼完保留分段文件（以后单段重做要用）', sorted(f.name for f in Path(out).glob('*.mp4')) == ['J_kling_1.mp4', 'J_kling_1_seg1.mp4', 'J_kling_1_seg2.mp4', 'J_seedance_1.mp4',
       'J_seedance_1_seg1.mp4', 'J_seedance_1_seg2.mp4', 'J_veo_1.mp4', 'J_veo_1_seg1.mp4', 'J_veo_1_seg2.mp4', 'J_veo_1_seg3.mp4'],

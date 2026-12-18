@@ -262,17 +262,18 @@ class Planner:
 {caps}
 全片风格：{info.get("style", "")}
 
-视频按下面的段落依次生成再拼接，每段的首尾画面已经由照片锁定。请为每段写一句中文分镜，给家长看、可以改。
-按下面导演 skill 的要点写：只写看得见的（谁在哪、做什么动作、镜头怎么动），按“原因 → 结果”写动作，写清这一段最后停在什么画面；
+视频按下面的段落依次生成再拼接成一条，每段的首尾画面已经由照片锁定。请为每段写一句中文分镜，给家长看、可以改。
+按下面导演 skill 的要点写：只写看得见的（谁在哪、做什么动作、镜头怎么动），按“原因 → 结果”写动作，写清这一段最后到达什么画面（镜头和人物还在动着到达，不是停住）；
 有人物时给他们一件正在做的事（不写“开心”“感动”这类情绪词）；只用正面说法。
 要把用户想法里的情节按顺序分配到对应段落，前后衔接自然。不写秒数，不加人、不编造经历，每句 30–80 字。
+再为每个接缝写一句“怎么从上一段接过来”（seams，键是后一段的段落键，第一段不写）：按转场 skill 选一种衔接（镜头连续运动 / 动作接动作 / 形状匹配 / 前景遮挡穿过 / 甩镜头 / 光晕过渡），写清什么一直在动、往哪个方向，20–50 字。
 
 <导演 skill 要点（原文）>
 {skillbook.beat_guide()}
 </导演 skill 要点>{own_skills(extra)}
 {done}要写的段落：
 {lines}
-只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}{st}}}，键必须和上面完全一致。'''
+只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}, "seams": {{"段落键": "怎么从上一段接过来"}}{st}}}，beats 的键必须和上面完全一致。'''
         d = parse_json(self.chat([{'type': 'text', 'text': ask}], max_tokens=2000, step='写分镜'))
         beats = {k: str(v).strip()[:300] for k, v in (d.get('beats') or {}).items() if str(v).strip()}
         missing = [k for k, _ in keys_plan if k not in beats]
@@ -280,6 +281,8 @@ class Planner:
             raise PlanError(f'AI 漏写了 {len(missing)} 段分镜，请重试')
         if restyle and str(d.get('style') or '').strip():
             info['style'] = str(d['style']).strip()[:300]
+        seams = {k: str(v).strip()[:160] for k, v in (d.get('seams') or {}).items() if k in beats and str(v).strip()}
+        info['seams'] = {**({} if not fixed else info.get('seams') or {}), **seams}   # 怎么从上一段接过来：分镜卡上给人看，导演提示词照着写
         return {k: beats[k] for k, _ in keys_plan}
 
     def storyboard(self, idea, images, duration, tools=None, extra=(), res='480p'):
@@ -313,18 +316,22 @@ class Planner:
         fixed = {k: v for k, v in (sb.get('beats') or {}).items() if v and k not in keys}
         return self.write_beats(idea, sb, [(k, key_desc(k)) for k in keys], extra, fixed=fixed)
 
-    def skills_for(self, idea, photos, n_img, extra=()):
+    def skills_for(self, idea, photos, n_img, extra=(), chained=False):
         """compile 实际会交给模型的 skill，给页面显示用：[{name, why, chars}]。"""
-        return [dict(name=k, why=w, chars=len(skillbook.skill_text(k, n_img, idea))) for k, w in skillbook.pick(idea, photos, n_img)] + \
+        return [dict(name=k, why=w, chars=len(skillbook.skill_text(k, n_img, idea))) for k, w in skillbook.pick(idea, photos, n_img, chained)] + \
                [dict(name=k, why='你从素材库选的', chars=min(30000, len(t))) for k, t in extra or []]
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
-    def compile(self, idea, sb, tool, segs, images, sound='music', extra=(), revise=None):
+    def compile(self, idea, sb, tool, segs, images, sound='music', extra=(), revise=None, neighbors=None):
         """按 skills/ 里的导演 skill，把（用户确认过的）中文分镜写成发给视频模型的英文提示词。
         revise：{段落键: {prompt, note}}，重做时带上原来用的提示词和要改的问题，只改该改的地方。
+        neighbors：重做一段时前后两段现在用的提示词 {prev, next}，新写的这段要和它们接得上。
         返回 ({段落键: 提示词}, {段落键: 仍未解决的问题})。一次调用写完这个工具的所有段落，保证人物、光线前后一致。"""
         photos = sb.get('photos') or []
-        picked = skillbook.pick(idea, photos, len(images or []))
+        segs = [dict(s, has_prev=s.get('has_prev', i > 0 or s.get('first') == 'prev'), has_next=s.get('has_next', i < len(segs) - 1)) for i, s in enumerate(segs)]
+        chained = any(s['has_prev'] or s['has_next'] for s in segs)
+        seams = sb.get('seams') or {}
+        picked = skillbook.pick(idea, photos, len(images or []), chained)
         slack = skillbook.REVISE_SLACK if revise and tool != 'kling' else 0   # 可灵接口本身只收约 2500 字
         lines = []
         for s in segs:
@@ -332,14 +339,16 @@ class Planner:
             first = f'image {s["first"] + 1}' if isinstance(s['first'], int) else ('last frame of the previous segment' if s['first'] == 'prev' else 'none (text only)')
             last = f'image {s["last"] + 1}' if s.get('last') is not None else 'none (free ending)'
             lines.append(f'- key "{k}": {s["duration"]} seconds. First frame = {first}. Last frame = {last}. '
-                         f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}')
+                         f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}'
+                         + (f' | Seam INTO this segment (planned, Chinese): {seams.get(k) or "continuous camera move"}' if s['has_prev'] else '')
+                         + (' | Followed by another segment: end with HANDOFF OUT, still moving.' if s['has_next'] else ' | Last segment of the film.'))
         caps = '\n'.join(f'image {p["i"]}: {p.get("caption", "")} | composition: {p.get("composition", "")} | light: {p.get("light", "")}'
                           for p in photos) or '(no photos)'
         prefix = ('You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.\n\n'
                   + skillbook.bundle(picked, len(images or []), idea))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
         ask = f'''{own_skills(extra)}
 
-{skillbook.house_rules(tool, sound, slack)}
+{skillbook.house_rules(tool, sound, slack, chained)}
 
 The user's idea (Chinese): {idea}
 Overall look agreed with the user: {sb.get("style", "")}
@@ -348,6 +357,11 @@ Photos, in order (attached below):
 
 Segments to write (each one becomes its own generation; keep people, wardrobe, light and screen direction consistent from one to the next):
 {chr(10).join(lines)}'''
+        nb = neighbors or {}
+        if nb.get('prev'):
+            ask += '\n\nThe PREVIOUS segment (kept as it is) ends like this. Your HANDOFF IN must pick up exactly this motion, direction, speed and light:\n<previous_segment_end>\n' + (skillbook.block(nb['prev'], 'HANDOFF OUT') or nb['prev'][-900:]) + '\n</previous_segment_end>'
+        if nb.get('next'):
+            ask += '\n\nThe NEXT segment (kept as it is) starts like this. Your HANDOFF OUT must lead into exactly this motion, direction, speed and light:\n<next_segment_start>\n' + (skillbook.block(nb['next'], 'HANDOFF IN') or nb['next'][:900]) + '\n</next_segment_start>'
         for k, r in (revise or {}).items():
             ask += f'''
 
@@ -411,7 +425,9 @@ This is an EDIT, not a rewrite: the user will compare the two versions word by w
 分镜：
 {beats}
 
-检查：人物脸部/身份前后是否一致、人数是否变化；手、手指、肢体是否畸形；物体凭空出现或融化；接缝处画面是否跳变；
+检查：人物脸部/身份前后是否一致、人数是否变化；手、手指、肢体是否畸形；物体凭空出现或融化；
+接缝（每个接缝前后那两帧逐对比较）：亮度/色温有没有突然变、景别或机位有没有突然跳、人物位置或朝向有没有突然换、镜头运动方向有没有反过来；
+
 画风、光线、颜色是否前后一致；分镜写的动作有没有演出来；每张原照片的画面有没有出现；有没有乱码文字。
 只写你在画面里确实看到的，并写明是哪一帧；看不清就不写。抽帧看不出动作是否流畅、快慢是否自然，不要猜。'''}]
         for i, b in enumerate(photos or []):

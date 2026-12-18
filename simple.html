@@ -136,6 +136,7 @@ th{font-family:var(--display);font-weight:600;color:var(--g7);font-size:12px}
 .seg .pair .th{width:52px;height:52px;border-radius:10px;background:var(--g2) center/cover no-repeat;display:grid;place-items:center;font-size:11px;color:var(--g6);text-align:center}
 .seg .pair i{font-style:normal;color:var(--g5)}
 .seg textarea{min-height:64px;font-size:13px}
+.seg .seam{font-size:12px;font-weight:600;color:#2E8C82;background:#E8F4F2;border:2px solid #DCE8DE;border-radius:12px;padding:6px 10px;margin-top:6px;line-height:1.4}
 .seg .lab{font-family:var(--display);font-size:12px;color:var(--g7);margin-bottom:4px;display:flex;justify-content:space-between}
 .music textarea{min-height:44px;font-size:13px}
 .warn{color:var(--red-d);font-size:12px;background:var(--c-soft);border-radius:10px;padding:4px 8px;margin-top:4px}
@@ -779,7 +780,7 @@ function drawSb(q){
       const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${thumb(s.first)}">${thumb(s.first)?'':'图'+(s.first+1)}</div>`;
       const b=s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
       return `<div class="seg ${isNew?'new':''}"><div><div class="lab"><span>第 ${i+1} 段</span><span>${multi?x.in.map(y=>name(y.t)+' '+y.s.duration+'s').join('<br>'):s.duration+'s'}</span></div><div class="pair">${a}${b}</div></div>
-        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea></div></div>`}).join('');
+        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea>${i&&sb.seams?.[x.k]?`<div class="seam">↪ 怎么接上一段：${esc(sb.seams[x.k])}</div>`:''}</div></div>`}).join('');
     $('sbSegs').querySelectorAll('textarea').forEach(t=>t.oninput=()=>{SB.beats[t.dataset.key]=t.value;t.closest('.seg').classList.toggle('new',!t.value.trim());refreshSb();});
   }
   // 提醒：照片变了要重新看图；想法变了可以一键重写；时长变短会少掉哪些段
