@@ -23,6 +23,13 @@ MAX_TOTAL_S = 60   # 单条视频的总时长上限（分段接力后拼接）
 MUSIC_USD = 0.06   # Lyria 2 一段 30 秒（Vertex 标价 $0.06/30 秒），视频更长就循环
 PLAN_USD = 0.08    # 看图 Sonnet 5.5 + 写分镜 Fable 5.2；2026-12-18 实测 1 张图 $0.008 + $0.042，多图留余量
 DIRECT_USD = 0.17  # 每个工具：导演提示词 Opus 5.5（首次写缓存）+ 修正轮（读缓存）；2026-12-18 实测 $0.096 + $0.066
+
+
+def review_usd(seconds):
+    """成片复核（Opus 5.5 看抽帧）：约每秒 1 帧 + 接缝帧 + 原照片，每张约 1250 token；2026-12-18 按 20 秒视频实测 token 数定。"""
+    return round(0.07 + 0.005 * min(40, seconds), 2)
+
+
 SOUNDS = ('music', 'silent', 'native')   # 配乐（默认）/ 无声 / 各模型原生声音（分段时接缝会跳，只留兼容）
 
 _CN = {'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
@@ -191,7 +198,7 @@ def plan(req):
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res if t != 'kling' else '1080p', audio) * dur, 2)
-        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, audio=audio, sound=sound,
+        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, audio=audio, sound=sound, own_music=bool(req.get('music_asset')),
                         segs=segs, notes=notes, usd_each=usd, count=count, usd=round(usd * count, 2)))
     return out
 
@@ -211,9 +218,10 @@ def make_tasks(p, storyboard=None):
 
 
 def job_total(p):
-    """一次生成的预估合计：各工具费用 + 配乐（整单一首，几个工具共用）。"""
-    music = MUSIC_USD if p and p[0].get('sound') == 'music' else 0
-    return round(sum(x['usd'] for x in p) + music + DIRECT_USD * len(p), 2), music
+    """一次生成的预估合计：各工具费用 + 导演提示词 + 配乐（整单一首，几个工具共用）+ 每条成片的 AI 复核。"""
+    music = MUSIC_USD if p and p[0].get('sound') == 'music' and not p[0].get('own_music') else 0   # 用自己的音乐不花钱
+    review = sum(review_usd(x['duration']) * x['count'] for x in p)
+    return round(sum(x['usd'] for x in p) + music + DIRECT_USD * len(p) + review, 2), music
 
 
 DEFAULT_MUSIC = 'warm, gentle cinematic instrumental, soft piano and strings, slow tempo'
@@ -237,7 +245,7 @@ def confirm_plan(params, choice=None):
     if 'kling' in tools and not n_img:
         raise ValueError('可灵需要至少 1 张照片')
     sound = choice.get('sound') if choice.get('sound') in SOUNDS else params.get('sound', 'music')
-    req = dict(tools=tools, image_count=n_img, duration=params['duration'], sound=sound,
+    req = dict(tools=tools, image_count=n_img, duration=params['duration'], sound=sound, music_asset=params.get('music_asset'),
                resolution=choice.get('resolution') or params.get('resolution', '1080p'),
                ratio=choice.get('ratio') or params.get('ratio', 'adaptive'),
                count=choice.get('count') or params.get('count', 1))
@@ -262,8 +270,9 @@ def confirm_plan(params, choice=None):
 def estimate(req, max_usd=MAX_JOB_USD_DEFAULT):
     if not [t for t in (req.get('tools') or []) if t in TOOLS]:   # 自动推荐：看分镜前只能给区间
         lo, hi = plan_estimate(req)
-        return {'plan': [], 'total': hi, 'range': [lo, hi], 'music_usd': MUSIC_USD if sound_of(req) == 'music' else 0,
+        return {'plan': [], 'total': hi, 'range': [lo, hi], 'music_usd': MUSIC_USD if sound_of(req) == 'music' and not req.get('music_asset') else 0,
                 'plan_usd': PLAN_USD, 'max': max_usd}
     p = plan(req)
     total, music = job_total(p)
-    return {'plan': p, 'total': total, 'music_usd': music, 'direct_usd': round(DIRECT_USD * len(p), 2), 'plan_usd': PLAN_USD, 'max': max_usd}
+    return {'plan': p, 'total': total, 'music_usd': music, 'direct_usd': round(DIRECT_USD * len(p), 2),
+            'review_usd': round(sum(review_usd(x['duration']) * x['count'] for x in p), 2), 'plan_usd': PLAN_USD, 'max': max_usd}

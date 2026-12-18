@@ -15,6 +15,7 @@
 <title>MyAIS Studio · 简单版</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Nunito:wght@400;600;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/lib.css">
 <style>
 :root{
   --ink:#2A3646; --red:#E14B2A; --red-d:#B23319; --teal:#4FB3A9; --mint:#EAF4EE; --paper:#FDFCF8; --line:#DCE8DE;
@@ -152,6 +153,13 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
   .o7{grid-template-columns:repeat(4,1fr)} .tools{grid-template-columns:1fr} .durrow{grid-template-columns:repeat(4,1fr)} .durrow .stepper{grid-column:1/-1}
   .brand small{display:none}
 }
+@media (max-width:480px){.brand{display:none}}
+.mode a,.mode span{white-space:nowrap}
+.add.lib{font-size:13px;font-family:var(--display);line-height:1.3}
+.picked{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.rv{border:2px solid var(--line);border-radius:12px;background:var(--paper);padding:8px 10px;margin-top:6px}
+.rv li{margin:5px 0 0 16px}
+.rv .fix{color:var(--g6)}
 </style>
 </head>
 <body>
@@ -159,7 +167,7 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
   <div class="seal">AIS</div>
   <div class="brand">MyAIS Studio</div>
   <div class="spacer"></div>
-  <div class="mode"><span class="on">简单版</span><a href="studio.html">专业版</a></div>
+  <div class="mode"><span class="on">简单版</span><a href="studio.html">专业版</a><a href="library.html">素材库</a></div>
 </div></header>
 
 <main class="wrap">
@@ -180,10 +188,12 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
     <div class="photos" id="photos"></div>
     <input type="file" id="file" accept="image/*" multiple hidden>
     <textarea id="prompt" placeholder="一句话说想做什么，例如：二十秒，我们三个在鸭川散步，最后在桥上回头挥手。AI 会按照片顺序拆成分镜，你可以再改。"></textarea>
+    <div class="bar" style="margin-top:4px;gap:14px"><button class="linkbtn" id="libPrompt">从素材库放入提示词</button><button class="linkbtn" id="savePrompt">把这段存进素材库</button></div>
     <div class="hint" id="pHint" hidden></div>
     <div class="sec"><h3>时长 <small>最长 60s，超过工具上限会自动分段接力</small> <span id="durShow" style="margin-left:auto"></span></h3>
       <div class="durrow" id="dur"></div></div>
-    <div class="sec"><h3>声音 <small>视频无声生成，最后整条配一首音乐，接缝处不会跳</small></h3><div class="opts o2" id="sound"></div></div>
+    <div class="sec"><h3>声音 <small>视频无声生成，最后整条配一首音乐，接缝处不会跳</small></h3><div class="opts o2" id="sound"></div><div class="picked" id="musicPick"></div></div>
+    <div class="sec"><h3>自己的 skill <small>可选，最多 3 个；写分镜和提示词时一起参考</small></h3><div class="picked" id="skillPick"></div></div>
     <div class="bar">
       <span class="pill p-grey" id="summary"></span>
       <span class="pill p-teal" id="toolsum"></span>
@@ -232,8 +242,9 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
   </div>
 </dialog>
 
+<script src="/lib.js"></script>
 <script>
-const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,sound:'music',tools:[]}; // tools 为空 = AI 自动推荐
+const S={photos:[],res:'1080p',dur:10,ratio:'adaptive',count:1,sound:'music',tools:[],music:null,skills:[]}; // tools 为空 = AI 自动推荐
 const TOOLS={
   seedance:{name:'Seedance 2.5',d:'字节 · 每段 4–30 秒 · 支持 4K · 不收清晰真人照片'},
   kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物最稳定（有人物时推荐）'},
@@ -258,11 +269,11 @@ function shrink(file){ // 浏览器端缩到最长边 1600，JPEG 0.85：云端�
 $('file').onchange=async e=>{for(const f of e.target.files){if(S.photos.length>=9){alert('最多 9 张照片');break;}try{S.photos.push(await shrink(f))}catch(err){alert(err.message)}} e.target.value='';renderPhotos();update();};
 let dragFrom=null;
 function renderPhotos(){
-  $('photos').innerHTML=S.photos.map((u,i)=>`<div class="ph" draggable="true" data-i="${i}" style="background-image:url(${u})">
+  $('photos').innerHTML=S.photos.map((u,i)=>`<div class="ph" draggable="true" data-i="${i}" style="background-image:url('${u}')">
      <button class="x" data-del="${i}" title="删除">×</button>
      <div class="lab"><button class="mv" data-mv="${i},-1" ${i?'':'disabled'}>‹</button>图片${i+1}<button class="mv" data-mv="${i},1" ${i<S.photos.length-1?'':'disabled'}>›</button></div></div>`).join('')
-   +`<button class="add" id="addBtn" title="加照片">＋</button>`;
-  $('addBtn').onclick=()=>$('file').click();
+   +`<button class="add" id="addBtn" title="加照片">＋</button><button class="add lib" id="libBtn">从素材库<br>选</button>`;
+  $('addBtn').onclick=()=>$('file').click(); $('libBtn').onclick=pickPhotos;
   document.querySelectorAll('[data-del]').forEach(b=>b.onclick=e=>{e.stopPropagation();S.photos.splice(+b.dataset.del,1);renderPhotos();update();});
   document.querySelectorAll('[data-mv]').forEach(b=>b.onclick=e=>{e.stopPropagation();const[i,d]=b.dataset.mv.split(',').map(Number);
     [S.photos[i],S.photos[i+d]]=[S.photos[i+d],S.photos[i]];renderPhotos();update();});
@@ -275,6 +286,27 @@ function renderPhotos(){
       const[m]=S.photos.splice(dragFrom,1);S.photos.splice(to,0,m);dragFrom=null;renderPhotos();update();};
   });
 }
+
+/* ---------- 素材库 ---------- */
+const REFS=new Map(); // 缩略图地址 → 素材库引用；生成时 Mac 直接用原文件，不用手机再传
+function addRef(a,frame){
+  if(S.photos.length>=9){alert('最多 9 张照片');return;}
+  const u=(a.thumb||'data:,')+'#'+a.id+(frame==='last'?'-last':'');REFS.set(u,{asset:a.id,frame:frame==='last'?'last':'first'});S.photos.push(u);renderPhotos();update();}
+async function pickPhotos(){const left=9-S.photos.length;if(left<1){alert('最多 9 张照片');return;}
+  for(const x of await MyLib.pick({kinds:['image','video'],max:left,frames:true,title:'选照片，或取视频的开头 / 结尾画面'}))addRef(x.asset,x.frame);}
+function setPrompt(t){const p=$('prompt');p.value=p.value.trim()?p.value.trim()+'\n'+t:t;p.dispatchEvent(new Event('input'));}
+async function useAsset(id){try{const a=await MyLib.asset(id);
+  if(a.kind==='prompt')setPrompt(a.text);else if(a.kind==='audio'){S.music=a;S.sound='music';}else if(a.kind==='skill')addSkill(a);else addRef(a);renderAll();}catch(e){alert(e.message);}}
+function addSkill(a){if(S.skills.some(x=>x.id===a.id))return;if(S.skills.length>=3){alert('最多 3 个 skill');return;}S.skills.push({id:a.id,name:a.name});}
+function renderPicked(){
+  $('musicPick').innerHTML=S.sound!=='music'?'':S.music?`<span class="pill p-teal">用「${esc(S.music.name)}」</span><button class="linkbtn" data-no>改回 AI 配乐</button>`:'<button class="linkbtn" data-pick>用素材库里的音乐</button>';
+  const m=$('musicPick').querySelector('button');if(m)m.onclick=async()=>{if(S.music)S.music=null;else{const[x]=await MyLib.pick({kinds:['audio'],title:'选一首音乐'});if(x)S.music=x.asset;}renderAll();};
+  $('skillPick').innerHTML=S.skills.map((x,i)=>`<button class="pill p-teal" data-i="${i}" title="去掉">${esc(x.name)} ×</button>`).join('')+(S.skills.length<3?'<button class="linkbtn" data-add>从素材库选 skill</button>':'');
+  $('skillPick').querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{S.skills.splice(+b.dataset.i,1);renderAll();});
+  const a=$('skillPick').querySelector('[data-add]');if(a)a.onclick=async()=>{(await MyLib.pick({kinds:['skill'],max:3-S.skills.length,title:'选 skill'})).forEach(x=>addSkill(x.asset));renderAll();};
+}
+$('libPrompt').onclick=async()=>{const[x]=await MyLib.pick({kinds:['prompt'],title:'选提示词'});if(x)useAsset(x.asset.id);};
+$('savePrompt').onclick=async()=>{const t=$('prompt').value.trim();if(!t){alert('先写一句想法');return;}try{if(await MyLib.saveText('prompt',t)){$('pHint').textContent='✓ 已存进素材库';$('pHint').hidden=false;}}catch(e){alert(e.message);}};
 
 /* ---------- 设置 ---------- */
 function opts(id,list,key,fmt){
@@ -311,7 +343,7 @@ function renderAll(){
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
   $('sound').innerHTML=[['music','配乐（推荐）'],['silent','无声']].map(([v,n])=>`<button class="opt ${S.sound===v?'on':''}" data-v="${v}">${n}</button>`).join('');
   $('sound').querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S.sound=b.dataset.v;renderAll();});
-  update();
+  renderPicked();update();
 }
 
 /* ---------- 提示词里写的时长 / 无声 → 自动同步到设置 ---------- */
@@ -332,7 +364,8 @@ $('prompt').addEventListener('input',()=>{clearTimeout(syncPrompt.t);syncPrompt.
 let estTimer, EST=null;
 function payload(withImages){
   return {prompt:$('prompt').value,resolution:S.res,duration:S.dur,ratio:S.ratio,count:S.count,tools:S.tools,sound:S.sound,
-          image_count:S.photos.length,...(withImages?{images:S.photos}:{})};
+          image_count:S.photos.length,music_asset:S.sound==='music'&&S.music?S.music.id:undefined,
+          skill_assets:S.skills.map(x=>x.id),...(withImages?{images:S.photos.map(u=>REFS.get(u)||u)}:{})};
 }
 async function estimate(body){const r=await fetch('/api/estimate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
 function update(){
@@ -430,7 +463,7 @@ async function watch(id){
 }
 
 /* ---------- ② ③ 分镜 ---------- */
-function thumb(i){return i===null||i===undefined?'':S.photos.length&&SBPHOTOS&&S.photos[i]?`background-image:url(${S.photos[i]})`:'';}
+function thumb(i){return i===null||i===undefined?'':S.photos.length&&SBPHOTOS&&S.photos[i]?`background-image:url('${S.photos[i]}')`:'';}
 let SBPHOTOS=false; // 当前页面里的照片就是这份分镜的照片（刷新后照片不在，只显示文字）
 function renderStoryboard(j){
   $('sbCard').hidden=false;
@@ -467,16 +500,17 @@ function renderStoryboard(j){
     ${sb.style?`<div class="tiny muted">画面风格：${esc(sb.style)}</div>`:''}
     ${(sb.skills||[]).length?`<div class="tiny muted" style="margin-top:4px">导演 skill：${sb.skills.map(x=>esc(SKN[x.name]||x.name)).join(' · ')}（确认后按它们把分镜写成发给模型的提示词）</div>`:''}
     <div class="segs">${seg}</div>
-    ${p.sound==='music'?`<div class="sec music"><h3>配乐 <small>整条一首，可改</small></h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>`:''}
+    ${p.sound==='music'&&p.music_asset?`<div class="tiny muted" style="margin-top:10px">配乐：素材库「${esc(p.music_asset.name)}」</div>`:p.sound==='music'?`<div class="sec music"><h3>配乐 <small>整条一首，可改</small></h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>`:''}
     <div class="bar"><span class="tiny muted" id="sbEst">计算费用…</span><div class="spacer"></div>
       <button class="linkbtn" id="sbBack">改想法重来</button><button class="btn btn-main" id="sbGo" disabled>生成</button></div>`;
   $('sbBack').onclick=()=>{$('prompt').focus();$('prompt').scrollIntoView({behavior:'smooth',block:'center'});};
-  estimate({tools,image_count:p.n_images,duration:p.duration,resolution:p.resolution,ratio:p.ratio,count:p.count,sound:p.sound}).then(d=>{
+  estimate({tools,image_count:p.n_images,duration:p.duration,resolution:p.resolution,ratio:p.ratio,count:p.count,sound:p.sound,music_asset:p.music_asset?.id}).then(d=>{
     $('sbEst').textContent=`预估约 ${money(d.total)}`+(d.music_usd?`（含配乐 ${money(d.music_usd)}）`:'');
     $('sbGo').textContent=`生成 · 约 ${money(d.total)}`; $('sbGo').disabled=d.total>d.max||!['local','relay'].includes(MODE);
     $('sbGo').onclick=()=>openConfirm('确认生成？',`<tr><th>工具</th><th>实际参数</th><th>预估</th></tr>`+d.plan.map(x=>`<tr><td><b>${x.name}</b> ×${x.count}</td>
        <td>${x.resolution} · ${x.duration}s · ${ratioName(x.ratio)}${x.notes.length?`<div class="tiny" style="color:var(--red-d)">${x.notes.map(esc).join('<br>')}</div>`:''}</td><td>${money(x.usd)}</td></tr>`).join('')
        +(d.direct_usd?`<tr><td colspan="2">导演提示词（按 skill 写，每个工具一次）</td><td>${money(d.direct_usd)}</td></tr>`:'')
+       +(d.review_usd?`<tr><td colspan="2">成片 AI 复核（只挑问题，不会自动重做）</td><td>${money(d.review_usd)}</td></tr>`:'')
        +(d.music_usd?`<tr><td colspan="2">配乐（整条一首）</td><td>${money(d.music_usd)}</td></tr>`:'')
        +`<tr><td colspan="2"><b>合计</b></td><td><b>${money(d.total)}</b></td></tr>`,()=>confirmPlan(j.id));
   }).catch(()=>{$('sbEst').textContent='';});
@@ -497,7 +531,7 @@ function renderJob(j){
   $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`+(ai?`（其中 AI 看图/分镜/提示词/配乐 ${money(ai)}）`:''):'');
   if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 不在线，任务排队中，Mac 上线后自动开始':' · 等 Mac 接单';
   $('results').className='results';
-  $('results').innerHTML=j.tasks.map(t=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];
+  $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
     return `<div class="res"><div class="screen">${t.video?`<video src="${t.video}" controls playsinline preload="metadata"></video>`
       :['failed','error','timeout','unknown'].includes(t.status)?`<div style="padding:12px;text-align:center">✕</div>`
@@ -505,9 +539,20 @@ function renderJob(j){
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='relay'?'<span class="tiny muted"> · 链接 7 天后失效，请及时下载</span>':''}`:''}
+      ${t.video?`<button class="linkbtn tiny" data-save="${ti}">存进素材库</button>`:''}${reviewHtml(t)}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>查看发给模型的提示词${t.skills?.length?'（'+t.skills.map(x=>SKN[x]||x).join(' · ')+'）':''}</summary>${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${x.duration}s${x.prompt_lint?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div><pre>${esc(x.prompt_en||'')}</pre>`).join('')}</details>`:''}</div></div>`}).join('');
+  $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{if(await MyLib.saveJob(j.id,+b.dataset.save,p.storyboard?.title||j.prompt.slice(0,20))){b.textContent='✓ 已存进素材库';b.disabled=true;}}catch(e){alert(e.message);}});
+}
+const VD={good:['没发现明显问题','p-teal'],minor:['有小瑕疵','p-grey'],redo:['建议重做部分段落','p-red']};
+function reviewHtml(t){
+  if(t.reviewing) return '<div class="rv tiny muted">AI 正在逐帧复核成片…（视频已经可以看）</div>';
+  const r=t.review; if(!r) return '';
+  if(r.error) return `<div class="rv tiny muted">AI 复核没做成：${esc(r.error)}（不影响视频）</div>`;
+  const[n,c]=VD[r.verdict]||VD.minor;
+  return `<div class="rv tiny"><b>AI 复核</b> <span class="pill ${c}">${n}</span><div>${esc(r.summary)}</div>${r.issues.length?`<details class="pr" ${r.verdict==='redo'?'open':''}><summary>看 ${r.issues.length} 个问题</summary><ul>${r.issues.map(x=>
+    `<li><b>第 ${+x.seg} 段 ${+x.t} 秒</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}<div class="fix">改法：${esc(x.fix)}</div></li>`).join('')}</ul></details>`:''}<div class="muted">按抽帧看的，看不出动作是否流畅，以你自己看为准。</div></div>`;
 }
 const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型'};
 const HST={plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
@@ -563,6 +608,8 @@ async function connect(manual){
 addEventListener('online',()=>{if(!ONLINE)connect();});
 connect();
 if(new URLSearchParams(location.search).has('demo')) loadDemo();
+const useId=new URLSearchParams(location.search).get('use');
+if(useId){history.replaceState(null,'',location.pathname);useAsset(useId);}
 </script>
 </body>
 </html>

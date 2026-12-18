@@ -76,7 +76,8 @@ check('分段提示词带“第 i 段”且不含“二十秒”', all('分段�
 check('三个工具都完成并拼成一条', all(t['status'] == 'done' for t in by.values()), str({k: (t['status'], t.get('error')) for k, t in by.items()}))
 check('Veo 成片 = 3 段拼接（假片段每段 2 秒 → 6 秒）', abs(by['veo']['actual_duration'] - 6) < 0.3, str(by['veo']['actual_duration']))
 check('费用按段相加', by['veo']['usd_actual'] == 1.5 and by['kling']['usd_actual'] == 1.0)
-check('拼完删掉分段文件，只留成片', sorted(f.name for f in Path(out).glob('*.mp4')) == ['J_kling_1.mp4', 'J_seedance_1.mp4', 'J_veo_1.mp4'],
+check('拼完保留分段文件（以后单段重做要用）', sorted(f.name for f in Path(out).glob('*.mp4')) == ['J_kling_1.mp4', 'J_kling_1_seg1.mp4', 'J_kling_1_seg2.mp4', 'J_seedance_1.mp4',
+      'J_seedance_1_seg1.mp4', 'J_seedance_1_seg2.mp4', 'J_veo_1.mp4', 'J_veo_1_seg1.mp4', 'J_veo_1_seg2.mp4', 'J_veo_1_seg3.mp4'],
       str(sorted(f.name for f in Path(out).glob('*.mp4'))))
 
 # 3 无声：提交时关声音，成片没有音轨

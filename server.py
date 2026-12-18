@@ -105,6 +105,31 @@ def local_jobs(n=20):
     return [job_row_to_dict(r) for r in rows]
 
 
+# ---------------- 素材库：手机和本机共用一份（目录在 Turso，原文件在这台 Mac 的 library/） ----------------
+import _library as lib  # noqa: E402
+from maclib import MacLibrary, mime  # noqa: E402
+from _mvqueue import turso_from_env, Blob  # noqa: E402
+RELAY_DB = turso_from_env(RELAY_ENV)
+RELAY_BLOB = Blob(RELAY_ENV['BLOB_READ_WRITE_TOKEN']) if RELAY_ENV.get('BLOB_READ_WRITE_TOKEN') else None
+LIB_DB = RELAY_DB or LOCAL_DB
+
+
+def _lib_job(where, jid):
+    from job import read_job
+    db = LOCAL_DB if where == 'local' else RELAY_DB
+    return read_job(db, jid) if db else None
+
+
+def _lib_drop(urls):
+    LOCAL_BLOB.delete([u for u in urls if u.startswith('local:')])
+    if RELAY_BLOB:
+        RELAY_BLOB.delete([u for u in urls if not u.startswith('local:')])
+
+
+LIBRARY = MacLibrary(LIB_DB, ROOT / 'library', local_get, blob=RELAY_BLOB, find_job=_lib_job, drop=_lib_drop,
+                     log=lambda *a: print(time.strftime('%H:%M:%S'), '[素材库]', *a, flush=True))
+
+
 # ---------------- HTTP ----------------
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
@@ -132,9 +157,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             jid = parse_qs(urlparse(self.path).query).get('id', [''])[0] if path == '/api/job' else path.rsplit('/', 1)[1]
             j = local_job(jid)
             return self._json(200 if j else 404, j or {'error': '找不到这个任务'})
+        if path == '/api/library':
+            from urllib.parse import parse_qs
+            return self._lib(lambda: lib.handle_get(LIB_DB, parse_qs(urlparse(self.path).query)))
+        if path == '/api/library/file':
+            from urllib.parse import parse_qs
+            try:
+                a = lib.get_asset(LIB_DB, parse_qs(urlparse(self.path).query).get('id', [''])[0], alive=False)
+                f = LIBRARY.path(a)
+            except (LookupError, ValueError):
+                self.send_error(404); return
+            return self._send_range(f, mime(a['ext']))
         # 只开放页面、示例图和视频；脚本、任务记录（含照片）、密钥文件一律不对外
         ok = (re.fullmatch(r'/[\w-]+\.html', path) or re.fullmatch(r'/samples/[\w-]+\.svg', path)
-              or path in ('/manifest.webmanifest', '/sw.js', '/pwa.js') or re.fullmatch(r'/icons/[\w-]+\.(png|svg)', path)
+              or path in ('/manifest.webmanifest', '/sw.js', '/pwa.js', '/lib.js', '/lib.css') or re.fullmatch(r'/icons/[\w-]+\.(png|svg)', path)
               or re.fullmatch(r'/(outputs|media)/[\w.-]+\.(mp4|jpg)', path))
         if '..' in path or not ok:
             self.send_error(404); return
@@ -145,7 +181,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _range_file(self, path):
         base = MEDIA if path.startswith('/media/') else ROOT
         f = (base / path.split('/', 2)[2]).resolve() if path.startswith('/media/') else (ROOT / path.lstrip('/')).resolve()
-        if (base not in f.parents) or not f.exists():
+        if base not in f.parents:
+            self.send_error(404); return
+        self._send_range(f, 'video/mp4')
+
+    def _lib(self, fn):
+        try:
+            return self._json(200, fn())
+        except LookupError as e:
+            return self._json(404, {'error': str(e)})
+        except (ValueError, KeyError, TypeError) as e:
+            return self._json(400, {'error': str(e)})
+        except requests.RequestException:
+            return self._json(503, {'error': '连不上素材库（网络问题），请稍后再试'})
+
+    def _send_range(self, f, ctype):
+        if not f.exists():
             self.send_error(404); return
         size = f.stat().st_size; rng = self.headers.get('Range')
         start, end = 0, size - 1
@@ -155,7 +206,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_response(206); self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
         else:
             self.send_response(200)
-        self.send_header('Content-Type', 'video/mp4'); self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Type', ctype); self.send_header('Accept-Ranges', 'bytes'); self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(end - start + 1)); self.end_headers()
         with open(f, 'rb') as fh:
             fh.seek(start); left = end - start + 1
@@ -170,12 +221,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         n = int(self.headers.get('Content-Length', 0))
+        origin = self.headers.get('Origin')
+        if origin and urlparse(origin).hostname not in ('127.0.0.1', 'localhost'):   # 别的网站不能借浏览器操作本机服务
+            return self._json(403, {'error': '不允许的来源'})
+        if path == '/api/library' and self.headers.get('Content-Type', '').startswith('application/octet-stream'):
+            if n > lib.PART_MAX:
+                return self._json(413, {'error': '单块超过 4MB'})
+            data = self.rfile.read(n)
+            return self._lib(lambda: lib.put_part(LOCAL_BLOB, data))
         if n > 200 * 1024 * 1024:
             return self._json(413, {'error': '上传太大'})
         try:
             req = json.loads(self.rfile.read(n) or b'{}')
         except Exception:
             return self._json(400, {'error': '请求格式错误'})
+        if path == '/api/library':
+            return self._lib(lambda: lib.handle_post(LIB_DB, req, local=True, find_job=lambda j: _lib_job('local', j)))
         try:
             if path == '/api/estimate':
                 return self._json(200, estimate(req, MAX_JOB_USD))
@@ -183,7 +244,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 raise ValueError('本机还没配置 Compass：设置 COMPASS_BASE_URL 和 COMPASS_AUTH_TOKEN 后重启')
             if path == '/api/plan':
                 from plan import new_plan_job
-                return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD))
+                return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD, lib_db=LIB_DB))
             if path == '/api/confirm':
                 from confirm import confirm
                 try:
@@ -195,7 +256,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if path == '/api/generate':
                 from generate import enqueue
                 return self._json(200, enqueue(req, LOCAL_DB, LOCAL_BLOB))
-        except (ValueError, KeyError, TypeError) as e:
+        except (ValueError, KeyError, TypeError, LookupError) as e:
             return self._json(400, {'error': str(e)})
         self._json(404, {'error': 'unknown endpoint'})
 
@@ -203,12 +264,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', '8790'))
     import worker
+    threading.Thread(target=LIBRARY.loop, daemon=True).start()
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
-        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, http_get=local_get, poll_s=2,
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, library=LIBRARY, http_get=local_get, poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
-        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
+        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, library=LIBRARY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
             threading.Thread(target=w.loop, daemon=True).start()
             print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)

@@ -12,6 +12,7 @@
 规则：只用每家最好的模型；AI 不编造照片和用户描述里没有的家庭经历。
 """
 import base64, io, json, re, time
+from pathlib import Path
 import requests
 
 from _compass import balance_msg
@@ -22,6 +23,7 @@ from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_word
 STEP_MODELS = {
     '看图': ['claude-sonnet-5-5', 'claude-opus-5-5'],        # 感知类，Sonnet 视觉够用；失败时升到 Opus
     '写分镜': ['claude-fable-5-2', 'claude-opus-5-5'],       # 创意核心、决定废片率，用旗舰；Fable 不可用时 Opus 顶替，不降 Sonnet
+    '成片复核': ['claude-opus-5-5'],                          # 看抽帧挑毛病（脸、手指、接缝），Shuning 2026-12-18 选 Opus
     '导演提示词': ['claude-opus-5-5'],                        # 按 skill 做规范转换（含修正轮），Opus 足够，不升 Fable
 }
 CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
@@ -109,6 +111,11 @@ def parse_json(text):
         raise PlanError('AI 返回的分镜格式不对，请重试')
 
 
+def own_skills(extra):
+    """用户从素材库选的 skill：放在内置 skill 之后、系统规则之前（系统规则优先）。"""
+    return ''.join(f'\n\n<user_skill name="{n}">\n{t[:30000]}\n</user_skill>' for n, t in extra or [])
+
+
 class Planner:
     def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5):
         self.claude_key, self.retry_s = claude_key, retry_s   # 个人 Anthropic 密钥；base/token 只用于配乐
@@ -164,6 +171,8 @@ class Planner:
             try:
                 r = self.post(ANTHROPIC_URL, headers={'x-api-key': self.claude_key, 'anthropic-version': '2023-06-01'}, timeout=300, json=body)
             except requests.RequestException as e:
+                if i < 2 and isinstance(e, requests.ConnectionError) and not isinstance(e, requests.Timeout):
+                    time.sleep(self.retry_s * (i + 1)); continue   # 抽帧请求有几 MB，家里网络偶尔会断
                 raise PlanError(f'连不上 Anthropic：{type(e).__name__}')
             if i == 2 or not (r.status_code == 429 or r.status_code >= 500):
                 break
@@ -219,7 +228,7 @@ class Planner:
                     music_zh=str(d.get('music_zh') or '')[:200], music=str(d.get('music') or '')[:400])
 
     # ---- 3 写分镜 ----
-    def write_beats(self, idea, info, keys_plan):
+    def write_beats(self, idea, info, keys_plan, extra=()):
         """keys_plan: [(key, 说明)]。返回 {key: 一句分镜}。"""
         caps = '\n'.join(f'图片{p["i"]}：{p.get("caption", "")}' for p in info['photos']) or '（没有照片）'
         lines = '\n'.join(f'- {k}：{desc}' for k, desc in keys_plan)
@@ -236,7 +245,7 @@ class Planner:
 
 <导演 skill 要点（原文）>
 {skillbook.beat_guide()}
-</导演 skill 要点>
+</导演 skill 要点>{own_skills(extra)}
 段落：
 {lines}
 只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}}}，键必须和上面完全一致。'''
@@ -247,7 +256,7 @@ class Planner:
             raise PlanError(f'AI 漏写了 {len(missing)} 段分镜，请重试')
         return beats
 
-    def storyboard(self, idea, images, duration, tools=None):
+    def storyboard(self, idea, images, duration, tools=None, extra=()):
         """返回给手机展示和确认的分镜（不花视频的钱）。tools 为空 = 自动推荐。"""
         idea = (idea or '').strip()
         info = self.analyze(strip_duration_words(idea) or idea, images)
@@ -272,15 +281,15 @@ class Planner:
                 else:
                     desc[k] = f'从图片{s["first"] + 1}的画面过渡到图片{s["last"] + 1}的画面'
                 keys.append(k)
-        beats = self.write_beats(idea, info, [(k, desc[k]) for k in keys])
+        beats = self.write_beats(idea, info, [(k, desc[k]) for k in keys], extra)
         picked = skillbook.pick(idea, info['photos'], n)
         return dict(info, tool=rec, reason=reason, tools=chosen, beats=beats, keys=keys, key_desc=desc,
                     segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))], model=CHAT_MODEL,
                     models={k: v[0] for k, v in STEP_MODELS.items()},
-                    skills=[dict(name=k, why=w) for k, w in picked])
+                    skills=[dict(name=k, why=w) for k, w in picked] + [dict(name=k, why='素材库') for k, _ in extra])
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
-    def compile(self, idea, sb, tool, segs, images, sound='music'):
+    def compile(self, idea, sb, tool, segs, images, sound='music', extra=()):
         """按 skills/ 里的导演 skill，把（用户确认过的）中文分镜写成发给视频模型的英文提示词。
         返回 ({段落键: 提示词}, {段落键: 仍未解决的问题})。一次调用写完这个工具的所有段落，保证人物、光线前后一致。"""
         photos = sb.get('photos') or []
@@ -296,7 +305,9 @@ class Planner:
                           for p in photos) or '(no photos)'
         prefix = ('You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.\n\n'
                   + skillbook.bundle(picked, len(images or [])))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
-        ask = f'''{skillbook.house_rules(tool, sound)}
+        ask = f'''{own_skills(extra)}
+
+{skillbook.house_rules(tool, sound)}
 
 The user's idea (Chinese): {idea}
 Overall look agreed with the user: {sb.get("style", "")}
@@ -333,6 +344,58 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
         if missing:
             raise PlanError(f'导演提示词少了 {len(missing)} 段')
         return got
+
+    # ---- 5 成片复核 ----
+    def review(self, video, idea, sb, segs, photos=None):
+        """Claude 不收视频，所以抽帧看：每秒 1 帧（最多 40 帧）+ 每个接缝前后各 1 帧 + 原照片。
+        返回 {verdict, summary, issues:[{seg,t,severity,type,desc,fix}], limits}。只挑问题，不触发任何重做。"""
+        from pipeline import frame_at, probe
+        dur = probe(video)['dur'] or sum(s['duration'] for s in segs)
+        real = [((probe(s['local'])['dur'] if s.get('local') and Path(s['local']).exists() else None) or s['duration']) for s in segs]
+        k = dur / (sum(real) or dur); cuts, acc = [], 0
+        for x in real:
+            acc += x * k; cuts.append(acc)
+        step = max(1.0, dur / 40)
+        times = {round(step * (i + .5), 2): '' for i in range(int(dur / step)) if step * (i + .5) < dur}
+        for i, c in enumerate(cuts[:-1]):
+            times[round(c - .08, 2)] = f'，第 {i + 1} 段最后一帧'; times[round(c + .08, 2)] = f'，第 {i + 2} 段第一帧'
+        img = lambda b: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(b).decode()}}
+        beats = '\n'.join(f'- 第 {i + 1} 段（{cuts[i] - real[i] * k:.1f}–{cuts[i]:.1f} 秒）：{s.get("beat") or "（没有分镜文字）"}' for i, s in enumerate(segs))
+        content = [{'type': 'text', 'text': f'''你是严格的成片质检。下面是一条 AI 生成视频的抽帧（不是完整视频），请逐帧对照，找出观众会注意到的问题。
+用户的想法：「{idea}」
+画面风格：{(sb or {}).get("style", "")}
+分镜：
+{beats}
+
+检查：人物脸部/身份前后是否一致、人数是否变化；手、手指、肢体是否畸形；物体凭空出现或融化；接缝处画面是否跳变；
+画风、光线、颜色是否前后一致；分镜写的动作有没有演出来；每张原照片的画面有没有出现；有没有乱码文字。
+只写你在画面里确实看到的，并写明是哪一帧；看不清就不写。抽帧看不出动作是否流畅、快慢是否自然，不要猜。'''}]
+        for i, b in enumerate(photos or []):
+            content += [{'type': 'text', 'text': f'【原照片 {i + 1}】'}, img(_shrink(b, 1280))]
+        n = 0
+        for t in sorted(times):
+            b = frame_at(video, t)
+            if b:
+                n += 1; seg = next((i for i, c in enumerate(cuts) if t <= c), len(cuts) - 1) + 1
+                content += [{'type': 'text', 'text': f'【{t:.1f} 秒，第 {seg} 段{times[t]}】'}, img(b)]
+        if not n:
+            raise PlanError('抽不出画面')
+        content.append({'type': 'text', 'text': '''只输出 JSON：
+{"verdict": "good 或 minor 或 redo", "summary": "一句中文总评",
+ "issues": [{"seg": 1, "t": 3.5, "severity": "high 或 low", "type": "人物|肢体|物体|接缝|画风|剧情|照片|文字", "desc": "看到了什么", "fix": "重做这段时该怎么改，一句话"}]}
+verdict：good=没有明显问题；minor=有小瑕疵但能用；redo=至少一段有明显硬伤、建议重做。issues 按严重程度排，最多 8 条，没有就给空数组。'''})
+        d = parse_json(self.chat(content, max_tokens=8000, step='成片复核'))
+        issues = []
+        for x in (d.get('issues') or [])[:8]:
+            try:
+                seg = int(x.get('seg') or 0); t = round(float(x.get('t') or 0), 1)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= seg <= len(segs):
+                issues.append(dict(seg=seg, t=t, severity='high' if x.get('severity') == 'high' else 'low', type=str(x.get('type') or '')[:10],
+                                   desc=str(x.get('desc') or '')[:200], fix=str(x.get('fix') or '')[:200]))
+        v = d.get('verdict') if d.get('verdict') in ('good', 'minor', 'redo') else ('redo' if any(i['severity'] == 'high' for i in issues) else 'minor' if issues else 'good')
+        return dict(verdict=v, summary=str(d.get('summary') or '')[:200], issues=issues, frames=n, photos=len(photos or []))
 
     # ---- 4 配乐 ----
     def music(self, prompt, seconds):

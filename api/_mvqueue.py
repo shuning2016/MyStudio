@@ -1,18 +1,18 @@
 """任务队列（方案 B2）：手机提交 → Vercel 写队列 → Mac 取任务交给 Compass → 结果写回。
-- 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（只碰这两张表，全部参数化）。
+- 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（素材库另有 MyVideoFolder / MyVideoAsset；只碰这四张表，全部参数化）。
 - 照片：Vercel Blob（随机文件名，Mac 取走后立即删除，1 天自动过期兜底）。
 - Veo 等只能内网打开的视频：Mac 转存到 Blob（随机文件名，7 天自动过期）。
 """
 import json, os, re, time
 import requests
 
-TABLES = ('MyVideoJob', 'MyVideoWorker')
+TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset')
 BLOB_API = 'https://vercel.com/api/blob'
 
 
 # ---------------- Turso（HTTP pipeline） ----------------
 def check_tables(sql):
-    """只允许访问 MyVideo 两张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
+    """只允许访问 MyVideo 开头的四张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
     names = [n for n in re.findall(r'\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)', sql, re.I)
              if n.upper() not in ('SET', 'SELECT')]
     if not names or any(n not in TABLES for n in names):
@@ -116,7 +116,8 @@ class LocalDB:
         import sqlite3, threading
         self.c = sqlite3.connect(str(path), check_same_thread=False); self.c.row_factory = sqlite3.Row
         self.lock = threading.Lock()
-        for s in SCHEMA:
+        from _library import SCHEMA as LIB_SCHEMA
+        for s in SCHEMA + LIB_SCHEMA:
             self.c.execute(s)
         self.c.commit()
 

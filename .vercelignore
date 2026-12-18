@@ -9,3 +9,5 @@ pipeline.py
 tests/
 planner.py
 skills/
+/library/
+maclib.py

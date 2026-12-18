@@ -79,7 +79,7 @@ check('提示词存在每段上，修正后全部过检', all(s.get('prompt_en')
 check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS], str(t.get('skills')))
 check('不再附“整体想法仅作背景”', all('整体想法' not in c['prompt'] for c in v.calls))
 u = j['params'].get('ai_usage') or []
-check('记下每次 AI 调用的真实用量和费用', [x['step'] for x in u] == ['看图', '写分镜', '导演提示词·kling', '导演提示词修正·kling', '配乐']
+check('记下每次 AI 调用的真实用量和费用', [x['step'] for x in u] == ['看图', '写分镜', '导演提示词·kling', '导演提示词修正·kling', '配乐', '成片复核']
       and abs(sum(x['usd'] for x in u[:4]) - (0.04 + 0.16 + 0.08 + 0.08)) < 1e-6 and u[4]['usd'] in (0.06, 0.08), str([(x['step'], x['usd']) for x in u]))
 check('每步用对模型：看图 Sonnet、分镜 Fable、导演提示词和修正 Opus', [x['model'] for x in u[:4]] == ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5'],
       str([x['model'] for x in u]))
@@ -108,8 +108,9 @@ from fakes import Resp                               # noqa: E402
 from planner import PlanError                        # noqa: E402
 j, v, ai = run(FakeCompassAI())
 u = j['params'].get('ai_usage') or []
-check('用量分账：Claude 记个人，配乐记 Compass', [x['account'] for x in u] == ['personal'] * 3 + ['compass'], str([(x['step'], x['account']) for x in u]))
-check('Claude 请求全部直连官方', sum(c == 'https://api.anthropic.com/v1/messages' for c in ai.calls) == 3)
+check('用量分账：Claude 记个人，配乐记 Compass', [x['account'] for x in u] == ['personal'] * 3 + ['compass', 'personal'], str([(x['step'], x['account']) for x in u]))
+check('Claude 请求全部直连官方', sum(c == 'https://api.anthropic.com/v1/messages' for c in ai.calls) == 4)
+check('成片做了 AI 复核，模型是 Opus 5.5', j['tasks'][0].get('review', {}).get('verdict') in ('good', 'minor', 'redo') and u[-1]['model'] == 'claude-opus-5-5', str(j['tasks'][0].get('review')))
 def ask(key, replies):
     urls = []
     def post(url, **k):
@@ -127,6 +128,6 @@ check('出错时也没有请求 Compass', all('compass' not in x for x in us))
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
 check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
-check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.03)
+check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.2)
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cut">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#FDFCF8">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AI 视频">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script src="/pwa.js" defer></script>
+<title>MyAIS Studio · 素材库</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Nunito:wght@400;600;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/lib.css">
+<style>
+:root{--ink:#2A3646;--red:#E14B2A;--paper:#FDFCF8;--line:#DCE8DE;--mint:#EAF4EE;--g2:#E9F1EA;--g6:#6E7E93;--g7:#55647A;--shadow:0 2px 10px rgba(42,54,70,.06);--display:'Fredoka','Nunito','Noto Sans SC',sans-serif;--body:'Nunito','Noto Sans SC',sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--body);background:var(--mint);color:var(--ink);font-size:14px;line-height:1.55}
+.wrap{max-width:1080px;margin:0 auto;padding:0 16px 60px}
+.top{position:sticky;top:0;z-index:20;background:var(--paper);border-top:4px solid var(--red);border-bottom:2px solid var(--line);padding-top:env(safe-area-inset-top)}
+.top .in{max-width:1080px;margin:0 auto;display:flex;align-items:center;gap:10px;padding:10px 16px}
+.seal{width:34px;height:34px;border-radius:33%;background:var(--red);color:#fff;display:grid;place-items:center;font-family:var(--display);font-weight:600;font-size:13px;flex:0 0 auto}
+.brand{font-family:var(--display);font-weight:600;font-size:17px;white-space:nowrap}
+.spacer{flex:1}
+.mode{display:flex;background:var(--g2);border-radius:999px;padding:3px}
+.mode a,.mode span{font-family:var(--display);font-size:13px;font-weight:500;padding:5px 12px;border-radius:999px;color:var(--g7);text-decoration:none;white-space:nowrap}
+.mode .on{background:var(--paper);color:var(--ink);box-shadow:var(--shadow)}
+.card{background:var(--paper);border:2px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:16px;margin-top:14px}
+h1{font-family:var(--display);font-size:18px;font-weight:600}
+.sub{color:var(--g6);font-size:12px;margin-bottom:12px}
+@media (max-width:480px){.brand{display:none}}
+</style>
+</head>
+<body>
+<header class="top"><div class="in">
+  <div class="seal">AIS</div><div class="brand">MyAIS Studio</div><div class="spacer"></div>
+  <div class="mode"><a href="simple.html">简单版</a><a href="studio.html">专业版</a><span class="on">素材库</span></div>
+</div></header>
+<main class="wrap"><section class="card">
+  <h1>素材库</h1>
+  <p class="sub">照片、视频、音频的原文件存在家里的 Mac 上，手机看到的是小图。简单版和专业版用的是同一个素材库。</p>
+  <div id="lib"></div>
+</section></main>
+<script src="/lib.js"></script>
+<script>const LIB=MyLib.mount(document.getElementById('lib'),{use:true});</script>
+</body>
+</html>

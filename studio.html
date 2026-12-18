@@ -15,6 +15,7 @@
 <title>MyAIS Studio · AI 视频制作工作台（界面设计稿）</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Nunito:wght@400;600;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/lib.css">
 <style>
 :root{
   --xt-ink:#2A3646; --xt-cinnabar:#E14B2A; --xt-cinnabar-dark:#B23319;
@@ -176,7 +177,7 @@ tr:hover td{background:#fff}
     <div class="lbl"><span>Compass 预算</span><span>$15.14 / $35</span></div>
     <div class="bar"><i style="width:43%"></i></div>
   </div>
-  <div class="modesw"><a href="simple.html">简单版</a><span class="on">专业版</span></div>
+  <div class="modesw"><a href="simple.html">简单版</a><span class="on">专业版</span><a href="library.html">素材库</a></div>
   <button class="btn btn-sub">预览全片</button>
   <button class="btn btn-main">导出 MP4</button>
 </header>
@@ -187,6 +188,7 @@ tr:hover td{background:#fff}
 <!-- ================= 标签 ================= -->
 <div class="tabs">
   <button class="tab on" data-page="work">🎬 镜头工作台</button>
+  <button class="tab" data-page="library">📚 素材库</button>
   <button class="tab" data-page="route">🧭 模型路由（每一步用哪个模型）</button>
   <button class="tab" data-page="human">✋ 人在哪里参与</button>
   <button class="tab" data-page="bench">⚖️ 模型擂台</button>
@@ -238,6 +240,10 @@ tr:hover td{background:#fff}
         <p class="tiny muted" style="margin-top:8px">提交前显示预估费用；同一镜头未查询完任务状态前不能再次提交（防 HTTP 500 后重复扣费）。</p>
       </div>
       <div class="card">
+        <h3>📚 这一镜头的参考素材</h3>
+        <div id="shotRefs"></div>
+      </div>
+      <div class="card">
         <h3>🧾 生成记录</h3>
         <dl class="kv" id="rec"></dl>
       </div>
@@ -261,6 +267,9 @@ tr:hover td{background:#fff}
   </div>
  </div>
 </section>
+
+<!-- ================= 素材库（与简单版共用） ================= -->
+<section class="page" id="library"><div class="sheet"><div id="libBox"></div></div></section>
 
 <!-- ================= 2. 模型路由 ================= -->
 <section class="page" id="route">
@@ -388,6 +397,7 @@ tr:hover td{background:#fff}
  </div>
 </section>
 
+<script src="/lib.js"></script>
 <script>
 /* ---------- 流程步骤 ---------- */
 const steps=[
@@ -398,8 +408,23 @@ document.getElementById('flow').innerHTML=steps.map((s,i)=>
   `${i?'<span class="arrow">›</span>':''}<button class="step ${s[2]}" data-tab="route"><span class="n">${s[2]==='done'?'✓':i+1}</span>${s[0]}${s[1]?' <span class="hand">✋</span>':''}</button>`).join('');
 document.querySelectorAll('.step').forEach(b=>b.onclick=()=>show('route'));
 
+/* ---------- 素材库：和简单版是同一个 ---------- */
+let libUI=null;
+const REFKEY='studio.refs', allRefs=()=>{try{return JSON.parse(localStorage.getItem(REFKEY)||'{}');}catch(e){return {};}};
+const escH=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function shotRefs(s){ // 每个镜头挑的素材记在这台设备的浏览器里，只存编号和名字
+  const box=document.getElementById('shotRefs'), all=allRefs(), xs=all[s.id]||[];
+  const save=v=>{all[s.id]=v;localStorage.setItem(REFKEY,JSON.stringify(all));shotRefs(s);};
+  box.innerHTML=(xs.map((x,i)=>`<div style="display:flex;gap:8px;align-items:center;margin:4px 0"><span class="pill p-grey">${MyLib.KIND[x.kind]||''}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(x.name)}${x.frame==='last'?'（结尾画面）':''}</span><button class="btn-teal pill" data-i="${i}" aria-label="去掉">×</button></div>`).join('')||'<p class="tiny muted">还没有选素材。</p>')
+    +`<button class="btn btn-sub" style="font-size:13px;margin-top:8px" data-add>从素材库选</button><p class="tiny muted" style="margin-top:6px">专业版的生成还没接通，先记下选择；要马上生成请用简单版。</p>`;
+  box.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>save(xs.filter((_,i)=>i!==+b.dataset.i)));
+  box.querySelector('[data-add]').onclick=async()=>{const got=await MyLib.pick({kinds:['image','video','audio','prompt','skill'],max:9,frames:true,title:`给镜头 #${s.id} 选参考素材`});
+    if(got.length) save([...xs.filter(x=>!got.some(g=>g.asset.id===x.id)),...got.map(g=>({id:g.asset.id,name:g.asset.name,kind:g.asset.kind,frame:g.frame}))]);};
+}
+
 /* ---------- 标签切换 ---------- */
 function show(id){
+  if(id==='library'&&!libUI) libUI=MyLib.mount(document.getElementById('libBox'),{use:true});
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.page===id));
   document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id===id));
 }
@@ -549,7 +574,7 @@ function showVersion(s){
 function pick(i){
   const s=shots[i];
   document.querySelectorAll('.shot').forEach(b=>b.classList.toggle('sel',+b.dataset.i===i));
-  showVersion(s);
+  showVersion(s); shotRefs(s);
   document.getElementById('versions').innerHTML=versionCards(s);
   document.getElementById('versions').querySelectorAll('.ver').forEach(b=>b.onclick=()=>{
     if(b.dataset.add){document.getElementById('modelSel')?.focus();return;}

@@ -11,7 +11,8 @@ LIMIT = int(4.4 * 1024 * 1024)
 MAX_PHOTOS = 9
 
 
-def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD):
+def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
+    """images 里可以混放现传的照片（data: 链接）和素材库引用（{asset, frame}）；lib_db 是素材库所在的库，默认同 db。"""
     prompt = (req.get('prompt') or '').strip()
     if not prompt:
         raise ValueError('请先写想法')
@@ -19,9 +20,16 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD):
     if len(images) > MAX_PHOTOS:
         raise ValueError(f'最多 {MAX_PHOTOS} 张照片')
     for u in images:
+        if isinstance(u, dict):
+            continue   # 素材库引用，下面统一检查
         if not (isinstance(u, str) and u.startswith('data:image/') and ',' in u):
             raise ValueError('照片格式不对')
         base64.b64decode(u.split(',', 1)[1], validate=True)
+    from _library import check_refs
+    music, skills = None, []
+    if any(isinstance(u, dict) for u in images) or req.get('music_asset') or req.get('skill_assets'):
+        music, skills = check_refs(lib_db or db, images, req.get('music_asset'), req.get('skill_assets'))
+    images = [{'asset': u['asset'], 'frame': u.get('frame', 'first')} if isinstance(u, dict) else u for u in images]
     tools = [t for t in (req.get('tools') or []) if t in TOOLS]
     if tools == ['kling'] and not images:
         raise ValueError('可灵需要至少 1 张照片')
@@ -29,6 +37,10 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD):
     params = dict(mode='storyboard', duration=dur, sound=sound_of(req), tools=tools,
                   resolution=req.get('resolution') or '1080p', ratio=req.get('ratio') or 'adaptive',
                   count=max(1, min(4, int(req.get('count') or 1))), n_images=len(images), auto=bool(req.get('auto')))
+    if music:
+        params.update(music_asset=music, sound='music')
+    if skills:
+        params['skill_assets'] = skills
     lo, hi = plan_estimate(dict(params, image_count=len(images)))
     if params['auto'] and hi > max_usd:
         raise ValueError(f'预估最高 ${hi} 超过单次上限 ${max_usd}，请降低清晰度、时长或数量')
@@ -54,6 +66,6 @@ class handler(BaseHTTPRequestHandler):
         from _mvqueue import turso_from_env, Blob
         try:
             job = new_plan_job(req, turso_from_env(), Blob(os.environ['BLOB_READ_WRITE_TOKEN']))
-        except (ValueError, KeyError, TypeError) as e:
+        except (ValueError, KeyError, TypeError, LookupError) as e:
             return send(self, 400, {'error': str(e)})
         send(self, 200, job)

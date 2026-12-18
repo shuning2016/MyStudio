@@ -7,7 +7,7 @@
 - 重启时：有任务 ID 的段继续查询；停在 submitting 且没有 ID 的标成 unknown，不重新提交。
 - 照片从云端取走后立即删除云端那份；Mac 本地缓存到任务结束（重启后还能接着提交后面的段），结束即删。
 """
-import base64, json, os, shutil, sys, threading, time, traceback
+import base64, json, os, re, shutil, sys, threading, time, traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -18,6 +18,7 @@ from planner import Planner, PlanError  # noqa: E402
 from _core import confirm_plan  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
+SEG_KEEP_DAYS = 30
 
 
 def http_bytes(u):
@@ -30,7 +31,8 @@ def http_bytes(u):
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
                  poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5,
-                 claude_key=''):
+                 claude_key='', library=None):
+        self.library = library   # maclib.MacLibrary：取素材库里的照片、音乐、skill
         self.retry_s = retry_s
         self.db, self.blob, self.base, self.token = db, blob, base, token
         self.out = Path(outdir); self.out.mkdir(exist_ok=True)
@@ -42,7 +44,20 @@ class Worker:
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
-                             make_music=lambda prompt, sec: self.planner.music(prompt, sec))
+                             make_music=self.make_music)
+
+    def make_music(self, prompt, seconds):
+        if prompt.startswith('asset:'):   # 用素材库里的音乐，不花钱
+            return self._lib().audio(prompt[6:])
+        return self.planner.music(prompt, seconds)
+
+    def _lib(self):
+        if not self.library:
+            raise ValueError('素材库没有启动')
+        return self.library
+
+    def skills_of(self, p):
+        return [self._lib().skill(x['id']) for x in p.get('skill_assets') or []]
 
     # ---------- 数据库 ----------
     def _write(self, sql, args):
@@ -112,9 +127,11 @@ class Worker:
         url = job.get('request_url')
         if url:
             data = json.loads(self.get(url))
+            got = [self._lib().photo(u['asset'], u.get('frame', 'first')) if isinstance(u, dict) else base64.b64decode(u.split(',', 1)[1])
+                   for u in data.get('images', [])]   # 素材库引用在这里换成真正的照片；取不到就报错，不会少一张照片继续做
             d.mkdir(parents=True, exist_ok=True)
-            for i, u in enumerate(data.get('images', [])):
-                (d / f'img{i + 1:02d}.jpg').write_bytes(base64.b64decode(u.split(',', 1)[1]))
+            for i, b in enumerate(got):
+                (d / f'img{i + 1:02d}.jpg').write_bytes(b)
             try:
                 self.blob.delete([url])   # 家庭照片不在云端多留
             except Exception:
@@ -131,6 +148,9 @@ class Worker:
             for d in root.iterdir():
                 if time.time() - d.stat().st_mtime > days * 86400:
                     shutil.rmtree(d, ignore_errors=True)
+        for f in self.out.glob('*_*'):   # 分段和配乐留 30 天，供单段重做；成片不动
+            if re.search(r'_(seg\d+\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
+                f.unlink(missing_ok=True)
 
     def start(self, jid, kind='gen'):
         with self.lock:
@@ -174,11 +194,14 @@ class Worker:
     # ---------- 分镜 ----------
     def make_plan(self, job):
         p = job['params']
-        images = self.fetch_images(job)
+        try:
+            images = self.fetch_images(job); extra = self.skills_of(p)
+        except (ValueError, LookupError) as e:
+            job.update(status='plan_failed', error=str(e)[:200]); self.save_all(job); return
         if images is None:
             job.update(status='plan_failed', error='照片已经不在了，请重新提交'); self.save_all(job); return
         try:
-            sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'))
+            sb = self.planner.storyboard(job['prompt'], images, p['duration'], p.get('tools'), extra)
         except PlanError as e:
             p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
             job.update(status='plan_failed', error=str(e)); self.save_all(job)
@@ -210,15 +233,31 @@ class Worker:
         music = None
         if p.get('sound') == 'music':
             from _core import DEFAULT_MUSIC
-            music = p.get('music') or DEFAULT_MUSIC
+            music = 'asset:' + p['music_asset']['id'] if p.get('music_asset') else p.get('music') or DEFAULT_MUSIC
         self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
                       audio=p.get('audio', True), n_img=p.get('n_images'), music=music)
+        self.review(job, images)
         ok = [t for t in job['tasks'] if t['status'] == 'done']
         job['status'] = 'done' if ok else 'failed'
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()   # 配乐
         self.save_all(job)
         shutil.rmtree(d, ignore_errors=True)
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
+
+    def review(self, job, images):
+        """成片先给用户看，再让 AI 挑毛病；复核失败不影响成片。"""
+        p = job['params']
+        for t in job['tasks']:
+            if t['status'] != 'done' or t.get('review') or not t.get('local') or not Path(t['local']).exists():
+                continue
+            t['reviewing'] = True; self.save(job)
+            try:
+                t['review'] = self.planner.review(t['local'], job['prompt'], p.get('storyboard'), t['segs'], images)
+            except Exception as e:
+                t['review'] = dict(error=str(e)[:200]); self.log('成片复核没做成', job['id'], str(e)[:160])
+            t.pop('reviewing', None)
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
+            self.save_all(job)
 
     def direct(self, job, images):
         """用 skills/ 里的导演 skill 把分镜写成英文提示词，存进每段的 prompt_en（已写过的不重写）。
@@ -237,7 +276,7 @@ class Worker:
                 todo.setdefault(t['tool'], []).append(t)
         for tool, ts in todo.items():
             try:
-                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], images, p.get('sound', 'music'))
+                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], images, p.get('sound', 'music'), self.skills_of(p))
             except Exception as e:
                 for t in ts:
                     t.update(status='failed', error=f'导演提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}')
@@ -269,14 +308,14 @@ class Worker:
             time.sleep(self.poll_s)
 
 
-def from_env(env, base, token, outdir, log=print, claude_key=''):
+def from_env(env, base, token, outdir, log=print, claude_key='', library=None):
     """server.py 用：配置齐全才返回 Worker。"""
     from _mvqueue import turso_from_env, Blob
     db = turso_from_env(env)
     bt = env.get('BLOB_READ_WRITE_TOKEN')
     if not (db and bt and base and token):
         return None
-    return Worker(db, Blob(bt), base, token, outdir, log=log, claude_key=claude_key)
+    return Worker(db, Blob(bt), base, token, outdir, log=log, claude_key=claude_key, library=library)
 
 
 if __name__ == '__main__':

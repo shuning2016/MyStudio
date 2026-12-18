@@ -24,7 +24,7 @@ def check(name, cond, extra=''):
 
 tmp = tempfile.mkdtemp()
 server.TOKEN, server.BASE = 'tok', 'https://compass.test'
-server.LOCAL_DB = LocalDB(':memory:')
+server.LOCAL_DB = LocalDB(':memory:'); server.LIB_DB = server.LOCAL_DB
 server.LOCAL_BLOB = LocalBlob(Path(tmp) / 'req', server.OUTS)
 ai, vid = FakeCompassAI(people=True), FakeVideo()
 get = lambda u: server.LOCAL_BLOB.get(u) if u.startswith('local:') else sample_mp4(2, True)

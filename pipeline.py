@@ -62,6 +62,15 @@ def last_frame(path):
         return out.read_bytes()
 
 
+def frame_at(path, t, edge=1280):
+    """截取第 t 秒的画面（JPEG 字节，最长边 edge）。"""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / 'f.jpg'
+        _run(['-v', 'error', '-ss', f'{max(0, t):.3f}', '-i', str(path), '-frames:v', '1', '-update', '1', '-vf',
+              f"scale='if(gt(iw,ih),min({edge},iw),-2)':'if(gt(iw,ih),-2,min({edge},ih))'", '-q:v', '6', str(out)], timeout=120)
+        return out.read_bytes() if out.exists() else None
+
+
 def stitch(paths, out, audio=True):
     """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。"""
     infos = [probe(p) for p in paths]
@@ -316,14 +325,12 @@ class Pipeline:
         tmp = final.with_name(final.stem + '_tmp.mp4')   # 先写临时文件再改名：成片要么完整、要么不存在
         try:
             if final.exists() and not all(Path(s['local']).exists() for s in segs):
-                for s in segs:   # 上次已拼好、写库前重启了：直接用成片
-                    Path(s['local']).unlink(missing_ok=True)
+                pass   # 上次已拼好、分段文件已清理：直接用成片
             elif len(segs) > 1:
                 t['status'] = 'stitching'
                 stitch([s['local'] for s in segs], tmp, audio=t.get('audio', True))
                 tmp.replace(final)
-                for s in segs:   # 拼好后删掉分段文件，只留成片
-                    Path(s['local']).unlink(missing_ok=True)
+                # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:
                 raw = Path(segs[0]['local'])
                 if not t.get('audio', True) and probe(raw)['audio']:
@@ -363,6 +370,8 @@ class Pipeline:
             if not self.make_music:
                 raise RuntimeError('没有配置配乐生成')
             audio = self.make_music(prompt, longest)
+            keep = Path(mixing[0]['local'])   # 配乐单独留一份：以后换掉某一段重拼时不用再买一首
+            keep.with_name(keep.name.split('_')[0] + f'_music.{audio[1]}').write_bytes(audio[0])
         except Exception as e:
             err = str(e)[:200]
             self.log('配乐失败', err)
