@@ -45,6 +45,13 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - 本机版（server.py）用同一套代码，存储换成 `jobs/local.db` + 本地文件。
 - 测试：`tests/storyboard_test.py`（流程）、`tests/ui_flow_test.py`（真浏览器走一遍）。
 
+## 导演 skill（skills/）
+
+- `skills/` 放的是 Higgsfield 系列导演 skill 原文（Seedance 提示词写法、人物表演、参考图用法、打斗编排、生物造型），**运行时直接读取**，改了文件下次生成就生效。
+- `skillbook.py`：按这一单的内容挑 skill（总用写法；有人物加表演；有照片加参考图用法；提到打斗/怪物再加对应的），并用 HOUSE_RULES 覆盖和我们管线不同的地方（没有 @ 标签、每段独立、无声、真实家庭照片不加人）。
+- 流程里用在两处：写中文分镜时带上写法和表演要点；确认分镜后由 `Planner.compile` 把每段写成英文结构化提示词（每个工具一次），`lint` 按 skill 硬规则检查（英文、正面说法、FOV 档位、首尾帧、时长、长度上限），不合格自动改一次，结果存在每段 `prompt_en`。写不出来就退回简单提示词并在结果上说明。
+- `higgsfield-acting-skill` 是表演方法的旧版，不重复加载。测试：`tests/skills_test.py`。
+
 ## 分段接力（时长达标、照片全用上）
 
 - 规划在 `api/_core.py`（`segments`），执行在 `pipeline.py`（Mac 取件员和本机版共用）。

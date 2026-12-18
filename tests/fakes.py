@@ -22,9 +22,10 @@ class Resp:
 
 class FakeCompassAI:
     """假的对话 + 配乐接口。people=照片里是否有人；music_ok=配乐是否成功；balance=False 模拟余额不足。"""
-    def __init__(self, people=True, music_ok=True, balance=True):
-        self.people, self.music_ok, self.balance = people, music_ok, balance
-        self.calls = []
+    def __init__(self, people=True, music_ok=True, balance=True, direct='ok'):
+        """direct：导演提示词这一步的表现。ok=一次合格；fix=第一次不合格、改一次后合格；fail=返回坏格式。"""
+        self.people, self.music_ok, self.balance, self.direct = people, music_ok, balance, direct
+        self.calls = []; self.texts = []
     def post(self, url, headers=None, json=None, timeout=None):
         self.calls.append(url)
         if not self.balance:
@@ -32,7 +33,21 @@ class FakeCompassAI:
         if url.endswith('/chat/completions'):
             text = json['messages'][0]['content'][0]['text']
             n = sum(1 for c in json['messages'][0]['content'] if c['type'] == 'image_url')
-            if '"photos"' in text:
+            self.texts.append(text)
+            if 'Segments to write' in text:
+                if self.direct == 'fail':
+                    return Resp(200, {'choices': [{'message': {'content': '抱歉，写不出来'}}]})
+                bad = self.direct == 'fix' and 'Fix ONLY these problems' not in text
+                out = {'prompts': {}}
+                for k, dur, last in re.findall(r'- key "(\S+)": (\d+) seconds\..*?Last frame = (image \d+|none)', text):
+                    body = ('SCENE CONTEXT\nA family walks along a river path at golden hour.\n\nACTIVE REFERENCES\n'
+                            'First-frame image = the opening frame: the people, faces, clothes and place, 100% matching the reference.'
+                            + (' Last-frame image = the closing frame the shot lands on.' if last != 'none' else '') +
+                            '\n\nCAMERA\nEye-level 47° tracking shot moving at 3 km/h beside them.\n\nACTION\nThey walk forward together; '
+                            f'END STATE at {dur}s: the frame holds the closing composition.\n\nLIGHTING\nLow sun from camera left, 4000K.\n\n'
+                            'POSITIVE LOCKS\nSame three people, same clothes, clean frame throughout.')
+                    out['prompts'][k] = ('不要回头，do not look back. 50° ' + body) if bad else body
+            elif '"photos"' in text:
                 out = {'photos': [{'i': i + 1, 'caption': f'照片{i + 1}的画面', 'people': self.people} for i in range(n)],
                        'title': '测试', 'style': '温暖胶片感，缓慢推镜', 'music_zh': '温暖钢琴', 'music': 'warm piano'}
             else:

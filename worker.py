@@ -203,6 +203,7 @@ class Worker:
         d = self.cache_dir(job)
         images = self.fetch_images(job)   # 首次从云端取，之后（确认分镜、重启）用 Mac 本地缓存
         job['status'] = 'running'
+        self.direct(job, images)
         music = None
         if p.get('sound') == 'music':
             from _core import DEFAULT_MUSIC
@@ -214,6 +215,38 @@ class Worker:
         self.save(job)
         shutil.rmtree(d, ignore_errors=True)
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
+
+    def direct(self, job, images):
+        """用 skills/ 里的导演 skill 把分镜写成英文提示词，存进每段的 prompt_en（已写过的不重写）。
+        同一工具的几条共用一份；失败就用原来的简单提示词继续，并在结果上说明。"""
+        from _core import seg_keys
+        p = job['params']; sb = p.get('storyboard')
+        if not sb:
+            return
+        todo = {}
+        for t in job['tasks']:
+            if t['status'] in TASK_FINAL or any(x.get('task_id') for x in t['segs']):
+                continue   # 已经开始提交的不动，保证重启后提示词不变
+            for x, k in zip(t['segs'], seg_keys(t['segs'])):
+                x['key'] = k
+            if not all(x.get('prompt_en') for x in t['segs']):
+                todo.setdefault(t['tool'], []).append(t)
+        for tool, ts in todo.items():
+            try:
+                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], images, p.get('sound', 'music'))
+            except Exception as e:
+                for t in ts:
+                    t['warn'] = f'导演提示词没写成，先用简单提示词：{str(e)[:120]}'
+                self.log('导演提示词失败', job['id'], tool, str(e)[:160]); continue
+            for t in ts:
+                for x in t['segs']:
+                    x['prompt_en'] = prompts[x['key']]
+                    if problems.get(x['key']):
+                        x['prompt_lint'] = problems[x['key']]
+                t['skills'] = [d['name'] for d in sb.get('skills') or []]
+            self.log('导演提示词写好', job['id'], tool, f'{len(prompts)} 段', f'{len(problems)} 段仍有小问题' if problems else '全部过检')
+        if todo:
+            self.save(job)
 
     def loop(self, stop=None):
         while not (stop and stop.is_set()):   # 开机时可能还没网：一直试到连上，不能让线程退出

@@ -143,6 +143,8 @@ details.adv>summary::before{content:'＋';color:var(--red)}
 details.adv[open]>summary::before{content:'－'}
 details.adv>summary small{font-family:var(--body);color:var(--g6);font-weight:600;font-size:12px;flex:1;min-width:0}
 details.adv>summary b{white-space:nowrap}
+details.pr{margin-top:6px} details.pr summary{cursor:pointer;font-size:12px;color:var(--t-text)}
+details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;font-size:11px;background:var(--g1);border:2px solid var(--line);border-radius:10px;padding:8px;margin-top:4px;max-height:260px;overflow:auto}
 .linkbtn{color:var(--g7);font-size:13px;text-decoration:underline;font-family:var(--body)}
 @media (max-width:640px){.seg{grid-template-columns:1fr}}
 
@@ -463,6 +465,7 @@ function renderStoryboard(j){
   $('sbBody').innerHTML=`<div class="rec" style="margin-top:8px">${compare?`对比模式：<b>${tools.map(name).join(' + ')}</b> 各出一条（AI 推荐的是 ${name(sb.tool)}）`:`推荐用 <b>${name(sb.tool)}</b>：${esc(sb.reason)}`}</div>
     ${ph?`<div class="chips">${ph}</div>`:''}
     ${sb.style?`<div class="tiny muted">画面风格：${esc(sb.style)}</div>`:''}
+    ${(sb.skills||[]).length?`<div class="tiny muted" style="margin-top:4px">导演 skill：${sb.skills.map(x=>esc(SKN[x.name]||x.name)).join(' · ')}（确认后按它们把分镜写成发给模型的提示词）</div>`:''}
     <div class="segs">${seg}</div>
     ${p.sound==='music'?`<div class="sec music"><h3>配乐 <small>整条一首，可改</small></h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>`:''}
     <div class="bar"><span class="tiny muted" id="sbEst">计算费用…</span><div class="spacer"></div>
@@ -473,6 +476,7 @@ function renderStoryboard(j){
     $('sbGo').textContent=`生成 · 约 ${money(d.total)}`; $('sbGo').disabled=d.total>d.max||!['local','relay'].includes(MODE);
     $('sbGo').onclick=()=>openConfirm('确认生成？',`<tr><th>工具</th><th>实际参数</th><th>预估</th></tr>`+d.plan.map(x=>`<tr><td><b>${x.name}</b> ×${x.count}</td>
        <td>${x.resolution} · ${x.duration}s · ${ratioName(x.ratio)}${x.notes.length?`<div class="tiny" style="color:var(--red-d)">${x.notes.map(esc).join('<br>')}</div>`:''}</td><td>${money(x.usd)}</td></tr>`).join('')
+       +(d.direct_usd?`<tr><td colspan="2">导演提示词（按 skill 写，每个工具一次）</td><td>${money(d.direct_usd)}</td></tr>`:'')
        +(d.music_usd?`<tr><td colspan="2">配乐（整条一首）</td><td>${money(d.music_usd)}</td></tr>`:'')
        +`<tr><td colspan="2"><b>合计</b></td><td><b>${money(d.total)}</b></td></tr>`,()=>confirmPlan(j.id));
   }).catch(()=>{$('sbEst').textContent='';});
@@ -501,9 +505,11 @@ function renderJob(j){
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b><span class="pill ${sc}">${sn}</span></div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`<a class="tiny" href="${t.video}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${MODE==='relay'?'<span class="tiny muted"> · 链接 7 天后失效，请及时下载</span>':''}`:''}
-      ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}
-      ${t.error?`<div class="err">${esc(t.error)}</div>`:''}</div></div>`}).join('');
+      ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
+      ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
+      ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>查看发给模型的提示词${t.skills?.length?'（'+t.skills.map(x=>SKN[x]||x).join(' · ')+'）':''}</summary>${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${x.duration}s${x.prompt_lint?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div><pre>${esc(x.prompt_en||'')}</pre>`).join('')}</details>`:''}</div></div>`}).join('');
 }
+const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型'};
 const HST={plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;

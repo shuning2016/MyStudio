@@ -58,7 +58,7 @@ def drain(w):
 db, blob, vid, ai, w = setup()
 job = new_plan_job({'prompt': '制作二十秒视频，我们三个在鸭川散步', 'images': PHOTOS, 'duration': 20}, db, blob)
 check('提交分镜：状态 plan_queued，照片进 Blob', job['status'] == 'plan_queued' and len(blob.files) == 1)
-check('看分镜前给出价格区间（可灵 / Veo）', job['params']['est_range'] == [3.88, 4.08], str(job['params']['est_range']))
+check('看分镜前给出价格区间（可灵 / Veo）', job['params']['est_range'] == [4.0, 4.2], str(job['params']['est_range']))
 drain(w)
 j = read_job(db, job['id']); sb = j['params'].get('storyboard') or {}
 check('分镜写好：状态 planned', j['status'] == 'planned', j['status'] + ' ' + str(j.get('error')))
@@ -69,7 +69,7 @@ check('分镜阶段没有提交任何视频', vid.calls == [])
 
 # 2 改分镜 → 确认 → 生成（按分镜写提示词、无声生成、统一配乐）
 out = confirm(db, job['id'], {'beats': {'1-2': '我改的：三人回头挥手'}})
-check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 3.88, str(out['params']['est_usd']))
+check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 4.0, str(out['params']['est_usd']))
 try:
     confirm(db, job['id'], {}); check('重复确认被拦截', False)
 except PermissionError:
@@ -77,8 +77,10 @@ except PermissionError:
 drain(w)
 j = read_job(db, job['id']); t = j['tasks'][0]
 check('生成完成', j['status'] == 'done' and t['status'] == 'done', f"{j['status']} {t['status']} {t.get('error')} {t.get('warn')}")
-check('第 1 段提示词用 AI 分镜 + 风格', 'AI 写的分镜 0-1' in vid.calls[0]['prompt'] and '温暖胶片感' in vid.calls[0]['prompt'])
-check('第 2 段提示词用我改写的分镜', '我改的：三人回头挥手' in vid.calls[1]['prompt'])
+req = next(x for x in ai.texts if 'Segments to write' in x)
+check('AI 分镜和风格交给导演 skill 写提示词', 'AI 写的分镜 0-1' in req and '温暖胶片感' in req)
+check('视频模型收到的是按 skill 写的英文提示词', all(c['prompt'].startswith('SCENE CONTEXT') for c in vid.calls))
+check('我改写的分镜进了导演请求', '我改的：三人回头挥手' in req)
 check('视频无声生成（audio=False）', all(c['audio'] is False for c in vid.calls))
 check('成片配上了音乐', t.get('music') == 'ok' and probe(t['local'])['audio'], str(probe(t['local'])))
 check('配乐后才发布（Blob 里是带音乐的成片）', t['video'].startswith('https://blob.test/myvideo/out/'))
@@ -91,7 +93,7 @@ drain(w)
 j = read_job(db, job['id']); t = j['tasks'][0] if j['tasks'] else {}
 check('风景 → 推荐 Veo', j['params']['storyboard']['tool'] == 'veo')
 check('跳过分镜：不用确认直接生成完成', j['status'] == 'done' and t.get('status') == 'done', f"{j['status']} {t.get('error')}")
-check('Veo 10s = 图1→图2 6s + 续接 4s，续接段用续接分镜', [c['n_img'] for c in vid.calls] == [2, 1] and 'tail1' in vid.calls[1]['prompt'])
+check('Veo 10s = 图1→图2 6s + 续接 4s，续接段用续接分镜', [c['n_img'] for c in vid.calls] == [2, 1] and 'key "tail1"' in next(x for x in ai.texts if 'Segments to write' in x))
 check('配乐失败 → 发布无声版并写明原因', not probe(t['local'])['audio'] and '配乐没生成成功' in (t.get('warn') or ''), t.get('warn'))
 
 # 4 Compass 余额不足 → 分镜失败、说清楚、不花钱

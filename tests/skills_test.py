@@ -1,0 +1,90 @@
+"""导演 skill 接入测试：skill 文件被读进请求、按内容挑 skill、提示词检查与自动修正、生成时真的用上。假 Compass，不花钱。
+运行：python3 tests/skills_test.py"""
+import base64, json, os, subprocess, sys, tempfile, time
+from pathlib import Path
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
+import skillbook, worker, _core                  # noqa: E402
+from _mvqueue import LocalDB                      # noqa: E402
+from plan import new_plan_job                     # noqa: E402
+from confirm import confirm                       # noqa: E402
+from job import read_job                          # noqa: E402
+from planner import Planner                       # noqa: E402
+from pipeline import ffmpeg_bin                   # noqa: E402
+from fakes import FakeCompassAI, FakeVideo        # noqa: E402
+from media_fixture import sample_mp4              # noqa: E402
+
+ok = True
+def check(name, cond, extra=''):
+    global ok; ok &= bool(cond); print(('✅' if cond else '❌'), name, extra)
+
+# 1 skill 文件与挑选
+names = skillbook.available()
+check('skills/ 里 6 个 skill 都能读到', len(names) == 6, str(names))
+pk = lambda idea, people=True, n=1: [x[0] for x in skillbook.pick(idea, [{'people': people}] * n, n)]
+check('有人物：写法 + 表演 + 参考图', pk('我们三个在鸭川散步') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS])
+check('风景：不加表演', skillbook.ACTING not in pk('红叶山寺', people=False))
+check('打斗：加动作编排', skillbook.FIGHT in pk('两个人功夫对打'))
+check('怪物：加造型设计', skillbook.CREATURE in pk('一只半海胆的仙子', people=False, n=0))
+check('「踢足球」不误判成打斗', skillbook.FIGHT not in pk('孩子们在草地上踢足球'))
+check('打斗 skill 带上动作词典', 'moves' in skillbook.skill_text(skillbook.FIGHT, 0).lower() and len(skillbook.skill_text(skillbook.FIGHT, 0)) > 20000)
+check('Locations 只取“参考图各管什么”那段', 'Using the location in a video' in skillbook.skill_text(skillbook.LOCATIONS, 2) and len(skillbook.skill_text(skillbook.LOCATIONS, 2)) < 1500)
+check('分镜要点直接取自 skill 原文', 'WRITE THE VISIBLE' in skillbook.beat_guide() and 'acting task' in skillbook.beat_guide().lower())
+
+# 2 检查器
+seg = {'duration': 10, 'first': 0, 'last': 1}
+good = FakeCompassAI()  # 借它的合格模板
+lint = skillbook.lint
+check('检查器：中文、否定、FOV、超时、@ 标签都能查出', len(lint('不要回头 do not 50° 0s to 12s @img ' + 'x' * 90, seg, 'kling')) >= 5)
+check('检查器：漏写首尾帧会提示', any('last-frame' in x for x in lint('First-frame image ok. ' + 'x' * 90, seg, 'kling')))
+check('检查器：可灵超长会提示', any('too long' in x for x in lint('first-frame last-frame ' + 'y' * 3000, seg, 'kling')))
+
+# 3 端到端：分镜 → 确认 → 按 skill 写提示词（第一次不合格、自动修正）→ 生成时用上
+def jpg():
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / 'a.jpg'
+        subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=600x800', '-frames:v', '1', str(f)], check=True)
+        return 'data:image/jpeg;base64,' + base64.b64encode(f.read_bytes()).decode()
+P = jpg()
+
+class Blob:
+    def __init__(s): s.files = {}
+    def put(s, p, d, c, ttl_days=None): s.files['https://b/' + p] = d; return 'https://b/' + p
+    def delete(s, u): pass
+
+def run(ai, prompt='我们三个在鸭川散步，最后回头挥手', n=3, dur=20, tools=None):
+    db, blob, v = LocalDB(':memory:'), Blob(), FakeVideo()
+    w = worker.Worker(db, blob, 'b', 't', tempfile.mkdtemp(), http_get=lambda u: blob.files.get(u) or sample_mp4(2, True),
+                      submit=v.submit, check=v.check, poll_s=0, check_s=0, log=lambda *a: None,
+                      planner=Planner('b', 't', post=ai.post, log=lambda *a: None), retry_s=0)
+    j = new_plan_job({'prompt': prompt, 'images': [P] * n, 'duration': dur, 'tools': tools or []}, db, blob)
+    def drain():
+        w.tick()
+        for _ in range(600):
+            if not w.active: return
+            time.sleep(.02)
+    drain(); confirm(db, j['id'], {'beats': {'1-2': '我改的：三人在桥上回头挥手'}}); drain()
+    return read_job(db, j['id']), v, ai
+
+j, v, ai = run(FakeCompassAI(direct='fix'))
+t = j['tasks'][0]
+check('生成完成', j['status'] == 'done', f"{j['status']} {t.get('error')} {t.get('warn')}")
+req = next(x for x in ai.texts if 'Segments to write' in x)
+check('写提示词的请求里带着 skill 原文（Prompt Writer + 表演）', 'WRITE THE VISIBLE' in req and 'ACTING TASK' in req and '<skill name="higgsfield-acting-director">' in req)
+check('请求里带着我们的规则（无 @ 标签、只写本段、无声）', 'never write @tags' in req and 'sealed document' in req and 'omit the AUDIO block' in req)
+check('请求里带着用户改写的分镜', '我改的：三人在桥上回头挥手' in req)
+check('第一次不合格 → 按问题清单自动修正一次', sum('Fix ONLY these problems' in x for x in ai.texts) == 1)
+check('发给视频模型的是修正后的英文提示词', all(c['prompt'].startswith('SCENE CONTEXT') and '不要' not in c['prompt'] for c in v.calls), v.calls[0]['prompt'][:60])
+check('提示词存在每段上，修正后全部过检', all(s.get('prompt_en') and not s.get('prompt_lint') for s in t['segs']))
+check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS], str(t.get('skills')))
+check('不再附“整体想法仅作背景”', all('整体想法' not in c['prompt'] for c in v.calls))
+
+j, v, ai = run(FakeCompassAI(direct='fail'))
+t = j['tasks'][0]
+check('导演提示词写不出 → 用简单提示词继续，并说明', j['status'] == 'done' and '导演提示词没写成' in (t.get('warn') or '') and '我改的' in v.calls[1]['prompt'], t.get('warn'))
+
+j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
+check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
+check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.0)
+
+print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

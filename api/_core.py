@@ -21,7 +21,8 @@ RATIO_VAL = {'adaptive': None, '9:16': 9 / 16, '3:4': 3 / 4, '1:1': 1, '4:3': 4 
 MAX_JOB_USD_DEFAULT = 30.0
 MAX_TOTAL_S = 60   # 单条视频的总时长上限（分段接力后拼接）
 MUSIC_USD = 0.08   # Lyria 3 Pro 一首（第三方标价 $0.06–0.08，待 Compass 账单核对）
-PLAN_USD = 0.05    # 看图 + 写分镜两次 LLM 调用（估）
+PLAN_USD = 0.10    # 看图 + 写分镜两次 LLM 调用（带导演 skill 原文，估）
+DIRECT_USD = 0.12  # 每个工具一次：按导演 skill 把分镜写成英文提示词（带照片，估）
 SOUNDS = ('music', 'silent', 'native')   # 配乐（默认）/ 无声 / 各模型原生声音（分段时接缝会跳，只留兼容）
 
 _CN = {'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
@@ -212,7 +213,7 @@ def make_tasks(p, storyboard=None):
 def job_total(p):
     """一次生成的预估合计：各工具费用 + 配乐（整单一首，几个工具共用）。"""
     music = MUSIC_USD if p and p[0].get('sound') == 'music' else 0
-    return round(sum(x['usd'] for x in p) + music, 2), music
+    return round(sum(x['usd'] for x in p) + music + DIRECT_USD * len(p), 2), music
 
 
 DEFAULT_MUSIC = 'warm, gentle cinematic instrumental, soft piano and strings, slow tempo'
@@ -265,4 +266,4 @@ def estimate(req, max_usd=MAX_JOB_USD_DEFAULT):
                 'plan_usd': PLAN_USD, 'max': max_usd}
     p = plan(req)
     total, music = job_total(p)
-    return {'plan': p, 'total': total, 'music_usd': music, 'plan_usd': PLAN_USD, 'max': max_usd}
+    return {'plan': p, 'total': total, 'music_usd': music, 'direct_usd': round(DIRECT_USD * len(p), 2), 'plan_usd': PLAN_USD, 'max': max_usd}

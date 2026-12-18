@@ -108,7 +108,9 @@ def nearest_ratio(img):
 
 
 def segment_prompt(prompt, segs, s, style=None):
-    """有分镜时：风格 + 本段分镜（整体想法只作背景）；没有分镜时：整体故事 + 本段的位置。"""
+    """优先用导演 skill 写好的英文提示词（prompt_en）；没有时：风格 + 本段分镜，或整体故事 + 本段的位置。"""
+    if s.get('prompt_en'):
+        return s['prompt_en']
     base = strip_duration_words(prompt) or prompt
     k = len(segs)
     beat = s.get('beat')
@@ -116,7 +118,7 @@ def segment_prompt(prompt, segs, s, style=None):
         txt = (f'画面风格：{strip_duration_words(style)}\n' if style else '') + f'本段画面：{strip_duration_words(beat)}'
         if k > 1:
             txt += ('\n画面紧接上一段的最后一个画面开始。' if s['first'] == 'prev' else '') + '动作和画风与前后段保持连贯。'
-        return txt + f'\n（整体想法仅作背景：{base}）'
+        return txt
     if k == 1:
         return base
     start = sum(x['duration'] for x in segs[:s['i']])
@@ -275,7 +277,7 @@ class Pipeline:
             if time.time() - (s.get('submitted_at') or time.time()) > SEG_TIMEOUT_S:
                 s.update(status='unknown', error='生成超过 90 分钟仍未完成，请到 Compass 核对')
                 return True
-            s['check_errors'] = 0; t.pop('warn', None)
+            s['check_errors'] = 0; t.pop('warn_retry', None)
             return False
         s['usd_actual'] = r.get('usd')
         if r['status'] == 'failed':
@@ -291,7 +293,7 @@ class Pipeline:
             part.replace(local)
         except Exception as e:
             return self._trouble(t, s, '下载视频', e)
-        s['check_errors'] = 0; t.pop('warn', None)
+        s['check_errors'] = 0; t.pop('warn_retry', None)
         s.update(status='done', local=str(local), src=r['video_url'], finished_at=time.time(), error=None)
         return True
 
@@ -302,7 +304,7 @@ class Pipeline:
             s.update(status='unknown', error=f'{what}连续 24 小时出错，请到 Compass 核对：{str(e)[:120]}')
             return True
         if n in (3, 21):
-            t['warn'] = f'{what}暂时出错，正在自动重试（视频已提交，不会重复扣费）'
+            t['warn_retry'] = f'{what}暂时出错，正在自动重试（视频已提交，不会重复扣费）'
             self.log(what + '出错', s.get('task_id'), str(e)[:160])
             return True
         return False

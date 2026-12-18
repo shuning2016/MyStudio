@@ -8,3 +8,4 @@ worker.py
 pipeline.py
 tests/
 planner.py
+skills/

@@ -12,6 +12,7 @@ import base64, io, json, re
 import requests
 
 from _compass import balance_msg
+import skillbook
 from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_words
 
 CHAT_MODEL = 'claude-fable-5-2'          # 看图和写中文分镜（Anthropic 最好的）
@@ -89,7 +90,9 @@ class Planner:
 下面按顺序给你 {n} 张照片（图片1…图片{n}）。{"没有照片，只按文字想法。" if not n else ""}
 请只输出一个 JSON 对象，不要其他文字：
 {{
-  "photos": [{{"i": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "people_count": 2, "clear_faces": true}}],
+  "photos": [{{"i": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "people_count": 2, "clear_faces": true,
+              "composition": "English, visible facts only: who stands where (left/right from camera), facing and gaze, shot size, camera height",
+              "light": "English: light source and direction, white balance in Kelvin, time of day"}}],
   "title": "不超过 12 个字的标题",
   "style": "全片统一的画面风格一句话（画风、光线、色调、镜头运动），尊重用户想法里的风格要求，不写时长",
   "music_zh": "配乐一句中文（情绪、乐器、速度），纯音乐不要人声",
@@ -106,6 +109,7 @@ class Planner:
             raise PlanError(f'AI 只看懂了 {len(photos)}/{n} 张照片，请重试')
         for i, ph in enumerate(photos):
             ph['i'] = i + 1
+            ph['composition'] = str(ph.get('composition') or '')[:400]; ph['light'] = str(ph.get('light') or '')[:200]
             ph['people'] = bool(ph.get('people'))
             if sizes[i]:
                 w, h = sizes[i]; ph['orientation'] = '竖' if h > w * 1.05 else '横' if w > h * 1.05 else '方'
@@ -123,8 +127,14 @@ class Planner:
 {caps}
 全片风格：{info.get("style", "")}
 
-视频按下面的段落依次生成再拼接，每段的首尾画面已经由照片锁定。请为每段写一句分镜：这一段画面里发生什么动作、镜头怎么动，
-要把用户想法里的情节按顺序分配到对应段落，前后衔接自然。只写画面，不写秒数，不加人、不编造经历，每句 20–60 字。
+视频按下面的段落依次生成再拼接，每段的首尾画面已经由照片锁定。请为每段写一句中文分镜，给家长看、可以改。
+按下面导演 skill 的要点写：只写看得见的（谁在哪、做什么动作、镜头怎么动），按“原因 → 结果”写动作，写清这一段最后停在什么画面；
+有人物时给他们一件正在做的事（不写“开心”“感动”这类情绪词）；只用正面说法。
+要把用户想法里的情节按顺序分配到对应段落，前后衔接自然。不写秒数，不加人、不编造经历，每句 30–80 字。
+
+<导演 skill 要点（原文）>
+{skillbook.beat_guide()}
+</导演 skill 要点>
 段落：
 {lines}
 只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}}}，键必须和上面完全一致。'''
@@ -161,8 +171,66 @@ class Planner:
                     desc[k] = f'从图片{s["first"] + 1}的画面过渡到图片{s["last"] + 1}的画面'
                 keys.append(k)
         beats = self.write_beats(idea, info, [(k, desc[k]) for k in keys])
+        picked = skillbook.pick(idea, info['photos'], n)
         return dict(info, tool=rec, reason=reason, tools=chosen, beats=beats, keys=keys, key_desc=desc,
-                    segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))], model=CHAT_MODEL)
+                    segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))], model=CHAT_MODEL,
+                    skills=[dict(name=k, why=w) for k, w in picked])
+
+    # ---- 3b 转成模型提示词（确认分镜后、生成前）----
+    def compile(self, idea, sb, tool, segs, images, sound='music'):
+        """按 skills/ 里的导演 skill，把（用户确认过的）中文分镜写成发给视频模型的英文提示词。
+        返回 ({段落键: 提示词}, {段落键: 仍未解决的问题})。一次调用写完这个工具的所有段落，保证人物、光线前后一致。"""
+        photos = sb.get('photos') or []
+        picked = skillbook.pick(idea, photos, len(images or []))
+        lines = []
+        for s in segs:
+            k = s.get('key')
+            first = f'image {s["first"] + 1}' if isinstance(s['first'], int) else ('last frame of the previous segment' if s['first'] == 'prev' else 'none (text only)')
+            last = f'image {s["last"] + 1}' if s.get('last') is not None else 'none (free ending)'
+            lines.append(f'- key "{k}": {s["duration"]} seconds. First frame = {first}. Last frame = {last}. '
+                         f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}')
+        caps = '\n'.join(f'image {p["i"]}: {p.get("caption", "")} | composition: {p.get("composition", "")} | light: {p.get("light", "")}'
+                          for p in photos) or '(no photos)'
+        ask = f'''You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.
+
+{skillbook.bundle(picked, len(images or []))}
+
+{skillbook.house_rules(tool, sound)}
+
+The user's idea (Chinese): {idea}
+Overall look agreed with the user: {sb.get("style", "")}
+Photos, in order (attached below):
+{caps}
+
+Segments to write (each one becomes its own generation; keep people, wardrobe, light and screen direction consistent from one to the next):
+{chr(10).join(lines)}'''
+        content = [{'type': 'text', 'text': ask}]
+        for b in images or []:
+            content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})
+        keys = [s.get('key') for s in segs]
+        prompts = self._prompts(self.chat(content, max_tokens=8000), keys)
+        problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
+        problems = {k: v for k, v in problems.items() if v}
+        if problems:   # 不合格的段落让模型按问题清单改一次
+            fix = ask + '\n\nYour previous prompts:\n' + json.dumps(prompts, ensure_ascii=False) + \
+                '\n\nFix ONLY these problems and return the full JSON again:\n' + \
+                '\n'.join(f'- {k}: ' + '; '.join(v) for k, v in problems.items())
+            try:
+                prompts.update({k: v for k, v in self._prompts(self.chat([{'type': 'text', 'text': fix}] + content[1:], max_tokens=8000), keys).items() if v})
+            except PlanError as e:
+                self.log('提示词修正失败，用第一版', str(e))
+            problems = {s['key']: skillbook.lint(prompts.get(s['key']), s, tool) for s in segs}
+            problems = {k: v for k, v in problems.items() if v}
+        return prompts, problems
+
+    @staticmethod
+    def _prompts(text, keys):
+        d = parse_json(text)
+        got = {str(k): str(v).strip() for k, v in (d.get('prompts') or {}).items() if str(v).strip()}
+        missing = [k for k in keys if k not in got]
+        if missing:
+            raise PlanError(f'导演提示词少了 {len(missing)} 段')
+        return got
 
     # ---- 4 配乐 ----
     def music(self, prompt, seconds):
