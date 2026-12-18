@@ -239,6 +239,7 @@ const TOOLS={
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
+const IS_LOCAL=['127.0.0.1','localhost'].includes(location.hostname);
 let MODE='offline'; let WORKER=null; // local=本机 · relay=手机交给 Mac · preview=只能看 · nokey=本机没配密钥
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -513,7 +514,8 @@ async function loadHistory(){
 }
 
 const BANNER={
-  offline:'没有连上服务，现在只能看界面。请在终端运行 <code>python3 server.py</code>，然后打开 <code>http://127.0.0.1:8790/</code>',
+  offline:IS_LOCAL?'没有连上本机服务，现在只能看界面。请在终端运行 <code>python3 server.py</code>，页面会自动重连。 <button class="pill p-teal" id="retryBtn">立即重试</button>'
+    :'暂时连不上服务器（可能是网络不好），正在自动重试… 照片和文字不会丢。 <button class="pill p-teal" id="retryBtn">立即重试</button>',
   preview:'这是<b>在线预览</b>：可以试界面和预估费用，但<b>不能生成视频</b>。 <button class="pill p-teal" id="demoBtn" style="margin-left:6px">放入示例照片</button>',
   relay:'',
   nokey:'本机服务已启动，但还没配置 Compass：在 <code>.env.local</code> 里写好 <code>COMPASS_BASE_URL</code> 和 <code>COMPASS_AUTH_TOKEN</code> 后重启 <code>server.py</code>。',
@@ -522,20 +524,36 @@ function setMode(m){MODE=m;const b=$('offline');
   b.innerHTML=m==='relay'&&WORKER===false?'⚠ 家里的 Mac 现在不在线：可以先提交，任务会排队，等 Mac 开机并连上公司网络后自动开始（那时才扣费）。':(BANNER[m]||'');
   b.hidden=(m==='local'||m==='relay')&&!(m==='relay'&&WORKER===false);
   if($('demoBtn')) $('demoBtn').onclick=loadDemo;
+  if($('retryBtn')) $('retryBtn').onclick=()=>connect(1);
   const can=m==='local'||m==='relay'; $('ok').disabled=!can; update();}
 async function loadDemo(){ // 插画示例图，不含任何真实照片
   S.photos=[];for(const i of [1,2,3]){const b=await (await fetch(`samples/sample${i}.svg`)).blob();S.photos.push(await shrink(new File([b],`s${i}.svg`,{type:'image/svg+xml'})));}
   $('prompt').value='二十秒，保持画风，三幅图转景自然：从清晨的河边小路，走到红叶山寺，最后看到海边日落。';S.dur=20;S.ratio='3:4';lastSeen={dur:20,mute:false};renderPhotos();renderAll();
 }
 renderPhotos(); renderAll();
-(async()=>{
-  if(!ONLINE){setMode('offline');return;}
-  try{const d=await (await fetch('/api/tools')).json();WORKER=d.worker_online;setMode(d.mode||'preview');}catch(e){ONLINE=false;setMode('offline');return;}
+/* 连接服务：失败不卡死——自动重试（1s/2s/4s，之后每 15 秒），网络恢复时立刻重连 */
+let connected=false, retryT=null;
+async function fetchTools(){
+  for(const wait of [0,1000,2000,4000]){
+    if(wait) await new Promise(r=>setTimeout(r,wait));
+    try{const r=await fetch('/api/tools',{cache:'no-store'});if(r.ok)return await r.json();}catch(e){}
+  }
+  return null;
+}
+async function connect(manual){
+  clearTimeout(retryT);
+  if(!location.protocol.startsWith('http')){ONLINE=false;setMode('offline');return;}
+  const d=await fetchTools();
+  if(!d){ONLINE=false;setMode('offline');retryT=setTimeout(connect,15000);return;}
+  ONLINE=true; WORKER=d.worker_online; setMode(d.mode||'preview');
+  if(connected&&!manual) return; connected=true;
   loadHistory();
-  const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json().catch(()=>[]);
-  const last=js.find(j=>![ 'done','failed','plan_failed'].includes(j.status)); if(last) watch(last.id);
-  if(new URLSearchParams(location.search).has('demo')) loadDemo();
-})();
+  try{const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();
+    const last=js.find(j=>!['done','failed','plan_failed'].includes(j.status)); if(last) watch(last.id);}catch(e){}
+}
+addEventListener('online',()=>{if(!ONLINE)connect();});
+connect();
+if(new URLSearchParams(location.search).has('demo')) loadDemo();
 </script>
 </body>
 </html>
