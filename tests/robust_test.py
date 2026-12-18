@@ -157,4 +157,23 @@ def boot():
     time.sleep(.5); alive = th.is_alive(); stop.set(); return alive
 check('开机时没网：取件员不会退出，网络好了继续', boot)
 
+# Seedance 用首尾帧时只收 ratio=adaptive（2026-12-18 线上被拒 InvalidParameter.TaskTypeConstraint）
+import base64 as _b64, subprocess as _sp
+from pipeline import ffmpeg_bin as _ff
+with tempfile.TemporaryDirectory() as _td:
+    _f = os.path.join(_td, 'a.jpg'); _sp.run([_ff(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=1080x1920', '-frames:v', '1', _f], check=True)
+    _img = open(_f, 'rb').read()
+_sent = {}
+class _R:
+    status_code = 200; text = '{}'
+    def json(self): return {'id': 'x'}
+_orig = _compass.requests.post
+_compass.requests.post = lambda url, **k: (_sent.update(k['json']), _R())[1]
+try:
+    _compass.submit('b', 't', dict(tool='seedance', ratio='3:4', duration=8, resolution='720p', audio=False), 'p', '3:4', [_img, _img])
+finally:
+    _compass.requests.post = _orig
+_w, _h = _compass.image_size(_b64.b64decode(_sent['content'][1]['image_url']['url'].split(',')[1]))
+check('Seedance 首尾帧：比例发 adaptive，照片先裁成 3:4', _sent['ratio'] == 'adaptive' and (_w, _h) == (1080, 1440), f"{_sent['ratio']} {_w}x{_h}")
+
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

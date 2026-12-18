@@ -66,6 +66,11 @@ def submit(base, token, task, prompt, ratio_req, images):
         key = 'id'
     elif t == 'seedance':
         content = [dict(type='text', text=prompt)]
+        if 0 < len(images) <= 2:   # 用首（尾）帧时 Seedance 只收 ratio=adaptive（画幅跟首帧走），要别的比例就先把照片裁好
+            v = RATIO_VAL.get(ratio_req) or RATIO_VAL.get(ratio)
+            if v:
+                images = [crop_to(d, v) for d in images]
+            ratio = 'adaptive'
         if len(images) == 1:
             content.append(dict(type='image_url', image_url={'url': url(images[0])}, role='first_frame'))
         elif len(images) == 2:
