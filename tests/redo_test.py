@@ -10,7 +10,7 @@ from confirm import confirm                   # noqa: E402
 from job import read_job                      # noqa: E402
 import worker, _redo                          # noqa: E402
 from planner import Planner                   # noqa: E402
-from pipeline import probe, ffmpeg_bin        # noqa: E402
+from pipeline import framed, probe, ffmpeg_bin        # noqa: E402
 from media_fixture import sample_mp4          # noqa: E402
 from fakes import FakeCompassAI, FakeVideo    # noqa: E402
 
@@ -103,9 +103,9 @@ drain(w)
 j = read_job(db, jid); t = j['tasks'][0]; s0 = t['segs'][0]
 sub = vid.full[n0:]
 check('只提交了 1 次视频', len(sub) == 1, str(len(sub)))
-check('原照片留在 Mac 上，第一段开头用原照片而不是视频截图', sub[0]['images'][0] == (Path(w.out) / f'{jid}_photo1.jpg').read_bytes() and (Path(w.out) / f'{jid}_photo3.jpg').is_file())
+check('原照片留在 Mac 上，第一段开头用原照片（裁成成片的画幅）而不是视频截图', sub[0]['images'][0] == framed((Path(w.out) / f'{jid}_photo1.jpg').read_bytes(), 4 / 3) and (Path(w.out) / f'{jid}_photo3.jpg').is_file())
 check('首帧 + 末帧都锁住（末帧 = 第 2 段开头）', len(sub[0]['images']) == 2 and sub[0]['task']['seg'] == 0 and sub[0]['task']['audio'] is False)
-check('导演提示词带上了修改要求', any('三个人要一起回头挥手' in x for x in ai.texts if 'Segments to write' in x))
+check('导演提示词带上了修改要求', any('三个人要一起回头挥手' in x for x in ai.texts if '<old_prompt>' in x))
 check('新版本完成并自动选用', j['status'] == 'done' and s0['pick'] == 1 and s0['takes'][1]['status'] == 'done' and Path(s0['takes'][1]['local']).is_file(),
       str(s0['takes'][1]))
 check('成片换成新拼的，长度 = 各段之和', t['video'] != old_video and abs(t['actual_duration'] - sum(_redo.seg_len(s) for s in t['segs'])) < 0.4,

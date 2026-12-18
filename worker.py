@@ -304,7 +304,8 @@ class Worker:
             from _core import DEFAULT_MUSIC
             music = 'asset:' + p['music_asset']['id'] if p.get('music_asset') else p.get('music') or DEFAULT_MUSIC
         self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
-                      audio=p.get('audio', True), n_img=p.get('n_images'), music=music)
+                      audio=p.get('audio', True), n_img=p.get('n_images'), music=music,
+                      photos=(p.get('storyboard') or {}).get('photos'))
         self.review(job, images)
         ok = [t for t in job['tasks'] if t['status'] == 'done']
         job['status'] = 'done' if ok else 'failed'
@@ -378,7 +379,10 @@ class Worker:
                 todo.setdefault(t['tool'], []).append(t)
         for tool, ts in todo.items():
             try:
-                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], images, p.get('sound', 'music'), self.skills_of(p))
+                from pipeline import framed, target_ratio   # 给导演看的就是真正发出去的那张（裁好的），不然它不知道谁不在画面里
+                ph = sb.get('photos') or []; v = target_ratio(ts[0], p.get('ratio', 'adaptive'))
+                seen = [framed(b, v, ph[i] if i < len(ph) else None) for i, b in enumerate(images or [])]
+                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], seen, p.get('sound', 'music'), self.skills_of(p))
             except Exception as e:
                 for t in ts:
                     t.update(status='failed', error=f'导演提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}')

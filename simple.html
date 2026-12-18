@@ -167,6 +167,9 @@ details.pr pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;fon
 .rv input[type=checkbox]:checked,#rdDlg input[type=checkbox]:checked{background:var(--red);border-color:var(--red)}
 .rv input[type=checkbox]:checked::after,#rdDlg input[type=checkbox]:checked::after{content:'✓';color:#fff;font-size:13px}
 .rv textarea{min-height:170px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.5;margin-top:4px}
+.tri{background:#fff;border:2px solid var(--line);border-radius:12px;padding:8px 10px;margin-top:8px}.tri .q{font-weight:800}.tri .why{color:var(--g7);margin-top:2px}
+.tri .ed{border-top:2px solid var(--g1);margin-top:8px;padding-top:6px}.tri .ed b{display:block;margin-bottom:4px}.tri .ed p{margin:4px 0;line-height:1.5;overflow-wrap:anywhere}.tri del{background:var(--c-soft);color:var(--red-d);text-decoration:line-through;border-radius:4px;padding:1px 3px}.tri ins{background:#CFE8E3;text-decoration:none;border-radius:4px;padding:1px 3px}
+.route{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px}.route span{flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
 .mine{border-top:2px solid var(--g1);margin-top:6px;padding-top:6px}
 .addiss{border:2px dashed var(--teal);border-radius:12px;background:#fff;padding:8px 10px;margin-top:6px}
 .addiss select,.addiss input{border:2px solid var(--line);border-radius:10px;padding:6px 8px;font-size:15px;font-family:var(--body);color:var(--ink);background:#fff}
@@ -1025,13 +1028,23 @@ function openRedo(j,ti,segs,saved=null){
   $('rdGo').onclick=go('redo');$('rdWrite').onclick=go('prompts');
   draw();quote();$('rdDlg').showModal();
 }
+/* 每条问题：AI 判断的原因 → 原句 → 新句 */
+const CAUSE={prompt:['已改提示词','p-teal'],too_much:['动作太多，已删减','p-teal'],image:['改文字没用','p-red'],not_real:['可能是 AI 看错了','p-grey']};
+function triHtml(it,fx){
+  const fixed=it.triage.filter(q=>q.edits.length).length, useless=!fixed&&!fx.ratio_changed;
+  return `<div class="muted">${it.triage.length} 条问题，改了 ${fixed} 条；没点到的句子一字未动。</div>${useless?'<div class="warn">这几条改文字都解决不了，现在重新生成多半还是一样，建议先按下面说的处理。</div>':''}
+    ${it.triage.map(q=>{const[n,c]=CAUSE[q.cause]||['没判断出来','p-grey'];return `<div class="tri"><div class="q">${q.at!=null?`${+q.at} 秒：`:''}${esc(q.desc)}</div><span class="pill ${q.cause==='image'&&fx.ratio_changed?'p-teal':c}">${q.cause==='image'&&fx.ratio_changed?'靠换画幅解决':n}</span>
+      ${q.why?`<div class="why">依据：${esc(q.why)}</div>`:''}${q.todo?`<div class="why"><b>${fx.ratio_changed?'说明':'该怎么办'}：</b>${esc(q.todo)}</div>`:''}
+      ${q.edits.map(e=>`<div class="ed"><b>${esc(e.zh)}</b><p><del>${esc(e.old)}</del></p><p><ins>${esc(e.new)}</ins></p></div>`).join('')}</div>`;}).join('')}
+    ${it.missed?.length?'<div class="warn">有的地方自动检查没通过，生成前请看一眼提示词。</div>':''}`;
+}
 /* 按问题重写好的提示词：看一眼、可改，再重做 */
 function fixHtml(j,t,ti){
   const x=t.fix;if(!x)return '';
   if(x.status==='failed')return `<div class="warn">${esc(x.error||'新提示词没写成')} <button class="linkbtn tiny" data-fixdrop="${ti}">知道了</button></div>`;
-  if(x.status!=='ready')return `<div class="rv tiny"><b>AI 正在按你选的问题重写提示词…</b> 每段约 1–2 分钟，写好后给你看，还不会重做视频。</div>`;
-  return `<div class="rv tiny" data-fix="${ti}"><b style="font-size:14px">新提示词</b> <span class="pill p-teal">${esc(x.name)}</span><div class="muted">视频尚未重做，可继续编辑。</div><div class="key"><ins>新加的</ins><del>删掉的</del></div>${skillsHtml(x.skills_used)}
-    ${x.items.map(it=>`<div style="margin-top:8px"><b>第 ${it.seg+1} 段 · ${it.dur} 秒</b><div class="fix" style="white-space:pre-line">${esc(it.note)}</div><div data-dfbox="${it.seg}">${diffHtml(it.old??promptOf(t.segs[it.seg]),it.prompt)}</div><textarea data-fixp="${it.seg}" hidden>${esc(it.prompt)}</textarea>
+  if(x.status!=='ready')return `<div class="rv tiny"><b>AI 正在逐条核对问题、改提示词…</b> 每段约 1–2 分钟，写好后给你看，还不会重做视频。</div>`;
+  return `<div class="rv tiny" data-fix="${ti}"><b style="font-size:14px">新提示词</b> <span class="pill p-teal">${esc(x.name)}</span><div class="muted">视频尚未重做，可继续编辑。</div>${x.ratio_note?`<div class="${x.ratio_changed?'hint':'warn'}">${esc(x.ratio_note)}</div>`:''}${x.items.some(i=>i.triage)?'':'<div class="key"><ins>新加的</ins><del>删掉的</del></div>'}${skillsHtml(x.skills_used)}
+    ${x.items.map(it=>`<div style="margin-top:8px"><b>第 ${it.seg+1} 段 · ${it.dur} 秒</b>${it.triage?triHtml(it,x):`<div class="fix" style="white-space:pre-line">${esc(it.note)}</div>`}${it.triage?`<details class="pr"><summary>在整份提示词里看改动</summary>`:''}<div data-dfbox="${it.seg}">${diffHtml(it.old??promptOf(t.segs[it.seg]),it.prompt)}</div>${it.triage?'</details>':''}<textarea data-fixp="${it.seg}" hidden>${esc(it.prompt)}</textarea>
       <button class="linkbtn tiny" data-fixedit="${it.seg}">编辑提示词</button></div>`).join('')}
     <div class="muted" data-fixq style="margin-top:6px">计算费用…</div>
     <div class="bar"><button class="btn btn-main btn-s" data-fixgo disabled>用新提示词生成视频</button><button class="linkbtn tiny" data-fixdrop="${ti}">放弃修改</button></div></div>`;
@@ -1157,13 +1170,13 @@ function reviewHtml(j,t,ti){
   if(t.status!=='done'||!(t.segs||[]).length) return '';
   const r=t.review, iss=allIss(t), ai=iss.filter(x=>!x.mine), my=iss.filter(x=>x.mine), busy=RB(j);
   const[n,c]=VD[r?.verdict]||VD.minor;
-  const li=x=>`<li><label><input type="checkbox" data-iss="${ti},${x.k}" ${picks(j,ti).has(x.k)?'checked':''}><span style="flex:1"><b>第 ${x.seg} 段 ${x.t!=null?x.t+' 秒':'整段'}</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}${x.used?` <span class="pill p-grey">已交给版本${+x.used}</span>`:''}${x.fix?`<span class="fix" style="display:block">改法：${esc(x.fix)}</span>`:''}</span>${x.mine&&!busy?`<button class="linkbtn tiny" data-deliss="${ti},${x.k}">删掉</button>`:''}</label></li>`;
+  const li=x=>`<li><label><input type="checkbox" data-iss="${ti},${x.k}" ${picks(j,ti).has(x.k)?'checked':''}><span style="flex:1"><b>第 ${x.seg} 段 ${x.t!=null?x.t+' 秒':'整段'}</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}${x.used?` <span class="pill p-grey">已交给版本${+x.used}</span>`:''}${x.fix?`<span class="fix" style="display:block">改法：${esc(x.fix)}</span>`:''}${x.frames?.length?`<span class="muted" style="display:block">依据：${x.frames.join('、')} 秒的画面</span>`:''}</span>${x.mine&&!busy?`<button class="linkbtn tiny" data-deliss="${ti},${x.k}">删掉</button>`:''}</label></li>`;
   return `<div class="rv tiny">${!r?'<b>哪里要改</b>':r.error?`<b>AI 复核</b> <span class="muted">没做成：${esc(r.error)}（不影响视频）</span>`:`<b>AI 复核</b> <span class="pill ${c}">${n}</span><div>${esc(r.summary)}</div>`}
     ${ai.length?`<details class="pr" ${r.verdict==='redo'||my.length||picks(j,ti).size?'open':''}><summary>选择要修改的问题（${ai.length}）</summary><ul class="ck">${ai.map(li).join('')}</ul></details>`:''}
     ${my.length?`<div class="mine"><b>我看出的问题</b><ul class="ck">${my.map(li).join('')}</ul></div>`:''}
     <div data-issform="${ti}"></div>
     <div class="bar" style="margin-top:6px"><button class="btn btn-sub btn-s" data-addiss="${ti}" ${busy?'disabled':''}>＋ 添加问题</button>${iss.length?`<button class="btn btn-main btn-s" data-fixopen="${ti}" disabled>勾选要改的问题</button>`:''}</div>
-    ${r&&!r.error?'<div class="muted" style="margin-top:6px">抽帧复核仅供参考，请播放检查动作。</div>':''}</div>`;
+    ${r&&!r.error?'<div class="muted" style="margin-top:6px">AI 每秒看 4 帧，仍可能看错，请播放核对。</div>':''}</div>`;
 }
 function openIssue(j,ti){ // 用户自己加一条：默认取视频现在停在的位置
   const t=j.tasks[ti], box=$('results').querySelector(`[data-issform="${ti}"]`), v=box.closest('.res').querySelector('video');
@@ -1183,8 +1196,20 @@ function openIssue(j,ti){ // 用户自己加一条：默认取视频现在停在
     if(!desc){alert('写一句哪里有问题');q('[data-d]').focus();return;}
     if(raw&&!(x>=0&&x<=end+.1)){alert(`秒数要在 0–${end.toFixed(1)} 之间，或者留空`);return;}
     q('[data-ok]').disabled=true;
-    try{const r=await api('/api/redo',{op:'issue_add',id:j.id,n:ti,seg:i,at:raw?Math.max(0,+(x-segFrom(t,i)).toFixed(1)):null,desc});
-      picks(j,ti).add(r.tasks[ti].my_issues.slice(-1)[0].id);watch(j.id);}catch(e){alert(e.message);if(q('[data-ok]'))q('[data-ok]').disabled=false;}};
+    const at=raw?Math.max(0,+(x-segFrom(t,i)).toFixed(1)):null;
+    const add=async parts=>{const r=await api('/api/redo',{op:'issue_add',id:j.id,n:ti,seg:i,parts});
+      r.tasks[ti].my_issues.slice(-parts.length).forEach(y=>picks(j,ti).add(y.id));watch(j.id);};
+    try{const rt=(await api('/api/redo',{op:'issue_route',id:j.id,n:ti,seg:i,at,desc})).parts;
+      if(rt.every(y=>y.segs.length===1&&y.segs[0]===i)){await add(rt.map(y=>({desc:y.desc,seg:i,at})));return;}
+      // 写的是别的段：让用户看一眼再记，免得那一段重做时收不到
+      box.innerHTML=`<div class="addiss"><b>记到哪一段？</b><div class="muted">按你写的字猜的，不对就改。只有记到的那一段会按它修改。</div>
+        ${rt.map((y,k)=>`<div class="route"><span>${esc(y.desc)}${y.why?`<span class="muted" style="display:block">${esc(y.why)}</span>`:''}</span><select data-r="${k}">${t.segs.map((s,z)=>`<option value="${z}" ${y.segs.length===1&&y.segs[0]===z?'selected':''}>第 ${z+1} 段</option>`).join('')}<option value="all" ${y.segs.length>1?'selected':''}>每一段</option></select></div>`).join('')}
+        <div class="bar" style="margin-top:8px"><button class="btn btn-main btn-s" data-rok>就这样记</button><button class="linkbtn tiny" data-no>取消</button></div></div>`;
+      q('[data-no]').onclick=()=>box.innerHTML='';
+      q('[data-rok]').onclick=async()=>{q('[data-rok]').disabled=true;const parts=[];
+        rt.forEach((y,k)=>{const v=q(`[data-r="${k}"]`).value;(v==='all'?t.segs.map((s,z)=>z):[+v]).forEach(z=>parts.push({desc:y.desc,seg:z,at:z===i?at:null}));});
+        try{await add(parts);}catch(e){alert(e.message);if(q('[data-rok]'))q('[data-rok]').disabled=false;}};
+    }catch(e){alert(e.message);if(q('[data-ok]'))q('[data-ok]').disabled=false;}};
   q('[data-d]').focus();
 }
 /* 用了哪些 skill：记录的是真正交给 AI 的内容 */
@@ -1231,7 +1256,7 @@ function bindDiff(root){
   root.querySelectorAll('.df').forEach(d=>{const b=d.previousElementSibling?.querySelector?.('[data-dfall]'),tog=()=>{d.classList.toggle('all');if(b)b.textContent=d.classList.contains('all')?'只看改动':'看全文';};
     if(b)b.onclick=tog;d.querySelectorAll('.fold').forEach(f=>f.onclick=tog);});
 }
-const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型'};
+const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型','mystudio-transitions':'转场衔接','mystudio-prompt-revision':'按问题改提示词'};
 const HST={redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;

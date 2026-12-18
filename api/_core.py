@@ -5,6 +5,8 @@
 
 import re
 
+import _framing
+
 # 支持的视频工具（2026-12-17 选定：Seedance / 可灵 / Veo，各用最好的型号）
 TOOLS = {
     'seedance': dict(name='Seedance 2.5', model='dreamina-seedance-2-5-260628',
@@ -28,8 +30,8 @@ FILL_USD = 0.06    # 看完图后改了时长 / 工具、多出来的段由 Fabl
 
 
 def review_usd(seconds):
-    """成片复核（Opus 5.5 看抽帧）：约每秒 1 帧 + 接缝帧 + 原照片，每张约 1250 token；2026-12-18 按 20 秒视频实测 token 数定。"""
-    return round(0.07 + 0.005 * min(40, seconds), 2)
+    """成片复核（Opus 5.5 看抽帧）：每秒 4 帧（最多 90 帧）+ 接缝帧 + 原照片。6.5 秒以内看大图，每帧约 $0.0042；更长的看小图，约 $0.0024。"""
+    return round(0.08 + min(90, 4 * seconds) * (0.0042 if seconds <= 6.5 else 0.0024), 2)
 
 
 SOUNDS = ('music', 'silent', 'native')   # 配乐（默认）/ 无声 / 各模型原生声音（分段时接缝会跳，只留兼容）
@@ -208,12 +210,25 @@ def plan(req):
                     notes.append(f'比例 {ratio} → {ratio_eff}（Veo 只支持横竖两种）')
         else:
             ratio_eff = ratio
+        photos = req.get('photos') or []; fixed = None
+        same = len(segs) == 1 and len({round(x['w'] / x['h'], 2) for x in photos if x.get('w') and x.get('h')}) == 1   # 一段、照片画幅都一样：不用裁
+        if ratio == 'adaptive' and n_img and (t == 'veo' or (n_img > 1 and not same)):   # 首尾帧要裁成同一种画幅：选一种不切掉人的
+            fixed, why = _framing.choose(photos, cap['ratios'] if t == 'veo' else None)
+            if fixed:
+                ratio_eff = fixed
+            if why:
+                notes.append(why)
+        cut = _framing.cuts(photos, ratio_eff)
+        if cut:
+            better = None if ratio == 'adaptive' else _framing.choose(photos, cap['ratios'] if t == 'veo' else None)[0]
+            notes.append(f'⚠ {ratio_eff} 会切掉{cut}' + (f'，建议改用 {better} 或自适应' if better and not _framing.cuts(photos, better) else
+                                                     '，没有一种比例能全部留住，建议换一张人站得更紧凑的照片'))
         if n_img == 0 and t == 'kling':
             notes.append('可灵需要至少 1 张照片')
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res_eff if cap['res'] else '1080p', audio) * dur, 2)
-        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, audio=audio, sound=sound, own_music=bool(req.get('music_asset')),
+        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, ratio_req=fixed, audio=audio, sound=sound, own_music=bool(req.get('music_asset')),
                         segs=segs, notes=notes, usd_each=usd, count=count, usd=round(usd * count, 2)))
     return out
 
@@ -228,7 +243,7 @@ def make_tasks(p, storyboard=None):
             segs = attach_beats([dict(s, status='queued') for s in copy.deepcopy(x['segs'])], sb.get('beats'))
             out.append(dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'],
                             ratio=x['ratio'], audio=x['audio'], notes=x['notes'], usd_est=x['usd_each'], status='queued',
-                            style=sb.get('style'), segs=segs))
+                            style=sb.get('style'), segs=segs, **({'ratio_req': x['ratio_req']} if x.get('ratio_req') else {})))
     return out
 
 
@@ -268,7 +283,7 @@ def resolve_plan(params, choice=None):
     sound = choice.get('sound') if choice.get('sound') in SOUNDS else params.get('sound', 'music')
     if sound != 'music':
         own = None
-    req = dict(tools=tools, image_count=n_img, sound=sound, music_asset=own,
+    req = dict(tools=tools, image_count=n_img, sound=sound, music_asset=own, photos=sb.get('photos') or [],
                duration=max(3, min(MAX_TOTAL_S, int(choice.get('duration') or params['duration']))),
                resolution=res,
                ratio=choice.get('ratio') or params.get('ratio', 'adaptive'),

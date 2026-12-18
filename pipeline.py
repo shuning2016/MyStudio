@@ -17,7 +17,7 @@ import os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 
 from _core import segments, strip_duration_words, RATIO_VAL
-from _compass import image_size, is_draft, is_internal
+from _compass import crop_to, image_size, is_draft, is_internal
 
 TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
 SEG_BAD = ('failed', 'unknown')
@@ -126,6 +126,19 @@ def seam_plan(paths, fps):
     return [dict(head=x['head'], tail=x['tail'], gain=round(x['gain'], 4), dur=max(0, x['n'] - x['head'] - x['tail']) / fps) for x in plan]
 
 
+def frames_every(path, fps=4, edge=1024, most=90):
+    """一次解码抽出全部帧：[(秒, JPEG)]，取每个间隔的中间那一刻；太长就放稀到 most 帧。"""
+    dur = probe(path)['dur'] or 0
+    if not dur:
+        return []
+    fps = min(fps, most / dur)
+    with tempfile.TemporaryDirectory() as td:
+        _run(['-v', 'error', '-ss', f'{min(.5 / fps, dur / 2):.4f}', '-i', str(path), '-vf',
+              f"fps={fps:.5f}:round=near,scale='if(gt(iw,ih),min({edge},iw),-2)':'if(gt(iw,ih),-2,min({edge},ih))'", '-q:v', '4', str(Path(td) / '%04d.jpg')], timeout=300)
+        fs = sorted(Path(td).glob('*.jpg'))[:most]
+        return [(round((i + .5) / fps, 2), f.read_bytes()) for i, f in enumerate(fs) if (i + .5) / fps <= dur]
+
+
 def stitch(paths, out, audio=True, smooth=True):
     """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。
     smooth：多段时按 seam_plan 修接缝（剪停住的帧、补亮度差、0.25 秒极短溶接）；量不出来就退回直接拼。"""
@@ -209,6 +222,16 @@ def nearest_ratio(img):
     return min((k for k in RATIO_VAL if k != 'adaptive'), key=lambda k: abs(RATIO_VAL[k] - w / h))
 
 
+def target_ratio(t, ratio_req):
+    """这条视频要把照片裁成什么比例（数值）；自适应且没有定下来就返回 None（不裁，跟首帧走）。"""
+    return RATIO_VAL.get(t.get('ratio_req') or ratio_req) or (RATIO_VAL.get(t.get('ratio')) if t['tool'] == 'veo' else None)
+
+
+def framed(img, ratio, photo=None):
+    """照片裁成视频画幅，避开人。不用裁（或不知道比例）就原样返回。"""
+    return crop_to(img, ratio, photo) if img and ratio else img
+
+
 def segment_prompt(prompt, segs, s, style=None):
     """优先用导演 skill 写好的英文提示词（prompt_en）；没有时：风格 + 本段分镜，或整体故事 + 本段的位置。"""
     if s.get('prompt_en'):
@@ -257,10 +280,11 @@ class Pipeline:
         self.out = Path(outdir); self.publish, self.log = publish, log
         self.check_s, self.sleep = check_s, sleep
 
-    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None):
+    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None):
         """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
         music: 配乐描述；给了就在所有工具出完片后生成一首，统一配到每条成片上。"""
         n_img = len(images) if images is not None else (n_img or 0)
+        photos_info = photos or []   # 看图结果（带人头位置），裁照片时避开人
         for t in tasks:
             ensure_segs(t, n_img)
             t.setdefault('audio', audio)
@@ -271,7 +295,7 @@ class Pipeline:
                 if s['status'] == 'submitting' and not s.get('task_id'):
                     s['status'] = 'unknown'
                     s['error'] = '提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提'
-            if len(t['segs']) > 1 and ratio_req == 'adaptive' and images:
+            if len(t['segs']) > 1 and ratio_req == 'adaptive' and images and not t.get('ratio_req'):
                 t['ratio_req'] = nearest_ratio(images[0])
                 if t['tool'] == 'seedance':
                     t['ratio'] = t['ratio_req']
@@ -283,7 +307,7 @@ class Pipeline:
                 if t['status'] in TASK_FINAL or t['status'] in ('mixing', 'scoring'):
                     continue
                 busy = True
-                changed |= self._step(job_id, t, prompt, ratio_req, images, save)
+                changed |= self._step(job_id, t, prompt, ratio_req, images, save, photos_info)
             if changed:
                 save()
             if not busy:
@@ -295,14 +319,14 @@ class Pipeline:
                 self.sleep(self.check_s * (20 if slow else 1))   # 一直出错就放慢到约 5 分钟查一次
 
     # ---- 单个工具的一轮推进 ----
-    def _step(self, job_id, t, prompt, ratio_req, images, save):
+    def _step(self, job_id, t, prompt, ratio_req, images, save, photos=()):
         segs = t['segs']; changed = False
         bad = [s for s in segs if s['status'] in SEG_BAD]
         for s in segs:
             if s['status'] == 'running':
                 changed |= self._poll(job_id, t, s)
             elif s['status'] == 'queued' and not bad and self._ready(t, s):
-                self._submit(t, s, prompt, ratio_req, images, save); changed = True
+                self._submit(t, s, prompt, ratio_req, images, save, photos); changed = True
                 if s['status'] in SEG_BAD:
                     bad.append(s)
         bad = [s for s in segs if s['status'] in SEG_BAD]
@@ -329,8 +353,9 @@ class Pipeline:
         prev = t['segs'][s['i'] - 1]
         return prev['status'] == 'done' and prev.get('local') and Path(prev['local']).exists()
 
-    def _submit(self, t, s, prompt, ratio_req, images, save):
+    def _submit(self, t, s, prompt, ratio_req, images, save, photos=()):
         segs = t['segs']
+        fit = lambda k: framed(images[k], target_ratio(t, ratio_req), photos[k] if k < len(photos) else None)
         try:
             imgs = []
             if s['first'] == 'prev':
@@ -339,11 +364,11 @@ class Pipeline:
                 if images is None:
                     s.update(status='failed', error='Mac 重启前还没提交这一段，照片已不在，请重新生成'); return
                 if s['first'] is not None:
-                    imgs.append(images[s['first']])
+                    imgs.append(fit(s['first']))
             if s['last'] is not None:
                 if images is None:
                     s.update(status='failed', error='Mac 重启前还没提交这一段，照片已不在，请重新生成'); return
-                imgs.append(images[s['last']])
+                imgs.append(fit(s['last']))
         except Exception as e:   # 截帧失败：还没提交，不花钱
             s.update(status='failed', error=f'准备第 {s["i"] + 1} 段首帧出错：{type(e).__name__}: {e}'[:200]); return
         sub = dict(tool=t['tool'], name=t['name'], n=t.get('n', 1), seg=s['i'], ratio=t['ratio'], duration=s['duration'],

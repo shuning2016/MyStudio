@@ -7,10 +7,11 @@
   enhance   同一个提交地址 {model, video_url, tool_version: standard|professional, scene, resolution}；原片要公网可访问（2026-12-18 实测）
   veo       POST /models/{m}:predictLongRunning（Vertex 格式）；查询 POST /models/{m}:fetchPredictOperation
 """
-import base64, io, json, os, re, shutil, subprocess, tempfile
+import base64, io, json, os, re, subprocess, tempfile
 import requests
 
 from _core import TOOLS, RATIO_VAL
+from _framing import known, window
 
 ENHANCE_MODEL = 'byteplus-video-quality-enhancement'
 RUNNING = ('queued', 'running', 'in_progress', 'submitted', 'processing')
@@ -35,26 +36,29 @@ def image_size(data: bytes):
         return w, h
 
 
-def crop_to(data: bytes, ratio: float) -> bytes:
-    """居中裁切到目标宽高比，输出 JPEG。"""
+def crop_to(data: bytes, ratio: float, photo=None) -> bytes:
+    """裁切到目标宽高比，输出 JPEG。photo（看图结果，带人头位置）：裁的时候避开人；没有就居中裁。"""
     w, h = image_size(data)
-    if abs(w / h - ratio) < 0.01:
+    if abs(w / h / ratio - 1) < 0.01:
         return data
     nw, nh = (int(h * ratio), h) if w / h > ratio else (w, int(w / ratio))
+    l, t = (w - nw) // 2, (h - nh) // 2
+    if known(photo):
+        b = window(dict(photo, w=w, h=h), ratio); l, t = min(w - nw, round(b[0] * w)), min(h - nh, round(b[1] * h))
     try:
         from PIL import Image
         with Image.open(io.BytesIO(data)) as im:
-            l, t = (w - nw) // 2, (h - nh) // 2
             out = io.BytesIO(); im.convert('RGB').crop((l, t, l + nw, t + nh)).save(out, 'JPEG', quality=92)
             return out.getvalue()
     except ImportError:
-        if not shutil.which('sips'):
-            raise
+        from pipeline import ffmpeg_bin   # 只有 Mac 会走到这里（Pillow 装的是 x86 版）；sips 只会居中裁，所以用 ffmpeg
         with tempfile.TemporaryDirectory() as d:
             src, dst = os.path.join(d, 'a.jpg'), os.path.join(d, 'b.jpg')
-            open(src, 'wb').write(data)
-            subprocess.run(['sips', '-s', 'format', 'jpeg', '-c', str(nh), str(nw), src, '--out', dst], capture_output=True)
-            return open(dst, 'rb').read()
+            with open(src, 'wb') as f:
+                f.write(data)
+            subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-i', src, '-vf', f'crop={nw}:{nh}:{l}:{t}:exact=1', '-q:v', '2', dst], check=True, capture_output=True, timeout=60)
+            with open(dst, 'rb') as f:
+                return f.read()
 
 
 def is_draft(task):

@@ -82,7 +82,7 @@ try:
     def after(js):
         cdp.ev(ws, js + ';1'); assert cdp.ev(ws, "$('sbGo').disabled"), '改设置后按钮要先锁住'
         cdp.wait(ws, "!$('sbGo').disabled", 10); return go()
-    looks = lambda: sum('"photos"' in x for x in ai.texts)
+    looks = lambda: sum('"photos"' in x and '"title"' in x for x in ai.texts)
     p20, l0 = go(), looks()
     cdp.ev(ws, "document.querySelector('#sbBody textarea[data-key=\"0-1\"]').value='先写了一半';document.querySelector('#sbBody textarea[data-key=\"0-1\"]').dispatchEvent(new Event('input'));1")
     check('改时长 → 价格立刻变，写了一半的分镜不丢', after("document.querySelector('#dur [data-v=\"10\"]').click()") != p20 and cdp.ev(ws, "document.querySelector('#sbBody textarea[data-key=\"0-1\"]').value") == '先写了一半', go())
@@ -152,6 +152,13 @@ try:
     cdp.ev(ws, "document.querySelector('[data-issform] [data-ok]').click();1")
     check('加上后自动勾选，按钮变成 3 条，文字不当网页代码', cdp.wait(ws, "document.querySelector('[data-fixopen]')?.textContent.includes('3 条')", 10) and cdp.ev(ws, "document.querySelector('.mine').textContent.includes('<b>看不清</b>')"))
     cdp.ev(ws, "document.querySelector('.mine').scrollIntoView({block:'center'});1"); time.sleep(.2); shot(ws, '7c_mine')
+    cdp.ev(ws, "document.querySelector('[data-addiss]').click();document.querySelector('[data-issform] [data-t]').value='';document.querySelector('[data-issform] [data-s]').value='1';document.querySelector('[data-issform] [data-d]').value='第一幕佛珠太大\\n几个场景转场不自然';document.querySelector('[data-issform] [data-ok]').click();1")
+    check('写「第一幕」却选了第 2 段：先问记到哪', cdp.wait(ws, "!!document.querySelector('[data-rok]')", 10) and cdp.ev(ws, "[...document.querySelectorAll('[data-r]')].map(x=>x.value).join()") == '0,all')
+    cdp.ev(ws, "document.querySelector('[data-issform]').scrollIntoView({block:'center'});1"); time.sleep(.2); shot(ws, '7d_route')
+    cdp.ev(ws, "document.querySelector('[data-rok]').click();1")
+    check('确认后各记到各的段（转场两段都有）', cdp.wait(ws, "CUR.tasks[0].my_issues?.length===4", 10) and cdp.ev(ws, "CUR.tasks[0].my_issues.slice(1).map(x=>x.seg).join()") == '0,0,1')
+    for _ in range(3):
+        n = cdp.ev(ws, "CUR.tasks[0].my_issues.length"); cdp.ev(ws, "window.confirm=()=>true;document.querySelector(`[data-deliss=\"0,${CUR.tasks[0].my_issues.slice(-1)[0].id}\"]`).click();1"); cdp.wait(ws, f"CUR.tasks[0].my_issues.length==={n - 1}&&document.querySelectorAll('[data-deliss]').length==={n - 1}", 10)
     cdp.ev(ws, "document.querySelector('[data-fixopen]').click();1")
     check('对话框只带有问题的第 2 段，勾选带过来，两个价格都有', cdp.wait(ws, "!$('rdWrite').disabled", 10) and cdp.ev(ws, "document.querySelectorAll('#rdDlg [data-k]:checked').length") == 3
           and '第 2 段' in cdp.ev(ws, "document.querySelector('#rdBody h2').textContent") and '$' in cdp.ev(ws, "$('rdWrite').textContent+$('rdGo').textContent"))
@@ -161,6 +168,12 @@ try:
     cdp.ev(ws, "$('rdWrite').click();1")
     check('新提示词写好、可以改，还没重做视频', cdp.wait(ws, "!!document.querySelector('[data-fixp]')&&!document.querySelector('[data-fixgo]').disabled", 60) and len(vid.calls) == n0)
     cdp.ev(ws, "document.querySelector('[data-fix]').scrollIntoView();1"); time.sleep(.3); shot(ws, '9_fix')
+    tri = cdp.ev(ws, "document.querySelector('[data-fix]').textContent")
+    check('每条问题下面列出：依据、原句、新句、中文说明', cdp.ev(ws, "document.querySelectorAll('.tri').length") >= 1 and cdp.ev(ws, "document.querySelectorAll('.tri del').length>0&&document.querySelectorAll('.tri ins').length>0") and '依据' in tri and '一字未动' in tri, tri[:200])
+    check('补丁卡片 390px 不溢出', not cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth'))
+    cdp.ev(ws, "window._t=document.createElement('div');_t.className='rv tiny';_t.innerHTML=triHtml({triage:[{n:1,at:4.5,desc:'爸爸被切掉',cause:'image',why:'末帧里没有爸爸',todo:'换成横屏 4:3',edits:[]},{n:2,at:3.5,desc:'妈妈没咬到',cause:'not_real',why:'3.6 秒咬到了',todo:'',edits:[]}],missed:[]},{ratio_changed:false});document.querySelector('[data-fix]').append(_t);_t.scrollIntoView();1"); time.sleep(.2); shot(ws, '9a_useless')
+    check('全是改文字没用的：明说，并给出该怎么办', '多半还是一样' in cdp.ev(ws, '_t.textContent') and '换成横屏' in cdp.ev(ws, '_t.textContent') and '看错' in cdp.ev(ws, '_t.textContent'))
+    cdp.ev(ws, '_t.remove();1')
     cdp.ev(ws, "document.querySelector('[data-fixedit]').click();document.querySelector('[data-fixp]').value+=' MORE GOLD LIGHT';document.querySelector('[data-fixedit]').click();1")
     check('自己改的字也标成“新加的”', cdp.ev(ws, "[...document.querySelectorAll('[data-dfbox] ins')].some(x=>x.textContent.includes('MORE GOLD LIGHT'))"))
     cdp.ev(ws, "renderJob(CUR);1")

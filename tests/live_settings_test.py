@@ -74,7 +74,7 @@ Q = lambda db, jid, **c: handle(db, {'id': jid, 'op': 'quote', 'choice': c})
 # 1 报价跟着最新设置走，且不改任务
 db, vid, ai, w, jid = planned()
 base = Q(db, jid)
-check('不改设置：按推荐的可灵 20 秒', [x['tool'] for x in base['plan']] == ['kling'] and base['total'] == 4.36 and base['missing'] == [], str(base['total']))
+check('不改设置：按推荐的可灵 20 秒', [x['tool'] for x in base['plan']] == ['kling'] and base['total'] == 4.46 and base['missing'] == [], str(base['total']))
 prices = {n: Q(db, jid, **c)['total'] for n, c in {
     '10 秒': dict(duration=10), '2 条': dict(count=2), '无声': dict(sound='silent'), 'Veo': dict(tools=['veo']),
     'Veo 4K': dict(tools=['veo'], resolution='4k'), 'Seedance': dict(tools=['seedance']), '可灵 + Veo': dict(tools=['kling', 'veo'])}.items()}

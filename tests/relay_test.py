@@ -65,7 +65,13 @@ def check(name, cond, extra=''):
     global ok; ok &= bool(cond); print(('✅' if cond else '❌'), name, extra)
 
 
-img = 'data:image/jpeg;base64,' + base64.b64encode(b'\xff\xd8fakejpeg').decode()
+def real_jpeg():   # 提交前会按画幅裁图，所以要真图片
+    import subprocess
+    from pipeline import ffmpeg_bin
+    f = os.path.join(tempfile.mkdtemp(), 'a.jpg')
+    subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=600x800', '-frames:v', '1', f], check=True)
+    return open(f, 'rb').read()
+img = 'data:image/jpeg;base64,' + base64.b64encode(real_jpeg()).decode()
 db, blob, cp = FakeDB(), FakeBlob(), FakeCompass()
 out = tempfile.mkdtemp()
 mk = lambda: worker.Worker(db, blob, 'https://compass.test', 'tok', out, http_get=http_get_factory(blob),

@@ -10,13 +10,18 @@ import shutil, time, uuid
 from pathlib import Path
 
 from _compass import is_draft
-from _redo import BUSY, MODES, ensure_takes, picked, prompt_of
+from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC
+import _framing
 import skillbook
-from pipeline import frame_at, last_frame, mix_music, nearest_ratio, probe, stitch
+from pipeline import frame_at, framed, last_frame, mix_music, probe, stitch
 
 SEG_TIMEOUT_S = 90 * 60
 ERROR_TIMEOUT_S = 24 * 3600
+
+
+class NoUse(Exception):
+    """选中的问题都不是改文字能解决的：不提交，免得白花钱。"""
 
 
 class Redo:
@@ -63,6 +68,8 @@ class Redo:
                     self._wait(tk, self.out / f'{job["id"]}_{t["tool"]}_{t.get("n", 1)}_seg{i + 1}_take{tk["k"] + 1}.mp4', save)
                 if tk['status'] == 'done':
                     s['pick'] = tk['k']; t['restitch'] = True; new = True
+                    if tk.get('ratio') and len(t['segs']) == len((t.get('last_redo') or {}).get('parts') or []):
+                        t['ratio'] = tk['ratio']
                 self._preview(t, s)
                 t['usd_redo'] = round(sum(float(x.get('usd') or 0) for x in t['segs'] for x in x.get('takes', [])[1:]), 4)
                 save()
@@ -90,42 +97,95 @@ class Redo:
         f = self.out / f'{self.jid}_photo{k + 1}.jpg' if isinstance(k, int) and not isinstance(k, bool) else None
         return f.read_bytes() if f and f.is_file() else None
 
-    def _anchors(self, t, i):
-        """这一段重新生成时的首尾帧（锁住接缝）：返回 (首帧, 末帧或 None, 有没有上一段, 有没有下一段)。"""
+    def _anchors(self, t, i, ratio=None, photos=(), redoing=()):
+        """这一段重新生成时的首尾帧（锁住接缝）：返回 (首帧, 末帧或 None, 有没有上一段, 有没有下一段)。
+        ratio：照片裁成的画幅（数值），按人头位置裁；redoing：同一批里还没做出来的段，和它们之间的接缝用原照片，不用旧画面。"""
         segs = t['segs']; s = segs[i]; cur = picked(s)['local']
+        isk = lambda k: isinstance(k, int) and not isinstance(k, bool)
+        def photo(k):
+            b = self._photo(k)
+            return framed(b, ratio, photos[k] if k < len(photos) else None) if b else None
         prev = picked(segs[i - 1])['local'] if i > 0 else None
         nxt = picked(segs[i + 1])['local'] if i + 1 < len(segs) else None
-        first = last_frame(prev) if prev else self._photo(s.get('first')) or frame_at(cur, 0, 1600)
-        last = frame_at(nxt, 0, 1600) if nxt else (self._photo(s.get('last')) or last_frame(cur) if s.get('last') is not None else None)
-        return first, last, bool(prev), bool(nxt)
+        first = (photo(s['first']) if isk(s.get('first')) and (not prev or i - 1 in redoing) else None) or (last_frame(prev) if prev else frame_at(cur, 0, 1600))
+        last = None
+        if nxt:
+            last = (photo(s['last']) if isk(s.get('last')) and i + 1 in redoing else None) or frame_at(nxt, 0, 1600)
+        elif s.get('last') is not None:
+            last = photo(s['last']) or last_frame(cur)
+        return framed(first, ratio), framed(last, ratio), bool(prev), bool(nxt)
 
-    def _compile(self, job, t, i, tool, dur, note, anchors):
-        """带上原来的提示词和要改的问题，让导演模型只重写这一段。"""
-        first, last, prev, nxt = anchors; s = t['segs'][i]
+    def _frame(self, job, t, idx, tool):
+        """这次用什么画幅：返回 dict(ratio, note, changed)。
+        平时沿用成片的画幅；如果它会切掉人、而且整条都在重做，就换成不切人的（只换几段会和别的段对不上，只能提醒）。"""
+        sb = job['params'].setdefault('storyboard', {}) or {}; photos = sb.get('photos') or []
+        used = sorted({k for s in t['segs'] for k in (s.get('first'), s.get('last')) if isinstance(k, int) and not isinstance(k, bool) and k < len(photos)})
+        have = [k for k in used if self._photo(k)]
+        todo = [k for k in have if not _framing.known(photos[k])]
+        if todo:   # 旧任务看图时还没记人在哪
+            try:
+                for k, x in zip(todo, self.planner.locate([self._photo(k) for k in todo])):
+                    photos[k].update(x)
+            except Exception as e:
+                self.log('没看清照片里人的位置，照旧居中裁', str(e)[:120])
+        info = probe(t['local']) if t.get('local') and Path(t['local']).is_file() else probe(picked(t['segs'][0])['local'])
+        near = lambda ks: min(ks, key=lambda k: abs(_framing.CANDIDATES[k] - info['w'] / info['h']))
+        cur = near(_framing.CANDIDATES); allowed = ['16:9', '9:16'] if tool == 'veo' else None
+        mine = [photos[k] for k in used]
+        now = near(allowed) if allowed else cur
+        label = lambda r: _framing.cuts([photos[k] if k in used else {} for k in range(len(photos))], r)
+        bad = label(now)
+        if bad:
+            best, _ = _framing.choose(mine, allowed); whole = len(idx) == len(t['segs'])
+            if best and best != now and not label(best):
+                if whole:
+                    return dict(ratio=best, changed=True, note=f'画幅从 {cur} 换成 {best}：原来的会切掉{bad}，首尾画面是锁死的，光改文字救不回来')
+                return dict(ratio=now, changed=False, note=f'⚠ {now} 会切掉{bad}。换成 {best} 就都在，但要整条一起换：把每一段都选上再重做')
+            return dict(ratio=now, changed=False, note=f'⚠ {now} 会切掉{bad}，没有一种画幅能全部留住，建议换一张人站得更紧凑的照片')
+        return dict(ratio=now, changed=now != cur, note='')
+
+    def _compile(self, job, t, i, tool, dur, item, anchors, fr):
+        """按问题改这一段的提示词，结果写进 item：prompt、triage（每条问题的判断和改动）、missed。
+        有旧提示词就只打补丁；没有（很旧的任务、或换到字数更少的模型）才整段重写。"""
+        first, last, prev, nxt = anchors; s = t['segs'][i]; segs = t['segs']
         seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=dur, beat=s.get('beat') or '', has_prev=prev, has_next=nxt)
-        photos = (job['params'].get('storyboard') or {}).get('photos') or []
+        imgs = [first] + ([last] if last else [])
+        sb0 = job['params'].get('storyboard') or {}; photos = sb0.get('photos') or []
+        nb = dict(prev=prompt_of(segs[i - 1]) if prev else '', next=prompt_of(segs[i + 1]) if nxt else '')   # 前后两段：接缝要接得上
+        extra = self.skills_of(); old = prompt_of(s); note = item.get('note') or ''
+        issues = item.get('issues') or [dict(who='user', at=None, desc=note)]
+        if len(old) >= 80 and len(old) <= PROMPT_MAX[tool]:
+            look = (f'the frame changes to {fr["ratio"]}; the two sent images below are already cropped to it, so judge "image" issues against them. '
+                    'If the new frame settles an issue, keep cause "image" and say so in "todo"; still patch framing or camera words that no longer fit, under that issue.') if fr['changed'] else None
+            orig = [b for b in (self._photo(k) for k in (s.get('first'), s.get('last'))) if b]
+            r = self.planner.revise(job['prompt'], seg, tool, old, issues, imgs, picked(s).get('local'), orig, nb, extra, look)
+            item.update(prompt=r['prompt'], triage=r['triage'], missed=r['missed'])
+            self.used = [dict(name=skillbook.REVISION, why='先判断每条问题的原因，再只改有问题的句子', chars=len(skillbook.load(skillbook.REVISION)))] + \
+                        [dict(name=k, why='你从素材库选的', chars=min(30000, len(x))) for k, x in extra or []]
+            return
         ppl = any(p.get('people') for p in photos); chars = skillbook.has_characters(photos)   # 首尾帧是截图，有没有角色沿用看图的结论
         caps = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl, characters=chars),
                 dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl, characters=chars)]
-        imgs = [first] + ([last] if last else [])
-        sb0 = job['params'].get('storyboard') or {}
         sb = dict(sb0, photos=caps[:len(imgs)], seams={'redo': (sb0.get('seams') or {}).get(s.get('key'), '')})
-        segs = t['segs']   # 前后两段不重做：把它们现在的接缝写法给导演，新的这段要接得上
-        nb = dict(prev=prompt_of(segs[i - 1]) if prev else '', next=prompt_of(segs[i + 1]) if nxt else '')
-        extra = self.skills_of()
         self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra, prev or nxt)
-        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=prompt_of(s)[:7000], note=note)}, neighbors=nb)
-        return prompts['redo']
+        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=old[:7000], note=note)}, neighbors=nb)
+        item.update(prompt=prompts['redo'], full=True)
+
+    def _ratio(self, fr):
+        return _framing.CANDIDATES[fr['ratio']]
 
     def _write_prompts(self, job, t, fix, save):
         """只写提示词给用户看，不提交视频。写好的段落重启后不重写。"""
         fix['status'] = 'writing'; save()
         tool = MODES[fix['mode']]['tool']
         try:
+            idx = [x['seg'] for x in fix['items']]
+            fr = self._frame(job, t, idx, tool); fix.update(ratio=fr['ratio'], ratio_note=fr['note'], ratio_changed=fr['changed'])
+            photos = (job['params'].get('storyboard') or {}).get('photos') or []
             for x in fix['items']:
                 if not x.get('prompt'):
                     x['old'] = prompt_of(t['segs'][x['seg']])   # 页面拿它标出改了哪里
-                    x['prompt'] = self._compile(job, t, x['seg'], tool, x['dur'], x['note'], self._anchors(t, x['seg'])); fix['skills_used'] = self.used; save()
+                    self._compile(job, t, x['seg'], tool, x['dur'], x, self._anchors(t, x['seg'], self._ratio(fr), photos, idx), fr); fix['skills_used'] = self.used; save()
             fix['status'] = 'ready'
         except Exception as e:
             fix.update(status='failed', error=f'新提示词没写成，没有提交视频：{str(e)[:200]}')
@@ -150,11 +210,25 @@ class Redo:
                 imgs, ratio = [], 'adaptive'
                 sub = dict(duration=-1, ref_video=tk['ref_url'], resolution=tk['res'])
             else:
-                anchors = self._anchors(t, i); first, last = anchors[:2]
+                left = [k for k, x in enumerate(t['segs']) if any(y['status'] in BUSY for y in x.get('takes') or [])]   # 同一批里还没做的段
+                batch = [x['i'] for x in (t.get('last_redo') or {}).get('parts') or []] or left
+                fr = dict(ratio=tk['ratio'], changed=False, note='') if tk.get('ratio') else self._frame(job, t, batch, tool)
+                for x in (y for k in batch for y in t['segs'][k].get('takes') or [] if y['status'] in BUSY):
+                    x['ratio'] = fr['ratio']      # 一批只定一次画幅，后面的段跟着用
+                photos = (job['params'].get('storyboard') or {}).get('photos') or []
+                anchors = self._anchors(t, i, self._ratio(fr), photos, left); first, last = anchors[:2]
                 imgs = [first] + ([last] if last else [])
-                prompt = tk.get('given') or self._compile(job, t, i, tool, tk['dur'], tk['note'], anchors)   # 用户看过、改过的提示词原样用
-                ratio = 'auto' if tool == 'veo' else nearest_ratio(first)
+                if tk.get('given'):
+                    prompt = tk['given']          # 用户看过、改过的提示词原样用
+                else:
+                    it = dict(note=tk['note'], issues=tk.get('issues')); self._compile(job, t, i, tool, tk['dur'], it, anchors, fr); prompt = it['prompt']
+                    tk['triage'] = it.get('triage')
+                    if it.get('triage') and not any(x['edits'] for x in it['triage']) and not fr['changed']:
+                        raise NoUse('；'.join(x['todo'] or x['why'] for x in it['triage'])[:200])
+                ratio = fr['ratio']
                 sub = dict(duration=tk['dur'], resolution=tk['res'] if TOOLS[tool]['res'] else '1080p')
+        except NoUse as e:
+            tk.update(status='failed', error=f'这几条改提示词没有用，所以没有提交、没有扣视频费：{e}'); return
         except Exception as e:   # 还没提交，不花视频的钱
             tk.update(status='failed', error=f'准备时出错，没有提交、没有扣视频费：{str(e)[:160]}'); self._drop_ref(tk); return
         tk['prompt'] = prompt; tk.pop('given', None)
@@ -264,8 +338,9 @@ class Redo:
             t.setdefault('rounds', []).append(dict(round=t.get('round', 1), verdict=old.get('verdict'), issues=len(old.get('issues') or []), at=time.time()))
         t['round'] = t.get('round', 1) + 1
         try:
+            photos = [b for b in (self._photo(k) for k in range(len((job['params'].get('storyboard') or {}).get('photos') or []))) if b]
             segs = [dict(s, local=picked(s)['local'], duration=picked(s).get('dur') or s['duration']) for s in t['segs']]
-            t['review'] = self.planner.review(t['local'], job['prompt'], job['params'].get('storyboard'), segs, None)
+            t['review'] = self.planner.review(t['local'], job['prompt'], job['params'].get('storyboard'), segs, photos)
         except Exception as e:
             t['review'] = dict(error=str(e)[:200])
 

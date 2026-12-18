@@ -16,6 +16,7 @@ from pathlib import Path
 import requests
 
 from _compass import balance_msg
+import _framing
 import skillbook
 from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_words
 
@@ -33,6 +34,16 @@ MUSIC_MODELS = ('lyria-3-pro-preview', 'lyria-002')   # 先试 Lyria 3 Pro（202
 
 class PlanError(Exception):
     pass
+
+
+REVIEW_FRAMES = 90   # 成片复核最多看几帧（每秒 4 帧，22 秒以内不会放稀）
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def friendly_http(status, text):
@@ -94,10 +105,14 @@ def _shrink_pil(data, edge):
 
 def _size(data):
     try:
-        from PIL import Image
-        return Image.open(io.BytesIO(data)).size
+        from _compass import image_size   # 本机 Pillow 用不了时会退到 sips
+        return image_size(data)
     except Exception:
         return None
+
+
+BOX_RULE = ('heads 是画面里每个人的头（含头发；画中的佛菩萨、卡通、动物主角也算，背景里的小人不算），main 是主体连同手里拿的东西的外框；'
+            '坐标是 0–1000 的整数，左上角是 [0,0]、右下角是 [1000,1000]。裁画面时靠它避免切掉人，要贴着实际位置写；没有人就给 []。')
 
 
 def parse_json(text):
@@ -220,6 +235,7 @@ class Planner:
 请只输出一个 JSON 对象，不要其他文字：
 {{
   "photos": [{{"i": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "characters": true, "people_count": 2, "clear_faces": true,
+              "heads": [[left, top, right, bottom], …], "main": [left, top, right, bottom],
               "composition": "English, visible facts only: who stands where (left/right from camera), facing and gaze, shot size, camera height",
               "light": "English: light source and direction, white balance in Kelvin, time of day"}}],
   "title": "不超过 12 个字的标题",
@@ -228,6 +244,7 @@ class Planner:
   "music": "同一配乐的英文描述，给音乐模型用，纯音乐 instrumental"
 }}
 要求：people 指画面里有没有真人（含背影）；画像、佛像、雕塑、卡通不算真人。characters 指画面里有没有要动起来、要表演的角色：真人、画里的人物、佛菩萨、卡通、动物都算；纯风景才是 false。photos 数组必须正好 {n} 项。
+{BOX_RULE}
 不要编造照片和用户想法里没有的人物或经历。'''
         content = [{'type': 'text', 'text': ask}]
         for b in images:
@@ -242,10 +259,21 @@ class Planner:
             ph['people'] = bool(ph.get('people'))
             if 'characters' in ph:
                 ph['characters'] = bool(ph['characters']) or ph['people']
+            _framing.clean(ph, sizes[i])
             if sizes[i]:
                 w, h = sizes[i]; ph['orientation'] = '竖' if h > w * 1.05 else '横' if w > h * 1.05 else '方'
         return dict(photos=photos, title=str(d.get('title') or '')[:30], style=str(d.get('style') or '')[:300],
                     music_zh=str(d.get('music_zh') or '')[:200], music=str(d.get('music') or '')[:400])
+
+    def locate(self, images):
+        """只问人在哪（旧任务看图时还没有这一项）。返回 [{w, h, heads, main}]；看不出来就抛 PlanError。"""
+        ask = f'''下面按顺序是 {len(images)} 张照片。{BOX_RULE}
+只输出 JSON：{{"photos": [{{"i": 1, "heads": [[left, top, right, bottom]], "main": [left, top, right, bottom]}}]}}，photos 正好 {len(images)} 项。'''
+        content = [{'type': 'text', 'text': ask}] + [{'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b)).decode()}} for b in images]
+        got = parse_json(self.chat(content, step='看图·人在哪')).get('photos') or []
+        if len(got) != len(images) or not all(isinstance(x, dict) for x in got):
+            raise PlanError('没看清照片里人的位置')
+        return [_framing.clean(dict(heads=x.get('heads') or [], main=x.get('main')), _size(b)) for x, b in zip(got, images)]
 
     # ---- 3 写分镜 ----
     def write_beats(self, idea, info, keys_plan, extra=(), fixed=None, restyle=False):
@@ -394,6 +422,71 @@ This is an EDIT, not a rewrite: the user will compare the two versions word by w
             problems = {k: v for k, v in problems.items() if v}
         return prompts, problems
 
+    def revise(self, idea, seg, tool, old, issues, images, video=None, originals=(), neighbors=None, extra=(), look=None):
+        """按问题改旧提示词：先拿抽帧和照片判断每条问题的真假和原因，再只给「原句 → 新句」，由程序替换。
+        issues：[{who: ai|user, at, desc, fix}]；images：真正会发给视频模型的首（尾）帧；originals：原照片；video：有问题的那一段；
+        look：这次换了画幅等，要告诉模型的一句话。
+        返回 dict(prompt, triage=[{n, desc, cause, why, todo, edits:[{old,new,zh}]}], missed=[没改成的原因])。"""
+        img = lambda b, e: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, e)).decode()}}
+        listed = '\n'.join(f'{n}. [{"written by the USER" if x.get("who") == "user" else "automatic reviewer"}] '
+                           + (f'at {x["at"]:.1f}s: ' if x.get('at') is not None else 'whole segment: ') + x['desc']
+                           + (f' | suggested fix: {x["fix"]}' if x.get('fix') else '') for n, x in enumerate(issues, 1))
+        nb = neighbors or {}
+        near = ''.join(f'\nThe {w} segment stays as it is; the seam must still match its {n}:\n{skillbook.block(nb[k], n) or (nb[k][-500:] if k == "prev" else nb[k][:500])}\n'
+                       for k, w, n in (('prev', 'PREVIOUS', 'HANDOFF OUT'), ('next', 'NEXT', 'HANDOFF IN')) if nb.get(k))
+        prefix = f'<skill name="{skillbook.REVISION}">\n{skillbook.load(skillbook.REVISION)}\n</skill>'
+        ask = f'''{own_skills(extra)}
+
+The user watched one generated segment and wants the issues below fixed. Follow the mystudio-prompt-revision skill.
+
+Target model: {skillbook.MODEL_NOTE.get(tool, tool).split('.')[0]}. This segment lasts {seg["duration"]} seconds; seconds are counted from its start. Silent video.
+The user's idea (Chinese): {idea}
+Storyboard beat (Chinese, approved by the user): {seg.get("beat") or ""}
+{("New for this take: " + look) if look else ""}{near}
+Issues:
+{listed}
+
+Prompt that produced the flawed segment:
+<old_prompt>
+{old}
+</old_prompt>
+
+The patched prompt stays within {max(skillbook.REVISE_MAX.get(tool, 4000), len(old))} characters (the old one has {len(old)}). English; write "why", "todo" and "zh" in plain Chinese for a parent who does not read the prompt.
+Return JSON only:
+{{"triage": [{{"issue": 1, "cause": "prompt|too_much|image|not_real", "why": "依据：第几秒看到什么 / 照片里是什么样", "todo": "cause 是 image 时：要换什么图、改什么画幅或时长；其他留空"}}],
+ "edits": [{{"issue": 1, "find": "exact passage copied from the old prompt, matches exactly once", "replace": "the corrected passage", "zh": "原来写的是什么 → 现在改成什么"}}]}}
+Every issue appears in triage exactly once.'''
+        content = [{'type': 'text', 'text': prefix}, {'type': 'text', 'text': ask}]
+        names = ['FIRST-FRAME image as it will be sent (the segment must start on it)', 'LAST-FRAME image as it will be sent (the segment must end on it)']
+        for n, b in zip(names, images):
+            content += [{'type': 'text', 'text': f'[{n}]'}, img(b, 768)]
+        for i, b in enumerate(originals or [], 1):
+            content += [{'type': 'text', 'text': f'[ORIGINAL photo {i}, uncropped]'}, img(b, 768)]
+        if video:
+            from pipeline import frames_every
+            for t, b in frames_every(video, 4, 512, 40):
+                content += [{'type': 'text', 'text': f'[flawed video, {t:.2f}s]'}, {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(b).decode()}}]
+        best = None; turn = content
+        for k in range(3):
+            try:
+                d = parse_json(self.chat(turn, max_tokens=12000, step='导演提示词·按问题改' + ('（返工）' if k else ''), cache_first=True))
+                new, triage, edits, bad = skillbook.check_revision(old, d, issues, seg, tool)
+            except PlanError as e:
+                if k == 2 and not best:
+                    raise
+                self.log('按问题改提示词出错', str(e)[:120]); continue
+            if best is None or len(bad) < len(best[2]):
+                best = (new, triage, bad)
+            if not bad:
+                break
+            turn = content + [{'type': 'text', 'text': 'Your previous answer:\n' + json.dumps(d, ensure_ascii=False) + '\n\nIt was rejected by the checker. Fix these points and return the full JSON again, keeping everything that was fine:\n- ' + '\n- '.join(bad)}]
+        new, triage, bad = best
+        if bad:
+            self.log('按问题改提示词：仍有没过的检查', '；'.join(bad)[:300])
+            if len(new) > max(skillbook.REVISE_MAX.get(tool, 4000), len(old)) or any('occurs' in x or 'triage' in x for x in bad):
+                raise PlanError('AI 改了三次仍没通过检查（' + bad[0][:120] + '）')
+        return dict(prompt=new, triage=triage, missed=bad)
+
     @staticmethod
     def _prompts(text, keys):
         d = parse_json(text)
@@ -405,18 +498,16 @@ This is an EDIT, not a rewrite: the user will compare the two versions word by w
 
     # ---- 5 成片复核 ----
     def review(self, video, idea, sb, segs, photos=None):
-        """Claude 不收视频，所以抽帧看：每秒 1 帧（最多 40 帧）+ 每个接缝前后各 1 帧 + 原照片。
+        """Claude 不收视频，所以抽帧看：每秒 4 帧（最多 REVIEW_FRAMES 帧，长片自动放稀）+ 每个接缝前后各 1 帧 + 原照片。
+        每条问题要写明依据是哪几帧；指不出帧的不收（2026-12-18：每秒 1 帧时把「妈妈咬到冰激凌」看漏、把原图就有的红袖当成问题）。
         返回 {verdict, summary, issues:[{seg,t,severity,type,desc,fix}], limits}。只挑问题，不触发任何重做。"""
-        from pipeline import frame_at, probe
+        from pipeline import frame_at, frames_every, probe
         dur = probe(video)['dur'] or sum(s['duration'] for s in segs)
         real = [((probe(s['local'])['dur'] if s.get('local') and Path(s['local']).exists() else None) or s['duration']) for s in segs]
         k = dur / (sum(real) or dur); cuts, acc = [], 0
         for x in real:
             acc += x * k; cuts.append(acc)
-        step = max(1.0, dur / 40)
-        times = {round(step * (i + .5), 2): '' for i in range(int(dur / step)) if step * (i + .5) < dur}
-        for i, c in enumerate(cuts[:-1]):
-            times[round(c - .08, 2)] = f'，第 {i + 1} 段最后一帧'; times[round(c + .08, 2)] = f'，第 {i + 2} 段第一帧'
+        marks = [(round(c + d, 2), f'，第 {i + w} 段{n}') for i, c in enumerate(cuts[:-1]) for d, w, n in ((-.08, 1, '最后一帧'), (.08, 2, '第一帧'))]
         img = lambda b: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(b).decode()}}
         beats = '\n'.join(f'- 第 {i + 1} 段（{cuts[i] - real[i] * k:.1f}–{cuts[i]:.1f} 秒）：{s.get("beat") or "（没有分镜文字）"}' for i, s in enumerate(segs))
         content = [{'type': 'text', 'text': f'''你是严格的成片质检。下面是一条 AI 生成视频的抽帧（不是完整视频），请逐帧对照，找出观众会注意到的问题。
@@ -429,33 +520,44 @@ This is an EDIT, not a rewrite: the user will compare the two versions word by w
 接缝（每个接缝前后那两帧逐对比较）：亮度/色温有没有突然变、景别或机位有没有突然跳、人物位置或朝向有没有突然换、镜头运动方向有没有反过来；
 
 画风、光线、颜色是否前后一致；分镜写的动作有没有演出来；每张原照片的画面有没有出现；有没有乱码文字。
-只写你在画面里确实看到的，并写明是哪一帧；看不清就不写。抽帧看不出动作是否流畅、快慢是否自然，不要猜。'''}]
+只写你在画面里确实看到的，并写明是哪几帧；看不清就不写。抽帧看不出动作是否流畅、快慢是否自然，不要猜。
+下结论前先核对：
+- 说某个动作“没演出来”，要把那一段时间的每一帧都看过；哪怕只有一两帧做到了，也算演出来了。
+- 说外形、衣服、颜色、道具“不对”，先和原照片比。原照片本来就是这样的，不是问题（画里本来就有的彩光、配色也一样）。两张原照片之间本身不同的，也不算视频的错。
+- fix 里写到人的长相、发型、衣服时，以原照片为准，不要自己编。'''}]
         for i, b in enumerate(photos or []):
-            content += [{'type': 'text', 'text': f'【原照片 {i + 1}】'}, img(_shrink(b, 1280))]
-        n = 0
-        for t in sorted(times):
-            b = frame_at(video, t)
+            content += [{'type': 'text', 'text': f'【原照片 {i + 1}】'}, img(_shrink(b, 1024))]
+        few = dur <= 6.5                                             # 短片看大图，长片看小图，控制费用
+        shots = {t: (b, '') for t, b in frames_every(video, 4, 1024 if few else 768, REVIEW_FRAMES)}
+        for t, note in marks:
+            b = frame_at(video, t, 1024 if few else 768)
             if b:
-                n += 1; seg = next((i for i, c in enumerate(cuts) if t <= c), len(cuts) - 1) + 1
-                content += [{'type': 'text', 'text': f'【{t:.1f} 秒，第 {seg} 段{times[t]}】'}, img(b)]
+                shots[t] = (b, note)
+        for t in sorted(shots):
+            b, note = shots[t]; seg = next((i for i, c in enumerate(cuts) if t <= c), len(cuts) - 1) + 1
+            content += [{'type': 'text', 'text': f'【{t:.2f} 秒，第 {seg} 段{note}】'}, img(b)]
+        n = len(shots)
         if not n:
             raise PlanError('抽不出画面')
         content.append({'type': 'text', 'text': '''只输出 JSON：
 {"verdict": "good 或 minor 或 redo", "summary": "一句中文总评",
- "issues": [{"seg": 1, "t": 3.5, "severity": "high 或 low", "type": "人物|肢体|物体|接缝|画风|剧情|照片|文字", "desc": "看到了什么", "fix": "重做这段时该怎么改，一句话"}]}
-verdict：good=没有明显问题；minor=有小瑕疵但能用；redo=至少一段有明显硬伤、建议重做。issues 按严重程度排，最多 8 条，没有就给空数组。'''})
+ "issues": [{"seg": 1, "t": 3.5, "frames": [3.25, 3.5], "severity": "high 或 low", "type": "人物|肢体|物体|接缝|画风|剧情|照片|文字", "desc": "看到了什么", "fix": "重做这段时该怎么改，一句话"}]}
+verdict：good=没有明显问题；minor=有小瑕疵但能用；redo=至少一段有明显硬伤、建议重做。issues 按严重程度排，最多 8 条，没有就给空数组。frames 是你看到这个问题的帧的秒数（照抄上面标的数字），必填。'''})
         d = parse_json(self.chat(content, max_tokens=8000, step='成片复核'))
-        issues = []
+        issues = []; dropped = 0
         for x in (d.get('issues') or [])[:8]:
             try:
                 seg = int(x.get('seg') or 0); t = round(float(x.get('t') or 0), 1)
             except (TypeError, ValueError):
                 continue
+            seen = [x for x in (_num(v) for v in (x.get('frames') if isinstance(x.get('frames'), list) else [])) if x is not None and any(abs(x - y) < .13 for y in shots)]
+            if not seen:   # 指不出是哪一帧看到的：不采信
+                dropped += 1; continue
             if 1 <= seg <= len(segs):
-                issues.append(dict(seg=seg, t=t, severity='high' if x.get('severity') == 'high' else 'low', type=str(x.get('type') or '')[:10],
+                issues.append(dict(seg=seg, t=t, frames=seen[:6], severity='high' if x.get('severity') == 'high' else 'low', type=str(x.get('type') or '')[:10],
                                    desc=str(x.get('desc') or '')[:200], fix=str(x.get('fix') or '')[:200]))
         v = d.get('verdict') if d.get('verdict') in ('good', 'minor', 'redo') else ('redo' if any(i['severity'] == 'high' for i in issues) else 'minor' if issues else 'good')
-        return dict(verdict=v, summary=str(d.get('summary') or '')[:200], issues=issues, frames=n, photos=len(photos or []))
+        return dict(verdict=v, summary=str(d.get('summary') or '')[:200], issues=issues, frames=n, photos=len(photos or []), **({'dropped': dropped} if dropped else {}))
 
     # ---- 4 配乐 ----
     def music(self, prompt, seconds):

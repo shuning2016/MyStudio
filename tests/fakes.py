@@ -25,6 +25,7 @@ class FakeCompassAI:
     def __init__(self, people=True, music_ok=True, balance=True, direct='ok', down=()):
         """direct：导演提示词这一步的表现。ok=一次合格；fix=第一次不合格、改一次后合格；fail=返回坏格式。"""
         self.people, self.music_ok, self.balance, self.direct = people, music_ok, balance, direct
+        self.revise = None; self.where = None   # revise(旧提示词, 几条问题, 请求全文)→回复；where：每张照片的 heads / main
         self.calls = []; self.texts = []; self.bodies = []; self.down = set(down)   # down：模拟下线/出错的模型
     def post(self, url, headers=None, json=None, timeout=None):
         self.calls.append(url)
@@ -63,8 +64,20 @@ class FakeCompassAI:
                             + ('\n\nHANDOFF IN\nPicks up exactly where the previous segment left off: tracking at 3 km/h already in progress.' if 'Seam INTO' in rest else '')
                             + ('\n\nHANDOFF OUT\nThrough the final second: tracking at 3 km/h, still moving; light stays 4000K from camera left.' if 'Followed by another' in rest else ''))
                     out['prompts'][k] = ('不要回头，do not look back. 50° ' + body) if bad else body
+            elif '<old_prompt>' in text:      # 按问题改提示词：每条问题给一处补丁
+                if self.direct == 'fail':
+                    return Resp(200, {'content': [{'type': 'text', 'text': '抱歉，写不出来'}], 'stop_reason': 'end_turn'})
+                old = text.split('<old_prompt>\n')[1].split('\n</old_prompt>')[0]
+                n = len(re.findall(r'^\d+\. \[', text.split('Issues:\n')[1].split('\n\nPrompt that produced')[0], re.M))
+                line = next(x for x in old.split('\n') if len(x) > 40)
+                out = self.revise(old, n, text) if self.revise else {
+                    'triage': [{'issue': i + 1, 'cause': 'prompt', 'why': f'第 1 秒能看到（{i + 1}）', 'todo': ''} for i in range(n)],
+                    'edits': [{'issue': 1, 'find': line, 'replace': line + ' FIXED.', 'zh': '原来没写清 → 现在写明了'}] +
+                             [{'issue': i + 1, 'find': ' FIXED.' if i == 1 else f' FIXED{i - 1}.', 'replace': (' FIXED.' if i == 1 else f' FIXED{i - 1}.') + f' FIXED{i}.', 'zh': '补上'} for i in range(1, n)]}
+            elif 'heads' in text and '"title"' not in text:   # 只问人在哪
+                out = {'photos': [dict(i=i + 1, **(self.where[i] if self.where else dict(heads=[], main=None))) for i in range(n)]}
             elif '"photos"' in text:
-                out = {'photos': [{'i': i + 1, 'caption': f'照片{i + 1}的画面', 'people': self.people} for i in range(n)],
+                out = {'photos': [{'i': i + 1, 'caption': f'照片{i + 1}的画面', 'people': self.people, **(self.where[i] if self.where else {})} for i in range(n)],
                        'title': '测试', 'style': '温暖胶片感，缓慢推镜', 'music_zh': '温暖钢琴', 'music': 'warm piano'}
             else:
                 keys = re.findall(r'^- (\S+)：', text, re.M)

@@ -17,6 +17,7 @@ LOCATIONS = 'higgsfield-locations'
 FIGHT = 'higgsfield-fight-scene'
 CREATURE = 'higgsfield-creature-sculpt-pipeline'
 TRANSITIONS = 'mystudio-transitions'      # 我们自己写的：多段拼接时怎么接缝（2026-12-18，见 skill 里的来源）
+REVISION = 'mystudio-prompt-revision'     # 我们自己写的：按问题改提示词，先判断原因、再只换该换的句子（2026-12-18）
 
 FIGHT_WORDS = r'打斗|打架|格斗|功夫|武打|对打|截拳道|咏春|李小龙|叶问|拳击|fight|brawl|combat|kung ?fu|jkd|wing ?chun'
 CREATURE_WORDS = r'怪物|怪兽|妖怪|生物|外星|恐龙|巨龙|飞龙|精灵|仙子|人鱼|僵尸|monster|creature|alien|dragon|fairy|beast|undead'
@@ -141,6 +142,63 @@ def block(prompt, name):
     """取提示词里某个大写标题块的正文（到下一个大写标题为止）。"""
     m = re.search(rf'^{name}\b.*?$(.*?)(?=^[A-Z][A-Z /&—–-]{{3,}}$|\Z)', prompt or '', re.M | re.S)
     return m.group(1).strip() if m else ''
+
+
+REVISE_MAX = {'kling': 2490, 'veo': 4300, 'seedance': 6800}   # 改旧提示词时的字数上限：接近接口上限，免得为了省字去动没问题的句子
+CAUSES = ('prompt', 'too_much', 'image', 'not_real')
+
+
+def apply_edits(prompt, edits):
+    """把「原句 → 新句」逐条换进旧提示词。返回 (新提示词, 问题列表)；没被点名的句子由程序保证一字不动。"""
+    bad = []
+    for i, e in enumerate(edits, 1):
+        n = prompt.count(e['find']) if e['find'] else 0
+        if n != 1:
+            bad.append(f'edit {i} (issue {e["issue"]}): "find" occurs {n} times in the prompt, it must match exactly once: {e["find"][:80]!r}')
+        elif e['find'] == e['replace']:
+            bad.append(f'edit {i} (issue {e["issue"]}): "replace" is identical to "find"')
+        else:
+            prompt = prompt.replace(e['find'], e['replace'])
+    return prompt, bad
+
+
+def check_revision(old, d, issues, seg, tool):
+    """查一份改写：每条问题都判断了原因、该改的都有对应的改动、没借机改别的。返回 (新提示词, triage, edits, 问题列表)。"""
+    bad = []; by = {}
+    for x in d.get('triage') or []:
+        if isinstance(x, dict) and str(x.get('issue')).isdigit():
+            by[int(x['issue'])] = x
+    edits = [dict(issue=int(e['issue']), find=str(e.get('find') or ''), replace=str(e.get('replace') or ''), zh=str(e.get('zh') or '').strip()[:200])
+             for e in d.get('edits') or [] if isinstance(e, dict) and str(e.get('issue')).isdigit()]
+    for n, it in enumerate(issues, 1):
+        x = by.get(n) or {}; mine = [e for e in edits if e['issue'] == n]
+        if x.get('cause') not in CAUSES:
+            bad.append(f'issue {n}: missing from triage or cause is not one of {"/".join(CAUSES)}'); continue
+        if it.get('who') == 'user' and x['cause'] == 'not_real':
+            bad.append(f'issue {n} was written by the user who watched the film: it is real, find its cause')
+        if x['cause'] in ('prompt', 'too_much') and not mine:
+            bad.append(f'issue {n}: cause is {x["cause"]} but no edit fixes it')
+        if x['cause'] == 'not_real' and mine:
+            bad.append(f'issue {n}: judged not_real, so leave the prompt alone (or change the cause)')
+        if not str(x.get('why') or '').strip():
+            bad.append(f'issue {n}: "why" must cite the seconds or photo you relied on')
+        if x['cause'] == 'image' and not str(x.get('todo') or '').strip():
+            bad.append(f'issue {n}: "todo" must say what to change in the picture, aspect ratio or length')
+    for e in edits:
+        if not 1 <= e['issue'] <= len(issues):
+            bad.append(f'an edit points to issue {e["issue"]}, which does not exist')
+        elif not e['zh']:
+            bad.append(f'edit for issue {e["issue"]}: "zh" is empty')
+    new, b2 = apply_edits(old, edits); bad += b2
+    top = max(REVISE_MAX.get(tool, 4000), len(old))
+    if len(new) > top:
+        bad.append(f'the patched prompt is {len(new)} characters, limit {top}: shorten inside the passages you replace')
+    had = set(lint(old, seg, tool, 10 ** 6))      # 旧提示词本来就有的小毛病不算，免得逼它去改没问题的句子
+    bad += [x for x in lint(new, seg, tool, 10 ** 6) if x not in had]
+    triage = [dict(n=n, who=it.get('who', 'ai'), at=it.get('at'), desc=it.get('desc', ''), cause=(by.get(n) or {}).get('cause'),
+                   why=str((by.get(n) or {}).get('why') or '')[:300], todo=str((by.get(n) or {}).get('todo') or '')[:300],
+                   edits=[dict(old=e['find'], new=e['replace'], zh=e['zh']) for e in edits if e['issue'] == n]) for n, it in enumerate(issues, 1)]
+    return new, triage, edits, bad
 
 
 def lint(prompt, seg, tool, slack=0):

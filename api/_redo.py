@@ -5,10 +5,10 @@ Vercel 和本机共用：这里只报价、改任务记录、排队（status=red
 按问题改：t['fix'] 里先由 AI 写好新提示词（status=ready）给用户看、可改，确认后才重做视频。
 变清晰：t['hd'] 里每项是一条高清成片，原来的成片不动。
 """
-import json, time, uuid
+import json, re, time, uuid
 from _core import TOOLS, per_second_usd, review_usd, MUSIC_USD, ENHANCE_USD_MIN
 
-REDO_PROMPT_USD = 0.28   # Opus 5.5 改写一段的导演提示词：2026-12-18 实测首次 $0.19 + 自动修正一轮 $0.09
+REDO_PROMPT_USD = 0.28   # Opus 5.5 按问题改一段提示词（看抽帧、判断原因、出补丁，含可能的一次返工）
 MAX_TAKES = 6
 PROMPT_MAX = {'kling': 2500, 'veo': 4800, 'seedance': 7500}   # 用户改提示词时的字符上限（要大于 skillbook.BUDGET + REVISE_SLACK）
 DRAFT_DAYS = 14          # Seedance 草稿编号的有效期
@@ -134,29 +134,59 @@ def quote(job, req, max_usd, prompts=True):
 
 
 def _notes(t, segs, req):
-    """勾选的问题（AI 看出的用下标，用户自己加的用编号）+ 补充要求 → 每段的修改说明。内容以任务里存的为准，页面只传编号。"""
+    """勾选的问题（AI 看出的用下标，用户自己加的用编号）+ 补充要求 → (每段的修改说明文字, 每段的问题清单)。内容以任务里存的为准，页面只传编号。"""
     iss = (t.get('review') or {}).get('issues') or []; mine = {x['id']: x for x in t.get('my_issues') or []}
     own = str(req.get('note') or '').strip()[:600]
-    by = {i: [] for i, _ in segs}
+    by = {i: [] for i, _ in segs}; full = {i: [] for i, _ in segs}
     for k in req.get('issues') or []:
         if isinstance(k, str) and k in mine:
             x = mine[k]; i = x['seg']
             line = f'用户指出，{"本段第 %.1f 秒" % x["at"] if x.get("at") is not None else "整段"}：{x["desc"]}'
+            one = dict(who='user', at=x.get('at'), desc=x['desc'])
         elif isinstance(k, int) and not isinstance(k, bool) and 0 <= k < len(iss):
             x = iss[k]; i = int(x['seg']) - 1
             at = max(0, float(x['t']) - sum(seg_len(s) for s in t['segs'][:i]))
             line = f'本段第 {at:.1f} 秒：{x["desc"]} → 改法：{x["fix"]}'
+            one = dict(who='ai', at=round(at, 1), desc=x['desc'], fix=x.get('fix') or '')
         else:
             raise ValueError('问题列表有变化，请刷新后重新选')
         if i not in by:
             raise ValueError(f'选中的问题在第 {i + 1} 段，但没有选重做这一段')
-        by[i].append(line)
+        by[i].append(line); full[i].append(one)
     out = {}
     for i, lines in by.items():
         lines += [own] if own else []
+        full[i] += [dict(who='user', at=None, desc=own)] if own else []
         if not lines:
             raise ValueError(f'第 {i + 1} 段还没写要改什么：勾选一条问题，或者写一句')
         out[i] = '\n'.join(lines)
+    return out, full
+
+
+_N = {c: i for i, c in enumerate('一二三四五六七八九十', 1)}
+_N.update({'两': 2, '首': 1})
+_WHERE = re.compile(r'第\s*(\d+|[一二两三四五六七八九十])\s*(?:个|幅|张|段|幕|条)?\s*(幕|段|场景|场|镜头|画面|幅|张|照片|图)')
+_ALL = re.compile(r'(每|各|所有|全部|几|整)个?(段|幕|场景|镜头|画面)|全片|整条|整个视频|从头到尾|转场|转景|场景之间|段之间')
+
+
+def route(t, desc, seg, photos=(), at=None):
+    """用户写「第三幕佛珠太大」却记在第 1 段，那一段重做时别的段永远收不到（2026-12-18 真发生过）。
+    按写的字猜该记到哪：返回 [{desc, segs, why}]，一行一条。猜错没关系，页面会让用户确认。"""
+    n = len(t['segs']); out = []
+    for line in [x.strip(' ；;') for x in re.split(r'[\n\r]+', str(desc or ''))]:
+        if not line:
+            continue
+        m = _WHERE.search(line); segs, why = [seg], ''
+        k = (int(m.group(1)) if m.group(1).isdigit() else _N[m.group(1)]) if m else 0
+        if 1 <= k <= n:
+            segs = [k - 1]
+        elif k == n + 1 and len(photos or []) == n + 1:      # 三张照片只有两段：第三幅画在最后一段的结尾
+            segs = [n - 1]
+        elif not m and n > 1 and at is None and _ALL.search(line):   # 指明了第几秒的，就是那一段的事
+            segs = list(range(n)); why = '说的是整条视频，每一段都记上'
+        if segs != [seg] and not why:
+            why = f'写的是「{m.group(0)}」'
+        out.append(dict(desc=line[:300], segs=segs, why=why))
     return out
 
 
@@ -189,7 +219,7 @@ def _expect(req, usd):
         raise ValueError(f'价格有变化（现在是 ${usd}），没有提交，请再确认一次')
 
 
-def _add_takes(t, segs, q, notes, prompts=None):
+def _add_takes(t, segs, q, notes, prompts=None, issues=None, ratio=None):
     ensure_takes(t)
     for i, s in segs:
         if any(x['status'] in BUSY for x in s['takes']):
@@ -201,7 +231,7 @@ def _add_takes(t, segs, q, notes, prompts=None):
     for i, s in segs:
         s['takes'].append(dict(k=len(s['takes']), label=q['name'], mode=q['mode'], tool=q['tool'], dur=q['durs'][i], res=q['res'],
                                status='queued', note=notes[i], usd_est=round(q['usd'] / len(segs), 2), created=time.time(),
-                               **({'given': prompts[i]} if prompts else {}), **{x: q[x] for x in ('start', 'end') if x in q}))
+                               **({'given': prompts[i]} if prompts else {}), **({'issues': issues[i]} if issues else {}), **({'ratio': ratio} if ratio else {}), **{x: q[x] for x in ('start', 'end') if x in q}))
 
 
 # ---------- 变清晰 ----------
@@ -297,14 +327,15 @@ def request(db, jid, req, max_usd, read_job):
         return _commit(db, jid, job, read_job, 'done')
     elif op == 'redo':
         q = quote(job, req, max_usd); t, segs = _segs(job, req); _expect(req, q['usd'])
-        _add_takes(t, segs, q, _notes(t, segs, req)); _used(t, req.get('issues')); t.pop('fix', None)
+        notes, full = _notes(t, segs, req)
+        _add_takes(t, segs, q, notes, issues=full); _used(t, req.get('issues')); t.pop('fix', None)
     elif op == 'prompts':
         q = quote(job, req, max_usd); t, segs = _segs(job, req)
         if MODES[req['mode']]['edit']:
             raise ValueError('“只改几秒”不用写提示词，直接重做就可以')
-        _expect(req, q['write_usd']); notes = _notes(t, segs, req); ensure_takes(t)
+        _expect(req, q['write_usd']); notes, full = _notes(t, segs, req); ensure_takes(t)
         t['fix'] = dict(status='queued', mode=req['mode'], name=q['name'], created=time.time(), mine=[k for k in req.get('issues') or [] if isinstance(k, str)],
-                        items=[dict(seg=i, note=notes[i], dur=q['durs'][i]) for i, _ in segs])
+                        items=[dict(seg=i, note=notes[i], issues=full[i], dur=q['durs'][i]) for i, _ in segs])
     elif op == 'redo_fix':
         t, _, _ = _find(job, req.get('n'), 0); fx = t.get('fix') or {}
         if fx.get('status') != 'ready':
@@ -316,12 +347,21 @@ def request(db, jid, req, max_usd, read_job):
         for i, v in texts.items():
             if not 20 <= len(v) <= PROMPT_MAX[q['tool']]:
                 raise ValueError(f'第 {i + 1} 段的提示词要在 20–{PROMPT_MAX[q["tool"]]} 个字符之间（现在 {len(v)}）')
-        _add_takes(t, segs, q, {x['seg']: x['note'] for x in fx['items']}, texts); _used(t, fx.get('mine')); t.pop('fix')
+        _add_takes(t, segs, q, {x['seg']: x['note'] for x in fx['items']}, texts, ratio=fx.get('ratio')); _used(t, fx.get('mine')); t.pop('fix')
     elif op == 'drop_fix':
         t, _, _ = _find(job, req.get('n'), 0); t.pop('fix', None)
         return _commit(db, jid, job, read_job, 'done')
+    elif op == 'issue_route':   # 只看看该记到哪一段，不写任何东西
+        t, i, _ = _find(job, req.get('n'), req.get('seg'))
+        return {'parts': route(t, req.get('desc'), i, (job['params'].get('storyboard') or {}).get('photos'), req.get('at'))}
     elif op == 'issue_add':
-        t, i, s = _find(job, req.get('n'), req.get('seg')); _add_issue(t, i, s, req)
+        if isinstance(req.get('parts'), list):   # 确认过的几条，各记到各的段
+            if not 1 <= len(req['parts']) <= 10:
+                raise ValueError('一次记 1–10 条')
+            for x in req['parts']:
+                t, i, s = _find(job, req.get('n'), x.get('seg')); _add_issue(t, i, s, x)
+        else:
+            t, i, s = _find(job, req.get('n'), req.get('seg')); _add_issue(t, i, s, req)
         return _commit(db, jid, job, read_job, 'done')
     elif op == 'issue_del':
         t, _, _ = _find(job, req.get('n'), 0); t['my_issues'] = [x for x in t.get('my_issues') or [] if x['id'] != req.get('issue')]

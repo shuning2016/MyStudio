@@ -20,7 +20,7 @@ def check(name, cond, extra=''):
 
 # 1 skill 文件与挑选
 names = skillbook.available()
-check('skills/ 里 7 个 skill 都能读到（含自己写的转场 skill）', len(names) == 7, str(names))
+check('skills/ 里 8 个 skill 都能读到（含自己写的转场、修改提示词 skill）', len(names) == 8, str(names))
 pk = lambda idea, people=True, n=1: [x[0] for x in skillbook.pick(idea, [{'people': people}] * n, n)]
 check('有人物：写法 + 表演 + 参考图', pk('我们三个在鸭川散步') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS])
 pic = lambda **k: [x[0] for x in skillbook.pick('三幅图转景', [dict(people=False, **k)], 1)]
@@ -135,6 +135,6 @@ check('出错时也没有请求 Compass', all('compass' not in x for x in us))
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
 check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
-check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.36)
+check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.46)
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

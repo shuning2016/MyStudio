@@ -125,13 +125,13 @@ R(db, jid, op='prompts', segs=[0, 1], mode='seedance', issues=[0, 2], note='镜�
 check('写提示词时不能再点别的', 'PermissionError' in err(lambda: R(db, jid, op='hd', k='up-std')))
 drain(w); j = read_job(db, jid); t = j['tasks'][0]; fx = t['fix']
 check('新提示词写好，没有提交任何视频', fx['status'] == 'ready' and all(x['prompt'].startswith('SCENE') for x in fx['items']) and len(vid.full) == n0 and j['status'] == 'done', fx)
-asks = [x for x in ai.texts if 'REVISION of segment' in x]
+asks = [x for x in ai.texts if '<old_prompt>' in x]
 check('只带选中的问题：第 2 段有「人数突变」、没有没勾的「水柱」', len(asks) == 2 and '人数突变' in asks[1] and '保持十位以上' in asks[1] and '水柱' not in asks[1] and '人数突变' not in asks[0])
 check('带上原来的提示词和补充要求', old[:60] in asks[1] and '镜头平稳' in asks[1])
 check('问题的时间换算成这一段里的秒数', '本段第 1.5 秒' in fx['items'][1]['note'], fx['items'][1]['note'])
 
-check('改写请求要求只改该改的句子，并留下旧版供对比', 'character for character' in asks[1] and fx['items'][1]['old'] == old)
-check('记下改写时用了哪些 skill', any(x['name'].endswith('prompt-writer') and x['chars'] > 20000 for x in fx['skills_used']))
+check('改写请求要求只改该改的句子，并留下旧版供对比', 'mystudio-prompt-revision' in asks[1] and fx['items'][1]['old'] == old and len(fx['items'][1]['triage']) == 2)
+check('记下改写时用了哪些 skill', [x['name'] for x in fx['skills_used']] == ['mystudio-prompt-revision'] and fx['skills_used'][0]['chars'] > 2000)
 
 # 4b 用户自己看出的问题
 R(db, jid, op='drop_fix'); n_ai = len(ai.texts)
@@ -142,8 +142,8 @@ check('空的、超出这段时间的不收', '写一句' in err(lambda: R(db, j
 check('自己加的问题不在选中的段 → 拒绝；编号不存在 → 拒绝', '第 2 段' in err(lambda: R(db, jid, op='prompts', segs=[0], mode='seedance', issues=[mine[0]['id']])) and '刷新' in err(lambda: R(db, jid, op='prompts', segs=[1], mode='seedance', issues=['u0'])))
 jj = R(db, jid, op='issue_del', issue=mine[1]['id']); check('可以删掉', [x['id'] for x in jj['tasks'][0]['my_issues']] == [mine[0]['id']])
 R(db, jid, op='prompts', segs=[0, 1], mode='seedance', issues=[0, 2, mine[0]['id']]); drain(w); fx = read_job(db, jid)['tasks'][0]['fix']
-asks = [x for x in ai.texts if 'REVISION of segment' in x]
-check('AI 的问题和自己的问题一起交给改写', '人数突变' in asks[-1] and '用户指出，本段第 2.5 秒：转身太快看不清脸' in asks[-1] and fx['status'] == 'ready', fx)
+asks = [x for x in ai.texts if '<old_prompt>' in x]
+check('AI 的问题和自己的问题一起交给改写', '人数突变' in asks[-1] and 'written by the USER] at 2.5s: 转身太快看不清脸' in asks[-1] and fx['status'] == 'ready', fx)
 
 # 5 改一改 → 用新提示词重做
 q = R(db, jid, op='quote', fix=True, segs=[0, 1], mode='seedance')
@@ -151,7 +151,7 @@ check('重做报价不再算写提示词的钱', q['prompt_usd'] == 0)
 check('提示词清空 → 拒绝', '个字符' in err(lambda: R(db, jid, op='redo_fix', prompts={'1': ''}, expect=q['usd'])))
 R(db, jid, op='redo_fix', prompts={'1': fx['items'][1]['prompt'] + ' EDITED BY USER'}, expect=q['usd'])
 n_ai = len(asks); drain(w); j = read_job(db, jid); t = j['tasks'][0]; sub = vid.full[n0:]
-check('两段都重做，用的是看过、改过的提示词，没有再写一遍', len(sub) == 2 and sub[1]['prompt'].endswith('EDITED BY USER') and len([x for x in ai.texts if 'REVISION of segment' in x]) == n_ai, len(sub))
+check('两段都重做，用的是看过、改过的提示词，没有再写一遍', len(sub) == 2 and sub[1]['prompt'].endswith('EDITED BY USER') and len([x for x in ai.texts if '<old_prompt>' in x]) == n_ai, len(sub))
 check('重做后自动进入第 2 轮：上一轮的问题数留底', t.get('round') == 2 and t['rounds'][0]['round'] == 1 and t['rounds'][0]['issues'] == 3, str(t.get('rounds')))
 check('重做仍是 480p 草稿，自动换上新版本，新提示词面板收起', all(s['pick'] == 1 and s['takes'][1].get('draft') for s in t['segs']) and 'fix' not in t)
 

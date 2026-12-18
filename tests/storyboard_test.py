@@ -58,9 +58,9 @@ def drain(w):
 db, blob, vid, ai, w = setup()
 job = new_plan_job({'prompt': '制作二十秒视频，我们三个在鸭川散步', 'images': PHOTOS, 'duration': 20}, db, blob)
 check('提交分镜：状态 plan_queued，照片进 Blob', job['status'] == 'plan_queued' and len(blob.files) == 1)
-check('默认 480p 试片；看分镜前给出价格区间（可灵 / Seedance）', job['params']['resolution'] == '480p' and job['params']['est_range'] == [2.64, 4.36], str(job['params']['est_range']))
+check('默认 480p 试片；看分镜前给出价格区间（可灵 / Seedance）', job['params']['resolution'] == '480p' and job['params']['est_range'] == [2.74, 4.46], str(job['params']['est_range']))
 from plan import plan_estimate
-check('1080p 时区间仍是可灵 / Veo', plan_estimate({'image_count': 3, 'duration': 20, 'resolution': '1080p', 'ratio': 'adaptive'}) == (4.36, 4.56))
+check('1080p 时区间仍是可灵 / Veo', plan_estimate({'image_count': 3, 'duration': 20, 'resolution': '1080p', 'ratio': 'adaptive'}) == (4.46, 4.66))
 drain(w)
 j = read_job(db, job['id']); sb = j['params'].get('storyboard') or {}
 check('分镜写好：状态 planned', j['status'] == 'planned', j['status'] + ' ' + str(j.get('error')))
@@ -84,7 +84,7 @@ db.q('DELETE FROM MyVideoJob WHERE id=?', [copy_job['id']])
 # 2 改分镜 → 确认 → 生成（按分镜写提示词、无声生成、统一配乐）
 out = confirm(db, job['id'], {'beats': {'1-2': '我改的：三人回头挥手'}})
 check('确认后清除预览', 'photo_previews' not in out['params'])
-check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 4.36, str(out['params']['est_usd']))
+check('确认后状态 queued，预估 = 可灵 20s + 配乐', out['status'] == 'queued' and out['params']['est_usd'] == 4.46, str(out['params']['est_usd']))
 try:
     confirm(db, job['id'], {}); check('重复确认被拦截', False)
 except PermissionError:
