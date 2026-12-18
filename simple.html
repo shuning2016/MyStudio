@@ -48,12 +48,13 @@ button:disabled{cursor:not-allowed;opacity:.5}
 .banner code{font-family:ui-monospace,Menlo,monospace;background:#fff;border-radius:6px;padding:0 5px}
 
 /* 结果区 */
-.results{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.results{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .empty{text-align:center;padding:34px 10px;color:var(--g6)}
 .empty b{display:block;font-family:var(--display);font-size:18px;color:var(--ink);margin-bottom:4px}
 .res{border:2px solid var(--line);border-radius:16px;overflow:hidden;background:#fff}
-.res .screen{background:var(--ink);aspect-ratio:16/9;display:grid;place-items:center;color:#fff;position:relative}
-.res video{width:100%;height:100%;object-fit:contain;background:#1d2633;display:block}
+.res .screen{grid-template-columns:minmax(0,1fr);background:var(--ink);aspect-ratio:16/9;display:grid;place-items:center;color:#fff;position:relative}
+.res .screen:has(video){aspect-ratio:auto}
+.res video{width:100%;height:auto;object-fit:contain;background:#1d2633;display:block}
 .res .meta{padding:8px 10px;font-size:12px}
 .res .meta b{font-family:var(--display);font-size:13px}
 .spin{width:26px;height:26px;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:sp 1s linear infinite;margin:0 auto 6px}
@@ -211,7 +212,7 @@ h1{font-size:24px;letter-spacing:.04em}
 .btn-main{box-shadow:none;border-radius:12px;min-height:44px}
 #go{min-width:185px;min-height:48px}
 #go:after{content:' →';margin-left:8px}
-.results{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+@media(min-width:1025px) and (hover:hover){.results{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}}
 .res,.seg,#sbBody{min-width:0;overflow-wrap:anywhere}
 :focus-visible{outline:3px solid var(--t-text);outline-offset:2px}
 @media(max-width:700px){
