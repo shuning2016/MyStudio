@@ -101,7 +101,7 @@ by = {t['tool']: t for t in j['tasks']}
 check('照片取走后从 Blob 删除', row['request_url'] in blob.deleted)
 check('照片按顺序交给模型（2 张）', all(n == 2 for _, n in cp.submitted), str(cp.submitted))
 check('Seedance 提交被拒 → failed、不重试', by['seedance']['status'] == 'failed' and [s for s, _ in cp.submitted].count('seedance') == 1)
-check('可灵：公网链接直接给手机', by['kling']['status'] == 'done' and by['kling']['video'] == 'https://cos.example.com/k.mp4')
+check('可灵：限时签名链接也转存到 Blob（7 天）', by['kling']['status'] == 'done' and by['kling']['video'].startswith('https://blob.test/myvideo/out/') and 'ttl=7' in by['kling']['video'])
 check('Veo：内网链接转存到 Blob（7 天）', by['veo']['status'] == 'done' and by['veo']['video'].startswith('https://blob.test/myvideo/out/') and 'ttl=7' in by['veo']['video'])
 check('本机各存一份视频', all(os.path.exists(by[k]['local']) for k in ('kling', 'veo')))
 check('实际费用写回', by['kling'].get('usd_actual') == 1.23)

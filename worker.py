@@ -152,14 +152,19 @@ class Worker:
         self.log('任务结束', job['id'], [(t['name'], t['status']) for t in job['tasks']])
 
     def deliver(self, job, t, url):
-        """本机存一份；只能内网打开的链接转存到 Blob（7 天自动删除），手机才能看。"""
+        """本机存一份，并一律转存到 Blob（7 天自动删除）给手机看：
+        Compass 内网链接外网打不开；可灵（12 小时）、Seedance 的原始链接是限时签名，过期就看不了。
+        公网链接转存失败时退回原链接（至少当下能看）；内网链接转存失败则报错。"""
         data = self.get(url)
         local = self.out / f'{job["id"]}_{t["tool"]}_{t["n"]}.mp4'
         local.write_bytes(data)
-        if is_internal(url):
+        try:
             t['video'] = self.blob.put(f'myvideo/out/{local.name}', data, 'video/mp4', ttl_days=7)
             t['rehosted'] = True
-        else:
+        except Exception as e:
+            if is_internal(url):
+                raise
+            self.log('转存失败，先给原链接（会过期）', job['id'], t['tool'], type(e).__name__, str(e)[:120])
             t['video'] = url
         t.update(status='done', local=str(local), finished_at=time.time(), error=None)
 
