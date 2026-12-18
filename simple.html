@@ -275,6 +275,16 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
 .redoStatus.ready{background:var(--t-soft);color:var(--t-text);border-color:var(--line)}
 .redoStatus.error{background:#fff0ee;color:#a02b17}
 @media(prefers-reduced-motion:reduce){.redoStatus .spin{animation:none}}
+
+.clipBox{padding:12px;margin:12px 0;border-radius:14px;background:var(--t-soft);color:var(--t-text)}
+.clipBox b{font-size:15px}
+.clipBox .bar{margin-top:6px}
+.clipPlay{background:var(--t-text);color:white;padding:10px 14px;min-height:44px;border-radius:10px;font-weight:600}
+.versionLink{display:inline-flex;align-items:center;min-height:40px;color:var(--t-text);font-weight:600;padding:4px 8px}
+.segv.activePart{background:#fff1e5;border-radius:10px;padding:10px}
+#clipDlg video{display:block;width:100%;max-height:65dvh;background:#17212c;margin:10px 0}
+#clipDlg .heading button{min-height:42px;padding:0 10px}
+.res .meta .redoStatus{border-radius:12px;margin:6px 0 12px}
 </style>
 </head>
 <body>
@@ -340,6 +350,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   </section>
 </main>
 
+<dialog id="clipDlg" aria-labelledby="clipTitle"><div class="heading"><h2 id="clipTitle"></h2><button id="clipClose" class="btn btn-sub">关闭</button></div><video controls playsinline></video><div class="muted">仅预览片段，不会更换成片版本。</div></dialog>
 <dialog id="rdDlg"><div id="rdBody"></div></dialog>
 <dialog id="confirm">
   <h2 style="font-size:17px" id="cfTitle">确认生成？</h2>
@@ -756,7 +767,7 @@ function redoNotice(j,t,ti,previous){
   if(RB(j)){
     if(writing||hd||active.length||t.restitch){
       if(!run||!RB(previous||{})){
-        run={kind:writing?'prompt':hd?'hd':active.length?'video':'pick',parts:active,hd:hd?.i};
+        run={kind:writing?'prompt':hd?'hd':active.length?'video':'pick',parts:active.length&&t.last_redo?t.last_redo.parts:active,hd:hd?.i};
         redoRuns.set(key,run);
       }
     }
@@ -771,13 +782,14 @@ function redoNotice(j,t,ti,previous){
   let title,detail='',failed=false;
   if(run.kind==='prompt'){
     title=busy?'正在改写提示词':'新提示词已就绪';
-    detail='还未重新生成视频';
+    detail=busy?'仅改写文字，确认后才生成视频':'请检查改动，再点「用新提示词生成视频」';
     if(t.fix?.status==='failed'){failed=true;title='提示词改写失败';detail=t.fix.error;}
   }else if(run.kind==='hd'){
     const item=t.hd?.find(h=>h.i===run.hd);
     failed=['failed','unknown'].includes(item?.status);
     title=failed?'高清处理未完成':busy?'正在生成高清版':'高清版已生成';
-    detail=failed?item.error:busy?'下方仍是处理前的视频':'可在下方切换版本';
+    const parts=item?.parts||[];
+    detail=failed?item.error:busy?(item?.name||'高清处理')+(parts.length>1?' · 已完成 '+parts.filter(p=>p.status==='done').length+'/'+parts.length+' 段':'')+' · 原片仍可播放':'可在下方切换版本';
   }else{
     if(old&&old.video!==t.video)VIEW.delete(key);
     const current=active.find(({i,k})=>segments[i].takes[k].status!=='queued')||active[0];
@@ -788,9 +800,10 @@ function redoNotice(j,t,ti,previous){
       detail=failed?t.redo_error||j.error||bad[0]?.error||'请检查分段与版本':'新成片已就绪，点击下方播放';
     }else if(current){
       title=(queued?'等待重做':'正在重做')+'第 '+(current.i+1)+' 段 · 版本 '+(current.k+1);
-      detail=(parts.length>1?'已完成 '+done+'/'+parts.length+' 段 · ':'')+'下方仍是旧版，新片完成后自动更新';
+      if(t.last_redo?.edited||parts.some(x=>x?.given))title=(queued?'等待按新提示词生成':'正在按新提示词生成')+'第 '+(current.i+1)+' 段视频 · 版本 '+(current.k+1);
+      detail=(parts.length>1?'已完成 '+done+'/'+parts.length+' 段 · ':'')+'当前仍是旧版，生成后自动拼成完整视频';
     }else if(t.restitch){
-      title='正在拼接新版本';detail='下方仍是旧版';
+      title='正在拼接完整视频';detail='片段已选定，拼接完成后自动更新';
     }else{
       title='正在更新重做结果';detail='请稍候，无需重复提交';
     }
@@ -798,6 +811,18 @@ function redoNotice(j,t,ti,previous){
   if(queued)detail=j.worker_online===false?'Mac 离线，恢复连接后自动开始':'已排队 · '+detail;
   return `<div role="status" class="redoStatus ${busy?'':failed?'error':'ready'}">${busy?'<div class="spin" aria-hidden="true"></div>':''}<div><b>${esc(title)}</b><small>${esc(detail||'')}</small></div></div>`;
 }
+function latestClips(t,ti){
+  const parts=t.last_redo?.parts||[];
+  const list=parts.length?parts:(t.segs||[]).map((s,i)=>({i,k:(s.takes?.length||0)-1}));
+  const clips=list.filter(({i,k})=>k>0&&t.segs[i]?.takes?.[k]?.status==='done');
+  if(!clips.length)return '';
+  const included=!t.restitch&&!t.redo_error&&clips.every(({i,k})=>t.segs[i].pick===k);
+  return `<div class="clipBox"><b>${parts.length?'最近重做的片段':'重做片段'}</b>
+    <div>${included?'已自动拼入完整视频':t.redo_error?'拼接未完成，可在下方重试':t.restitch?'正在拼接':'在「分段重做与版本」中选择要使用的版本'}</div>
+    <div class="bar">${clips.map(({i,k})=>t.segs[i].takes[k].url?`<button class="clipPlay" data-clip="${ti},${i},${k}">▶ 第 ${i+1} 段 · 版本 ${k+1}</button>`:`<span>第 ${i+1} 段暂时没有单独预览</span>`).join('')}</div></div>`;
+}
+$('clipClose').onclick=()=>$('clipDlg').close();
+$('clipDlg').onclose=()=>{const video=$('clipDlg').querySelector('video');video.pause();video.removeAttribute('src');video.load();};
 function renderJob(j,previous=CUR){
   // 同一任务刷新时保留手改的提示词，换稿后不沿用。
   const root=$('results'), drafts=new Map();
@@ -818,7 +843,7 @@ function renderJob(j,previous=CUR){
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b>${notice?'':`<span class="pill ${sc}">${sn}</span>`}</div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a><button data-save="${ti}">存入素材库</button></div>${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
-      ${hdHtml(j,t,ti)}${fixHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti)}
+      ${latestClips(t,ti)}${fixHtml(j,t,ti)}${hdHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti,notice)}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>当前提示词</summary>${skillsHtml(t.skills_used)}${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div>${x.pick&&x.prompt_en&&takeOf(x)?.prompt?'<div class="tiny muted">和原片的提示词相比：</div>'+diffHtml(x.prompt_en,promptOf(x)):`<pre>${esc(promptOf(x))}</pre>`}`).join('')}</details>`:''}</div></div>`}).join('');
@@ -853,19 +878,20 @@ function renderJob(j,previous=CUR){
 /* ---------- 单段重做 + 多版本 ---------- */
 const TKS={queued:'排队中',submitting:'提交中',running:'生成中',failed:'失败',unknown:'状态未知'};
 const RB=j=>['redo_queued','redoing'].includes(j.status);
-function segsHtml(j,t,ti){
+function segsHtml(j,t,ti,notice){
   if(t.status!=='done'||!(t.segs||[]).length) return '';
   let a=0; const busy=RB(j), iss=allIss(t);
   const rows=t.segs.map((s,i)=>{const tk=s.takes||[{label:'原片',status:'done'}], pk=s.pick||0, d=+(tk[pk]?.dur||s.duration), from=a; a+=d;
     const mine=iss.filter(x=>+x.seg===i+1), hi=mine.some(x=>x.severity==='high');
-    return `<div class="segv"><div class="hd"><b>第 ${i+1} 段</b><span class="muted">${from.toFixed(1)}–${a.toFixed(1)} 秒</span>
+    const pending=busy&&tk.some(x=>['queued','submitting','running'].includes(x.status));
+    return `<div class="segv ${pending?'activePart':''}"><div class="hd"><b>第 ${i+1} 段</b><span class="muted">${from.toFixed(1)}–${a.toFixed(1)} 秒</span>
       ${mine.length?`<span class="pill ${hi?'p-red':'p-grey'}">${mine.length} 个问题</span>`:''}<span style="flex:1"></span>
       <button class="btn btn-sub" style="padding:4px 12px;font-size:13px" data-redo="${ti},${i}" ${busy?'disabled':''}>重做这段</button></div>
-      ${tk.length>1?`<div class="tk">${tk.map((x,k)=>`<button class="pill ${k===pk?'p-teal':x.status==='done'?'p-grey':'p-red'}" data-pick="${ti},${i},${k}" ${k===pk||x.status!=='done'||busy?'disabled':''}
-        title="${x.status==='done'?'改用这个版本':esc(x.error||'')}">${k===pk?'✓ ':''}版本${k+1} · ${esc(x.label)}${x.status!=='done'?' · '+(TKS[x.status]||x.status):''}</button>${x.url?`<a class="tiny" href="${esc(x.url)}" target="_blank" rel="noopener" style="color:var(--t-text)">看</a>`:''}`).join('')}</div>`:''}
+      ${tk.length>1?`<div class="tk">${tk.map((x,k)=>`<button class="pill ${k===pk?'p-teal':x.status==='done'?'p-grey':'p-red'}" data-pick="${ti},${i},${k}" ${(k===pk&&!t.redo_error)||x.status!=='done'||busy?'disabled':''}
+        title="${x.status==='done'?'改用这个版本':esc(x.error||'')}">${k===pk?(t.redo_error?'重试拼接 · ':t.restitch?'待拼接 · ':'✓ 已采用 · '):'使用 '}版本${k+1} · ${esc(x.label)}${x.status!=='done'?' · '+(TKS[x.status]||x.status):''}</button>${x.url?`<button class="versionLink" data-clip="${ti},${i},${k}">▶ 预览版本 ${k+1}</button>`:''}`).join('')}</div>`:''}
       ${tk.filter(x=>x.status==='failed'||x.status==='unknown').slice(-1).map(x=>`<div class="err">版本${x.k+1}：${esc(x.error||'失败')}</div>`).join('')}</div>`;}).join('');
   return `<details class="pr" ${t.review?.verdict==='redo'||(busy&&!(t.hd||[]).some(h=>['queued','running'].includes(h.status)))||t.segs.some(s=>(s.takes||[]).length>1)?'open':''}><summary>分段重做与版本</summary>
-    ${busy?'<div class="hint">Mac 正在处理…原来的视频还能看</div>':''}${t.redo_error?`<div class="warn">${esc(t.redo_error)}</div>`:''}${rows}</details>`;
+    ${notice||''}${t.segs.some(s=>s.takes?.length>1)?'<div class="muted">选择其他版本后自动重新拼接，不另收费。</div>':''}${t.redo_error?`<div class="warn">${esc(t.redo_error)}</div>`:''}${rows}</details>`;
 }
 const MODES=[['kling','可灵 V4 重新生成','有家人出镜时用：人物最稳定'],['veo','Veo 3.1 重新生成','风景、空镜、插画；每段只能 4/6/8 秒'],
   ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
@@ -921,7 +947,7 @@ function fixHtml(j,t,ti){
     ${x.items.map(it=>`<div style="margin-top:8px"><b>第 ${it.seg+1} 段 · ${it.dur} 秒</b><div class="fix" style="white-space:pre-line">${esc(it.note)}</div><div data-dfbox="${it.seg}">${diffHtml(it.old??promptOf(t.segs[it.seg]),it.prompt)}</div><textarea data-fixp="${it.seg}" hidden>${esc(it.prompt)}</textarea>
       <button class="linkbtn tiny" data-fixedit="${it.seg}">编辑提示词</button></div>`).join('')}
     <div class="muted" data-fixq style="margin-top:6px">计算费用…</div>
-    <div class="bar"><button class="btn btn-main btn-s" data-fixgo disabled>用新提示词重做</button><button class="linkbtn tiny" data-fixdrop="${ti}">放弃修改</button></div></div>`;
+    <div class="bar"><button class="btn btn-main btn-s" data-fixgo disabled>用新提示词生成视频</button><button class="linkbtn tiny" data-fixdrop="${ti}">放弃修改</button></div></div>`;
 }
 /* ---------- 变清晰 ---------- */
 const HDO=h=>['queued','running'].includes(h.status);
@@ -937,18 +963,18 @@ function hdHtml(j,t,ti){
       ${h.stale?'<span class="pill p-grey">换段之前做的</span>':''}<span class="muted">${h.usd?'实际 '+money(h.usd):'预估 '+money(h.usd_est)}</span><span style="flex:1"></span>
       ${h.url?`<button class="linkbtn tiny" data-view="${ti},${v.hd?.i===h.i?'orig':h.i}">${v.hd?.i===h.i?'改看原来的':'看这个'}</button>`:''}</div>
       ${h.error?`<div class="err">${esc(h.error)}</div>`:''}</div>`).join('');
-  return `<div class="rv tiny"><b>变清晰</b> <span class="muted">现在是 ${t.resolution}${t.resolution==='480p'?' 试片':''}，满意了再做</span>${rows}
+  return `<div class="rv tiny"><b>变清晰</b> <span class="muted">原片 ${t.resolution}</span><div>放大保留原动作。${t.tool==='seedance'&&t.resolution==='480p'?'各段草稿有效时，还可重新生成 1080p 或 4K，画面可能略有变化。':''}</div>${rows}
     ${hd.some(HDO)?'<div class="hint">Mac 正在做高清版，放大可能要半小时左右；原来的视频还能看</div>':''}
-    ${low?`<div class="bar" style="margin-top:6px"><button class="btn btn-sub btn-s" data-hd="${ti},up-pro" ${busy?'disabled':''}>放大到 1080p</button>${t.tool==='seedance'&&t.resolution==='480p'?`<button class="btn btn-sub btn-s" data-hd="${ti},final-1080p" ${busy?'disabled':''}>正式出 1080p</button>`:''}</div>`:''}</div>`;
+    ${low?`<div class="bar" style="margin-top:6px"><button class="btn btn-sub btn-s" data-hd="${ti},up-pro" ${busy?'disabled':''}>放大到 1080p</button>${t.tool==='seedance'&&t.resolution==='480p'?`<button class="btn btn-sub btn-s" data-hd="${ti},final-1080p" ${busy?'disabled':''}>高清重生成选项</button>`:''}</div>`:''}</div>`;
 }
 async function openHd(j,ti,want){
   let o;try{o=(await api('/api/redo',{op:'hd_quote',id:j.id,n:ti})).options;}catch(e){alert(e.message);return;}
-  let k=(o.find(x=>x.k===want&&!x.why)||o.find(x=>!x.why))?.k;
+  let k=o.find(x=>x.k===want&&!x.why)?.k;
   $('rdBody').innerHTML=`<h2 style="font-size:17px">变清晰</h2><p class="tiny muted">原来的成片会留着。先放大看看；脸或细节不够好，再花钱正式出片。</p>
     <div class="modes" id="hdO"></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn btn-sub btn-s" id="hdX">取消</button><button class="btn btn-main btn-s" id="hdGo">确认</button></div>`;
   const draw=()=>{$('hdO').innerHTML=o.map(x=>`<button class="${x.k===k?'on':''}" data-o="${x.k}" ${x.why?'disabled':''}><b>${esc(x.name)} · ${money(x.usd)}</b>${x.k==='up-pro'?' <span class="pill p-teal" style="display:inline-block">推荐先试</span>':''}<span>${esc(x.why||x.tip)}</span></button>`).join('');
     $('hdO').querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{k=b.dataset.o;draw();});
-    const c=o.find(x=>x.k===k);$('hdGo').disabled=!c||!can();$('hdGo').textContent=c?`确认 · ${money(c.usd)}`:'没有可选的';};
+    const c=o.find(x=>x.k===k);$('hdGo').disabled=!c||!can();$('hdGo').textContent=c?`确认 · ${money(c.usd)}`:o.some(x=>!x.why)?'请选择方案':'暂无可用方案';};
   $('hdX').onclick=()=>$('rdDlg').close();
   $('hdGo').onclick=async()=>{const c=o.find(x=>x.k===k);if(!c)return;$('hdGo').disabled=true;
     try{const accepted=await api('/api/redo',{op:'hd',id:j.id,n:ti,k,expect:c.usd});VIEW.delete(j.id+':'+ti);$('rdDlg').close();watch(j.id,accepted);}catch(e){alert(e.message);$('hdGo').disabled=false;}};
@@ -956,6 +982,14 @@ async function openHd(j,ti,want){
 }
 function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
   const R=$('results'), each=(s,f)=>R.querySelectorAll(s).forEach(f), busy=RB(j);
+  each('[data-clip]',b=>b.onclick=()=>{
+    const [ti,i,k]=b.dataset.clip.split(',').map(Number);
+    const dlg=$('clipDlg'),video=dlg.querySelector('video');
+    R.querySelectorAll('video').forEach(v=>v.pause());
+    $('clipTitle').textContent='第 '+(i+1)+' 段 · 版本 '+(k+1);
+    video.src=j.tasks[ti].segs[i].takes[k].url;
+    dlg.showModal();video.play().catch(()=>{});
+  });
   each('[data-hd]',b=>b.onclick=()=>{const[ti,k]=b.dataset.hd.split(',');openHd(j,+ti,k);});
   each('[data-view]',b=>b.onclick=()=>{const[ti,v]=b.dataset.view.split(',');VIEW.set(j.id+':'+ti,v==='orig'?v:+v);renderJob(CUR?.id===j.id?CUR:j);});
   const tally=ti=>{const live=new Set(allIss(j.tasks[ti]).map(x=>x.k));picks(j,ti).forEach(k=>live.has(k)||picks(j,ti).delete(k));const n=picks(j,ti).size,b=R.querySelector(`[data-fixopen="${ti}"]`);if(b){b.hidden=!n;b.disabled=!n||busy;b.textContent=n?`修改选中的 ${n} 条`:'勾选要改的问题';}};
@@ -968,7 +1002,7 @@ function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
   each('[data-fix]',box=>{box.querySelectorAll('[data-fixedit]').forEach(b=>b.onclick=()=>{const k=b.dataset.fixedit,a=box.querySelector(`[data-fixp="${k}"]`),d=box.querySelector(`[data-dfbox="${k}"]`);
       a.hidden=!a.hidden;d.hidden=!a.hidden;b.textContent=a.hidden?'编辑提示词':'查看改动';if(a.hidden){const it=j.tasks[+box.dataset.fix].fix.items.find(y=>y.seg===+k);d.innerHTML=diffHtml(it.old??promptOf(j.tasks[+box.dataset.fix].segs[+k]),a.value);bindDiff(d);}else a.focus();});
     const ti=+box.dataset.fix,x=j.tasks[ti].fix,go=box.querySelector('[data-fixgo]'),line=box.querySelector('[data-fixq]');let q=null;
-    api('/api/redo',{op:'quote',fix:true,id:j.id,n:ti,segs:x.items.map(i=>i.seg),mode:x.mode}).then(r=>{q=r;line.innerHTML=`视频 ${r.dur} 秒 ${money(r.video_usd)} + AI 复核 ${money(r.review_usd)}${r.notes.map(y=>'<br>· '+esc(y)).join('')}`;go.textContent=`用新提示词重做 · ${money(r.usd)}`;go.disabled=!can()||busy;}).catch(e=>{line.textContent=e.message;});
+    api('/api/redo',{op:'quote',fix:true,id:j.id,n:ti,segs:x.items.map(i=>i.seg),mode:x.mode}).then(r=>{q=r;line.innerHTML=`视频 ${r.dur} 秒 ${money(r.video_usd)} + AI 复核 ${money(r.review_usd)}${r.notes.map(y=>'<br>· '+esc(y)).join('')}`;go.textContent=`用新提示词生成视频 · ${money(r.usd)}`;go.disabled=!can()||busy;}).catch(e=>{line.textContent=e.message;});
     go.onclick=async()=>{go.disabled=true;const prompts={};box.querySelectorAll('[data-fixp]').forEach(a=>prompts[a.dataset.fixp]=a.value);
       try{const accepted=await api('/api/redo',{op:'redo_fix',id:j.id,n:ti,prompts,expect:q.usd});watch(j.id,accepted);}catch(e){alert(e.message);go.disabled=false;}};});
 }

@@ -196,6 +196,8 @@ def _add_takes(t, segs, q, notes, prompts=None):
             raise PermissionError(f'第 {i + 1} 段已经在重做了')
         if len(s['takes']) >= MAX_TAKES:
             raise ValueError(f'第 {i + 1} 段已经有 {MAX_TAKES} 个版本，到上限了')
+    t['last_redo'] = {'edited': prompts is not None,
+                      'parts': [{'i': i, 'k': len(s['takes'])} for i, s in segs]}
     for i, s in segs:
         s['takes'].append(dict(k=len(s['takes']), label=q['name'], mode=q['mode'], tool=q['tool'], dur=q['durs'][i], res=q['res'],
                                status='queued', note=notes[i], usd_est=round(q['usd'] / len(segs), 2), created=time.time(),
@@ -273,7 +275,7 @@ def request(db, jid, req, max_usd, read_job):
             raise LookupError('找不到这个版本')
         if tk['status'] != 'done':
             raise ValueError('这个版本没有生成成功，不能用')
-        if k == s.get('pick', 0):
+        if k == s.get('pick', 0) and not t.get('redo_error'):
             return job
         s['pick'] = k; t['restitch'] = True
     elif op == 'redo':

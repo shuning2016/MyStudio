@@ -170,8 +170,13 @@ try:
         cdp.ev(ws, "window._b=document.querySelector('[data-dfbox]').innerHTML;const[a,b]=" + pair.read_text() + ";document.querySelector('[data-dfbox]').innerHTML=diffHtml(a,b);bindDiff(document);document.querySelector('[data-fix]').scrollIntoView();1"); time.sleep(.3); shot(ws, '9b_real')
         print('   真实样本：', cdp.ev(ws, "document.querySelector('[data-dfbox]').textContent.slice(0,40)"))
     cdp.ev(ws, "document.querySelector('[data-fixp]').value+=' USER EDIT';document.querySelector('[data-fixgo]').click();1")
+    check('提示词确认后明确显示生成视频', cdp.wait(ws, "document.querySelector('.meta .redoStatus')?.textContent.includes('新提示词生成')", 4))
     check('用改过的提示词重做', cdp.wait(ws, "CUR.status==='done'&&CUR.tasks[0].segs[1].takes.length===3&&!CUR.tasks[0].fix", 90) and vid.calls[-1]['prompt'].endswith('USER EDIT') and len(vid.calls) == n0 + 1)
     cdp.wait(ws, "document.querySelector('#results').textContent.includes('版本3')", 10)
+    check('新片段已自动拼入，能直接预览', cdp.ev(ws, "document.querySelector('.clipBox').textContent.includes('已自动拼入') && document.querySelector('.clipPlay').dataset.clip==='0,1,2'"))
+    cdp.ev(ws, "document.querySelector('.clipPlay').click();1")
+    check('弹窗播放所选版本', cdp.ev(ws, "$('clipDlg').open && $('clipDlg').querySelector('video').getAttribute('src')===CUR.tasks[0].segs[1].takes[2].url"))
+    cdp.ev(ws, "$('clipClose').click();1")
     check('「查看提示词」显示现在用的这一版', cdp.ev(ws, "$('results').textContent.includes('USER EDIT')"))
     # 变清晰
     w.share = lambda d: 'https://blob.test/x'; w.unshare = lambda u: None
