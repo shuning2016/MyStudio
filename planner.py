@@ -312,8 +312,9 @@ class Planner:
         return self.write_beats(idea, sb, [(k, key_desc(k)) for k in keys], extra, fixed=fixed)
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
-    def compile(self, idea, sb, tool, segs, images, sound='music', extra=()):
+    def compile(self, idea, sb, tool, segs, images, sound='music', extra=(), revise=None):
         """按 skills/ 里的导演 skill，把（用户确认过的）中文分镜写成发给视频模型的英文提示词。
+        revise：{段落键: {prompt, note}}，重做时带上原来用的提示词和要改的问题，只改该改的地方。
         返回 ({段落键: 提示词}, {段落键: 仍未解决的问题})。一次调用写完这个工具的所有段落，保证人物、光线前后一致。"""
         photos = sb.get('photos') or []
         picked = skillbook.pick(idea, photos, len(images or []))
@@ -339,6 +340,18 @@ Photos, in order (attached below):
 
 Segments to write (each one becomes its own generation; keep people, wardrobe, light and screen direction consistent from one to the next):
 {chr(10).join(lines)}'''
+        for k, r in (revise or {}).items():
+            ask += f'''
+
+REVISION of segment "{k}". It was already generated once and the user watched the result. Seconds are counted from the start of this segment.
+What must change (Chinese, highest priority, fix every line):
+{r["note"]}
+Prompt that produced the flawed result:
+<previous_prompt>
+{r.get("prompt") or "(not available)"}
+</previous_prompt>
+Write a new prompt that fixes every point above. Turn each fix into concrete, visible, positive direction (who, how many, pose, proportions, where things come from and go) placed at the right moment.
+Keep everything that was not criticised. The attached first/last frames are the anchors for this new take; if the previous prompt disagrees with them, follow the frames.'''
         content = [{'type': 'text', 'text': prefix}, {'type': 'text', 'text': ask}]
         for b in images or []:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})

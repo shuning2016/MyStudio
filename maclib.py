@@ -106,7 +106,7 @@ class MacLibrary:
         if not job:
             raise ValueError('找不到原来的任务')
         t = job['tasks'][td['n']]; seg = td.get('seg')
-        src = Path((t if seg is None else t['segs'][seg]).get('local') or '')
+        src = Path((t['hd'][td['hd']] if td.get('hd') is not None else t if seg is None else t['segs'][seg]).get('local') or '')
         if not src.is_file():
             raise ValueError('这段视频的文件已经不在 Mac 上了')
         tmp = self.root / f'{a["id"]}.mp4.part'

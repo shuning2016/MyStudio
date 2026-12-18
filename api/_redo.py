@@ -1,13 +1,17 @@
-"""单段重做 + 多版本挑选（专业工具的做法：只换坏的那一段，旧版本留着，随时换回去）。
+"""成片之后的修改：单段重做 + 多版本挑选、按复核问题重写提示词、变清晰（放大 / 用草稿正式出片）。
 Vercel 和本机共用：这里只报价、改任务记录、排队（status=redo_queued）；真正生成、拼接由 Mac 的 segredo.py 做。
 
 每段的版本存在 seg['takes']：版本 1 是原片，之后每次重做加一个；seg['pick'] 是成片里用的那个。
+按问题改：t['fix'] 里先由 AI 写好新提示词（status=ready）给用户看、可改，确认后才重做视频。
+变清晰：t['hd'] 里每项是一条高清成片，原来的成片不动。
 """
 import json, time
-from _core import TOOLS, per_second_usd, review_usd, MUSIC_USD
+from _core import TOOLS, per_second_usd, review_usd, MUSIC_USD, ENHANCE_USD_MIN
 
-REDO_PROMPT_USD = 0.10   # Opus 5.5 只写一段的导演提示词
+REDO_PROMPT_USD = 0.22   # Opus 5.5 重写一段的导演提示词：2026-12-18 实测首次 $0.133 + 自动修正一轮 $0.087
 MAX_TAKES = 6
+PROMPT_MAX = {'kling': 2500, 'veo': 4000, 'seedance': 7000}   # 用户改提示词时的字符上限（比 skillbook.BUDGET 略宽）
+DRAFT_DAYS = 14          # Seedance 草稿编号的有效期
 BUSY = ('queued', 'submitting', 'running')
 MODES = {   # 2026-12-18 调研结论：有家人用可灵；没有真人用 Veo / Seedance；只改几秒只有 Seedance 能做
     'kling': dict(name='可灵 V4', tool='kling', edit=False, tip='有家人出镜时用：人物最稳定'),
@@ -26,6 +30,17 @@ def picked(s):
 
 def seg_len(s):
     return float((picked(s) or {}).get('dur') or s['duration'])
+
+
+def prompt_of(s):
+    """成片里这一段实际用的提示词。"""
+    return (picked(s) or {}).get('prompt') or s.get('prompt_en') or ''
+
+
+def draft_of(s):
+    """成片里这一段对应的 Seedance 草稿 {id, at}；不是草稿返回 None。版本 1 的任务编号记在分段本身上。"""
+    p = picked(s); x = p if p and p['k'] else s
+    return dict(id=x['task_id'], at=x.get('submitted_at') or 0) if x.get('draft') and x.get('task_id') else None
 
 
 def take_dur(tool, want):
@@ -56,60 +71,172 @@ def _find(job, n, seg):
     return t, i, s
 
 
-def quote(job, req, max_usd):
-    """报价，不写任何东西。"""
-    t, i, s = _find(job, req.get('n'), req.get('seg'))
+def _segs(job, req):
+    """请求里的一段（seg）或几段（segs）→ (任务, [(下标, 段)])，按先后排好。"""
+    want = req['segs'] if isinstance(req.get('segs'), list) else [req.get('seg')]
+    if not want:
+        raise ValueError('先选要重做的段')
+    got = {}
+    for x in want:
+        t, i, s = _find(job, req.get('n'), x); got[i] = s
+    return t, sorted(got.items())
+
+
+def _res(tool, t):
+    """重做用原片的清晰度；这个工具没有这一档就用它最接近的。"""
+    have = TOOLS[tool]['res']
+    if not have or t.get('resolution') not in ('480p', '720p', '1080p', '4k'):
+        return '1080p'
+    return t['resolution'] if t['resolution'] in have else have[0]
+
+
+def quote(job, req, max_usd, prompts=True):
+    """报价，不写任何东西。prompts=False：提示词已经写好，不再算这笔钱。"""
+    t, segs = _segs(job, req)
     m = MODES.get(req.get('mode'))
     if not m:
         raise ValueError('不支持的做法')
-    tool = m['tool']
-    res = t['resolution'] if t.get('resolution') in ('720p', '1080p', '4k') else '1080p'
-    want = seg_len(s); notes = []
-    if m['edit']:
-        dur = want
-        if not 4 <= dur <= 30:
-            raise ValueError('这一段不到 4 秒，Seedance 不能只改其中几秒，请用重新生成')
-        try:
-            a, b = float(req.get('start')), float(req.get('end'))
-        except (TypeError, ValueError):
-            raise ValueError('写清楚要改这一段的第几秒到第几秒')
-        if not (0 <= a < b <= dur + 0.05):
-            raise ValueError(f'要改的时间要在这一段的 0–{dur:.1f} 秒之内')
-        video = per_second_usd('seedance', res, False) * dur * 2
-        notes.append('原片的秒数也计费，所以比重新生成贵')
-        extra = dict(start=round(a, 1), end=round(b, 1))
-    else:
-        dur = take_dur(tool, want)
-        if abs(dur - want) > 0.6:
-            notes.append(f'这一段原来 {want:.0f} 秒，{TOOLS[tool]["name"]} 做 {dur} 秒，成片总长会跟着变')
-        video = per_second_usd(tool, res, False) * dur
-        extra = {}
+    if m['edit'] and len(segs) > 1:
+        raise ValueError('只改几秒一次只能改一段')
+    tool = m['tool']; res = _res(tool, t)
+    video = 0; notes = []; extra = {}; durs = {}
+    for i, s in segs:
+        want = seg_len(s)
+        if m['edit']:
+            dur = want
+            if not 4 <= dur <= 30:
+                raise ValueError('这一段不到 4 秒，Seedance 不能只改其中几秒，请用重新生成')
+            try:
+                a, b = float(req.get('start')), float(req.get('end'))
+            except (TypeError, ValueError):
+                raise ValueError('写清楚要改这一段的第几秒到第几秒')
+            if not (0 <= a < b <= dur + 0.05):
+                raise ValueError(f'要改的时间要在这一段的 0–{dur:.1f} 秒之内')
+            video += per_second_usd('seedance', res, False) * dur * 2
+            notes.append('原片的秒数也计费，所以比重新生成贵')
+            extra = dict(start=round(a, 1), end=round(b, 1))
+        else:
+            dur = take_dur(tool, want)
+            if abs(dur - want) > 0.6:
+                notes.append(f'第 {i + 1} 段原来 {want:.0f} 秒，{TOOLS[tool]["name"]} 做 {dur} 秒，成片总长会跟着变')
+            video += per_second_usd(tool, res, False) * dur
+        durs[i] = dur
     if tool == 'veo' and t['tool'] != 'veo':
         notes.append('Veo 只有横竖两种比例，和原片比例不同时会补边')
-    total = sum(seg_len(x) for x in t['segs']) - want + dur
+    total = sum(durs.get(i, seg_len(x)) for i, x in enumerate(t['segs']))
     music = MUSIC_USD if t.get('music') == 'ok' and not t.get('music_file') else 0
-    usd = round(video + (0 if m['edit'] else REDO_PROMPT_USD) + review_usd(total) + music, 2)
+    prompt = 0 if m['edit'] or not prompts else REDO_PROMPT_USD * len(segs)
+    usd = round(video + prompt + review_usd(total) + music, 2)
     if usd > max_usd:
         raise ValueError(f'预估 ${usd} 超过单次上限 ${max_usd}')
-    return dict(mode=req['mode'], tool=tool, name=m['name'], tip=m['tip'], dur=dur, res=res, usd=usd, video_usd=round(video, 2),
-                review_usd=review_usd(total), notes=notes, **extra)
+    return dict(mode=req['mode'], tool=tool, name=m['name'], tip=m['tip'], dur=round(sum(durs.values()), 1), durs=durs, res=res, usd=usd, video_usd=round(video, 2),
+                prompt_usd=round(prompt, 2), write_usd=round(REDO_PROMPT_USD * len(segs), 2), review_usd=review_usd(total), notes=notes, **extra)
+
+
+def _notes(t, segs, req):
+    """用户勾选的复核问题 + 自己写的要求 → 每段的修改说明。问题内容以任务里存的为准，页面只传编号。"""
+    iss = (t.get('review') or {}).get('issues') or []
+    own = str(req.get('note') or '').strip()[:600]
+    by = {i: [] for i, _ in segs}
+    for k in req.get('issues') or []:
+        if not isinstance(k, int) or isinstance(k, bool) or not 0 <= k < len(iss):
+            raise ValueError('复核结果有变化，请刷新后重新选')
+        x = iss[k]; i = int(x['seg']) - 1
+        if i not in by:
+            raise ValueError(f'选中的问题在第 {i + 1} 段，但没有选重做这一段')
+        at = max(0, float(x['t']) - sum(seg_len(s) for s in t['segs'][:i]))
+        by[i].append(f'本段第 {at:.1f} 秒：{x["desc"]} → 改法：{x["fix"]}')
+    out = {}
+    for i, lines in by.items():
+        lines += [own] if own else []
+        if not lines:
+            raise ValueError(f'第 {i + 1} 段还没写要改什么：勾选一条问题，或者写一句')
+        out[i] = '\n'.join(lines)
+    return out
+
+
+def _expect(req, usd):
+    """用户看到的价格和实际不一致就不提交。"""
+    if req.get('expect') is not None and abs(float(req['expect']) - usd) > 0.011:
+        raise ValueError(f'价格有变化（现在是 ${usd}），没有提交，请再确认一次')
+
+
+def _add_takes(t, segs, q, notes, prompts=None):
+    ensure_takes(t)
+    for i, s in segs:
+        if any(x['status'] in BUSY for x in s['takes']):
+            raise PermissionError(f'第 {i + 1} 段已经在重做了')
+        if len(s['takes']) >= MAX_TAKES:
+            raise ValueError(f'第 {i + 1} 段已经有 {MAX_TAKES} 个版本，到上限了')
+    for i, s in segs:
+        s['takes'].append(dict(k=len(s['takes']), label=q['name'], mode=q['mode'], tool=q['tool'], dur=q['durs'][i], res=q['res'],
+                               status='queued', note=notes[i], usd_est=round(q['usd'] / len(segs), 2), created=time.time(),
+                               **({'given': prompts[i]} if prompts else {}), **{x: q[x] for x in ('start', 'end') if x in q}))
+
+
+# ---------- 变清晰 ----------
+def hd_options(t, max_usd, now=None):
+    """这条成片能怎么变清晰、各多少钱；不能用的写明原因。1080p 以上的成片没有可选项。"""
+    if t.get('status') != 'done' or t.get('resolution') not in ('480p', '720p'):
+        return []
+    secs = sum(seg_len(s) for s in t['segs'])
+    out = [dict(k='up-pro', kind='up', tier='professional', res='1080p', name='专业放大到 1080p', usd=round(ENHANCE_USD_MIN['pro'] * secs / 60, 2),
+                tip='画面和动作不变，细节补得最好；比较慢，20 秒可能要半小时'),
+           dict(k='up-std', kind='up', tier='standard', res='1080p', name='标准放大到 1080p', usd=max(.01, round(ENHANCE_USD_MIN['std'] * secs / 60, 2)),
+                tip='画面和动作不变，主要是变锐利；最便宜')]
+    if t['tool'] == 'seedance' and t['resolution'] == '480p':
+        ds = [draft_of(s) for s in t['segs']]; now = now or time.time()
+        why = ('成片里有的段不是 Seedance 480p 草稿（比如换了别的模型重做），只能放大' if not all(ds) else
+               f'草稿已经超过 {DRAFT_DAYS} 天，失效了，只能放大' if any(now - d['at'] > (DRAFT_DAYS - .1) * 86400 for d in ds) else None)
+        for res, name in (('1080p', '正式出 1080p'), ('4k', '正式出 4K')):
+            out.append(dict(k='final-' + res, kind='final', tier=None, res=res, name=name, usd=round(per_second_usd('seedance', res, False) * secs, 2), why=why,
+                            tip='用同一份草稿重新生成，是真正的高清细节；构图、动作基本一致，但不保证每一帧都一样' + ('，各段接缝可能有轻微跳动' if len(t['segs']) > 1 else '')))
+    for x in out:
+        if x['usd'] > max_usd and not x.get('why'):
+            x['why'] = f'超过单次上限 ${max_usd:g}'
+        if any(h['key'] == x['k'] and h['status'] == 'done' and not h.get('stale') for h in t.get('hd') or []):
+            x['why'] = '已经做过了，见下面的高清版本'
+    return out
+
+
+def _add_hd(t, req, max_usd):
+    o = next((x for x in hd_options(t, max_usd) if x['k'] == req.get('k')), None)
+    if not o:
+        raise ValueError('这条视频不能这样变清晰')
+    if o.get('why'):
+        raise ValueError(o['why'])
+    _expect(req, o['usd'])
+    parts = ([dict(tool='enhance', status='queued')] if o['kind'] == 'up' else
+             [dict(tool='seedance', status='queued', draft_id=draft_of(s)['id']) for s in t['segs']])
+    hd = t.setdefault('hd', [])
+    hd.append(dict(i=len(hd), key=o['k'], kind=o['kind'], tier=o['tier'], res=o['res'], name=o['name'], usd_est=o['usd'], status='queued', created=time.time(), parts=parts))
+
+
+def _commit(db, jid, job, read_job, status='redo_queued'):
+    _, n = db.q("UPDATE MyVideoJob SET status=?, tasks=?, updated=? WHERE id=? AND status='done'",
+                [status, json.dumps(job['tasks'], ensure_ascii=False), time.time(), jid])
+    if n != 1:
+        raise PermissionError('任务刚刚有变化，请刷新后再试')
+    return read_job(db, jid)
 
 
 def request(db, jid, req, max_usd, read_job):
-    """op=quote 报价；op=redo 加一个新版本并排队（会扣费）；op=pick 换用某个版本（免费，Mac 重新拼接）。"""
+    """不花钱：quote 报价、hd_quote 变清晰的选项和价格、pick 换用某个版本（Mac 重新拼接）、drop_fix 放弃写好的提示词。
+    要花钱（都先报价，expect 对不上就不提交）：redo 直接重做；prompts 先按问题重写提示词；redo_fix 用写好的提示词重做；hd 变清晰。"""
     job = read_job(db, jid)
     if not job:
         raise LookupError('找不到这个任务')
     op = req.get('op')
     if op == 'quote':
-        return quote(job, req, max_usd)
+        return quote(job, req, max_usd, prompts=not req.get('fix'))
+    if op == 'hd_quote':
+        return {'options': hd_options(_find(job, req.get('n'), 0)[0], max_usd)}
     if job['status'] in ('redo_queued', 'redoing'):
         raise PermissionError('上一个修改还在处理，等它做完再改')
     if job['status'] != 'done':
         raise ValueError('视频还没生成好')
-    t, i, s = _find(job, req.get('n'), req.get('seg'))
-    ensure_takes(t)
     if op == 'pick':
+        t, i, s = _find(job, req.get('n'), req.get('seg')); ensure_takes(t)
         try:
             k = int(req.get('take'))
             tk = s['takes'][k]
@@ -121,21 +248,32 @@ def request(db, jid, req, max_usd, read_job):
             return job
         s['pick'] = k; t['restitch'] = True
     elif op == 'redo':
-        q = quote(job, req, max_usd)
-        if any(x['status'] in BUSY for x in s['takes']):
-            raise PermissionError('这一段已经在重做了')
-        if len(s['takes']) >= MAX_TAKES:
-            raise ValueError(f'这一段最多 {MAX_TAKES} 个版本，先删掉不要的再试')
-        note = str(req.get('note') or '').strip()[:400]
-        if not note:
-            raise ValueError('写一句这段哪里不好、想怎么改')
-        s['takes'].append(dict(k=len(s['takes']), label=q['name'], mode=q['mode'], tool=q['tool'], dur=q['dur'], res=q['res'],
-                               status='queued', note=note, usd_est=q['usd'], created=time.time(),
-                               **{x: q[x] for x in ('start', 'end') if x in q}))
+        q = quote(job, req, max_usd); t, segs = _segs(job, req); _expect(req, q['usd'])
+        _add_takes(t, segs, q, _notes(t, segs, req)); t.pop('fix', None)
+    elif op == 'prompts':
+        q = quote(job, req, max_usd); t, segs = _segs(job, req)
+        if MODES[req['mode']]['edit']:
+            raise ValueError('“只改几秒”不用写提示词，直接重做就可以')
+        _expect(req, q['write_usd']); notes = _notes(t, segs, req); ensure_takes(t)
+        t['fix'] = dict(status='queued', mode=req['mode'], name=q['name'], created=time.time(),
+                        items=[dict(seg=i, note=notes[i], dur=q['durs'][i]) for i, _ in segs])
+    elif op == 'redo_fix':
+        t, _, _ = _find(job, req.get('n'), 0); fx = t.get('fix') or {}
+        if fx.get('status') != 'ready':
+            raise ValueError('新提示词还没写好')
+        r2 = dict(req, mode=fx['mode'], segs=[x['seg'] for x in fx['items']])
+        q = quote(job, r2, max_usd, prompts=False); _, segs = _segs(job, r2); _expect(req, q['usd'])
+        edits = req.get('prompts') if isinstance(req.get('prompts'), dict) else {}
+        texts = {x['seg']: str(edits.get(str(x['seg']), x['prompt'])).strip() for x in fx['items']}
+        for i, v in texts.items():
+            if not 20 <= len(v) <= PROMPT_MAX[q['tool']]:
+                raise ValueError(f'第 {i + 1} 段的提示词要在 20–{PROMPT_MAX[q["tool"]]} 个字符之间（现在 {len(v)}）')
+        _add_takes(t, segs, q, {x['seg']: x['note'] for x in fx['items']}, texts); t.pop('fix')
+    elif op == 'drop_fix':
+        t, _, _ = _find(job, req.get('n'), 0); t.pop('fix', None)
+        return _commit(db, jid, job, read_job, 'done')
+    elif op == 'hd':
+        t, _, _ = _find(job, req.get('n'), 0); _add_hd(t, req, max_usd)
     else:
         raise ValueError('不支持的操作')
-    _, n = db.q("UPDATE MyVideoJob SET status='redo_queued', tasks=?, updated=? WHERE id=? AND status='done'",
-                [json.dumps(job['tasks'], ensure_ascii=False), time.time(), jid])
-    if n != 1:
-        raise PermissionError('任务刚刚有变化，请刷新后再试')
-    return read_job(db, jid)
+    return _commit(db, jid, job, read_job)

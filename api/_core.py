@@ -8,7 +8,7 @@ import re
 # 支持的视频工具（2026-12-17 选定：Seedance / 可灵 / Veo，各用最好的型号）
 TOOLS = {
     'seedance': dict(name='Seedance 2.5', model='dreamina-seedance-2-5-260628',
-                     res=['720p', '1080p', '4k'], dur=(4, 30), ratios='all',
+                     res=['480p', '720p', '1080p', '4k'], dur=(4, 30), ratios='all',
                      note='每段用首尾帧；3 张以上照片按顺序两两接力'),
     'kling': dict(name='可灵 V4', model='kling-v4-tokenhub',
                   res=None, dur=(3, 15), ratios='crop',
@@ -18,6 +18,7 @@ TOOLS = {
                 note='每段最长 8 秒，只有 16:9 / 9:16；更长的时长分段接力后拼接'),
 }
 RATIO_VAL = {'adaptive': None, '9:16': 9 / 16, '3:4': 3 / 4, '1:1': 1, '4:3': 4 / 3, '16:9': 16 / 9, '21:9': 21 / 9}
+RESOLUTIONS = ('480p', '720p', '1080p', '4k')   # 480p = 试片：只有 Seedance 有这一档（草稿模式，之后能用同一草稿出高清）
 MAX_JOB_USD_DEFAULT = 30.0
 MAX_TOTAL_S = 60   # 单条视频的总时长上限（分段接力后拼接）
 MUSIC_USD = 0.06   # Lyria 2 一段 30 秒（Vertex 标价 $0.06/30 秒），视频更长就循环
@@ -143,9 +144,9 @@ def seg_label(s):
 
 def per_second_usd(tool, res, audio=True):
     """按 2026-12-17/18 实际账单反推的单价（美元/秒），与各厂商 API 公开价基本一致。"""
-    if tool == 'seedance':   # token = 宽×高×24×秒/1024，约 $11.7 / 百万 token
-        mp = {'720p': 0.93, '1080p': 2.08, '4k': 8.29}[res]
-        return mp * 1e6 * 24 / 1024 * 11.7e-6
+    if tool == 'seedance':   # token = 宽×高×24×秒/1024；每百万 token 的价各档不同。480p / 720p / 1080p 已按实际账单核对，4K 按官方标价
+        mp, per_m = {'480p': (0.415, 10.7), '720p': (0.93, 10.7), '1080p': (2.095, 11.7), '4k': (8.29, 4.7)}[res]
+        return mp * 24 / 1024 * per_m
     if tool == 'kling':
         return 0.19
     if tool == 'veo':
@@ -153,6 +154,9 @@ def per_second_usd(tool, res, audio=True):
             return 0.60 if res == '4k' else 0.40   # 4k、1080p 实测
         return 0.40 if res == '4k' else 0.20       # 无声按公开价（约一半）
     raise ValueError(tool)
+
+
+ENHANCE_USD_MIN = {'std': 0.4132, 'pro': 4.1322}   # BytePlus 画质增强到 1080p，每分钟成片（≤30fps）；2026-12-18 经 Compass 实测一致
 
 
 def plan(req):
@@ -167,10 +171,12 @@ def plan(req):
             raise ValueError('不支持的工具')
         cap = TOOLS[t]; notes = []
         res = req['resolution']
-        if res not in ('720p', '1080p', '4k'):
-            raise ValueError('清晰度只能是 720p / 1080p / 4k')
+        if res not in RESOLUTIONS:
+            raise ValueError('清晰度只能是 480p / 720p / 1080p / 4k')
         if cap['res'] is None:
-            res_eff = '模型默认'; notes.append('分辨率由可灵决定')
+            res_eff = '模型默认'; notes.append('分辨率由可灵决定' + ('，480p 试片不会更便宜' if res == '480p' else ''))
+        elif res not in cap['res']:
+            res_eff = cap['res'][0]; notes.append(f'{cap["name"]} 最低 {res_eff}（和 1080p 同价），480p 试片省钱只有 Seedance 能做到')
         else:
             res_eff = res
         want = max(3, min(MAX_TOTAL_S, int(req['duration'])))
@@ -200,7 +206,7 @@ def plan(req):
             notes.append('可灵需要至少 1 张照片')
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
-        usd = round(per_second_usd(t, res if t != 'kling' else '1080p', audio) * dur, 2)
+        usd = round(per_second_usd(t, res_eff if cap['res'] else '1080p', audio) * dur, 2)
         out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, audio=audio, sound=sound, own_music=bool(req.get('music_asset')),
                         segs=segs, notes=notes, usd_each=usd, count=count, usd=round(usd * count, 2)))
     return out

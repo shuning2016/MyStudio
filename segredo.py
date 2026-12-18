@@ -1,4 +1,4 @@
-"""单段重做的 Mac 端（worker 调用）：生成新版本 → 用选中的版本重新拼成片 → 配乐 → 发布 → 有新版本就再做一次 AI 复核。
+"""单段重做的 Mac 端（worker 调用）：（可选）先按复核问题写好新提示词给用户看 → 生成新版本 → 用选中的版本重新拼成片 → 配乐 → 发布 → 有新版本就再做一次 AI 复核。
 
 接缝怎么锁住：
 - 重新生成：首帧 = 上一段（选中版本）的最后一帧，末帧 = 下一段（选中版本）的第一帧，前后两段都不用动；
@@ -6,10 +6,11 @@
 - Seedance 只改几秒：把原片交给它，只改指定的几秒，输出和原片一样长。
 防扣费：提交前写 submitting，拿到任务 ID 立刻写回；提交失败不重试；重启后没有 ID 的 submitting 标 unknown。
 """
-import time, uuid
+import shutil, time, uuid
 from pathlib import Path
 
-from _redo import BUSY, ensure_takes, picked
+from _compass import is_draft
+from _redo import BUSY, MODES, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC
 from pipeline import frame_at, last_frame, mix_music, nearest_ratio, probe, stitch
 
@@ -30,17 +31,24 @@ class Redo:
             if t.get('status') != 'done' or not t.get('segs'):
                 continue
             todo = [(i, s, tk) for i, s in enumerate(t['segs']) for tk in s.get('takes') or [] if tk['status'] in BUSY]
-            if not todo and not t.get('restitch'):
+            fix = t.get('fix') if (t.get('fix') or {}).get('status') in ('queued', 'writing') else None
+            if not todo and not t.get('restitch') and not fix:
                 continue
-            ensure_takes(t)
+            ensure_takes(t); self._keep_original(t)
             gone = [i + 1 for i, s in enumerate(t['segs']) if not Path((picked(s) or {}).get('local') or '/nonexistent').is_file()]
             if gone:   # 没有原分段就拼不回去：一分钱都不花，直接说明
                 why = f'第 {"、".join(map(str, gone))} 段的文件已经不在 Mac 上了（超过 30 天或是旧任务），没法只换一段'
                 for _, _, tk in todo:
                     if tk['status'] == 'queued':
                         tk.update(status='failed', error=why + '；没有提交、没有扣费')
+                if fix:
+                    fix.update(status='failed', error=why)
                 t['restitch'] = False; t['redo_error'] = why; save()
                 continue
+            if fix:
+                self._write_prompts(job, t, fix, save)
+                if not todo and not t.get('restitch'):
+                    continue
             t.pop('redo_error', None)
             new = False
             for i, s, tk in todo:
@@ -49,7 +57,7 @@ class Redo:
                 if tk['status'] == 'queued':
                     self._submit(job, t, i, s, tk, save)
                 if tk['status'] == 'running':
-                    self._wait(job, t, i, tk, save)
+                    self._wait(tk, self.out / f'{job["id"]}_{t["tool"]}_{t.get("n", 1)}_seg{i + 1}_take{tk["k"] + 1}.mp4', save)
                 if tk['status'] == 'done':
                     s['pick'] = tk['k']; t['restitch'] = True; new = True
                 self._preview(t, s)
@@ -64,12 +72,54 @@ class Redo:
                     self._review(job, t)
                     save()
 
-    # ---- 生成一个新版本 ----
-    def _submit(self, job, t, i, s, tk, save):
-        segs = t['segs']; cur = picked(s)['local']
+    def _keep_original(self, t):
+        """只有一段的视频，原片和成片是同一个文件：先另存一份，否则重新拼接会把原片盖掉、换不回去。"""
+        if len(t['segs']) == 1 and t.get('local'):
+            o = t['segs'][0]['takes'][0]; f = Path(t['local'])
+            if o.get('local') == str(f) and f.is_file():
+                keep = f.with_name(f.stem + '_seg1.mp4'); part = keep.with_suffix('.part')
+                shutil.copyfile(f, part); part.replace(keep)
+                o['local'] = t['segs'][0]['local'] = str(keep)
+
+    # ---- 写提示词 ----
+    def _anchors(self, t, i):
+        """这一段重新生成时的首尾帧（锁住接缝）：返回 (首帧, 末帧或 None, 有没有上一段, 有没有下一段)。"""
+        segs = t['segs']; s = segs[i]; cur = picked(s)['local']
         prev = picked(segs[i - 1])['local'] if i > 0 else None
         nxt = picked(segs[i + 1])['local'] if i + 1 < len(segs) else None
-        tool = tk['tool']
+        first = last_frame(prev) if prev else frame_at(cur, 0, 1600)
+        last = frame_at(nxt, 0, 1600) if nxt else (last_frame(cur) if s.get('last') is not None else None)
+        return first, last, bool(prev), bool(nxt)
+
+    def _compile(self, job, t, i, tool, dur, note, anchors):
+        """带上原来的提示词和要改的问题，让导演模型只重写这一段。"""
+        first, last, prev, nxt = anchors; s = t['segs'][i]
+        seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=dur, beat=s.get('beat') or '')
+        ppl = any(p.get('people') for p in (job['params'].get('storyboard') or {}).get('photos') or [])
+        caps = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl),
+                dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl)]
+        imgs = [first] + ([last] if last else [])
+        sb = dict((job['params'].get('storyboard') or {}), photos=caps[:len(imgs)])
+        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', revise={'redo': dict(prompt=prompt_of(s)[:7000], note=note)})
+        return prompts['redo']
+
+    def _write_prompts(self, job, t, fix, save):
+        """只写提示词给用户看，不提交视频。写好的段落重启后不重写。"""
+        fix['status'] = 'writing'; save()
+        tool = MODES[fix['mode']]['tool']
+        try:
+            for x in fix['items']:
+                if not x.get('prompt'):
+                    x['prompt'] = self._compile(job, t, x['seg'], tool, x['dur'], x['note'], self._anchors(t, x['seg'])); save()
+            fix['status'] = 'ready'
+        except Exception as e:
+            fix.update(status='failed', error=f'新提示词没写成，没有提交视频：{str(e)[:200]}')
+            self.log('按问题重写提示词失败', job['id'], str(e)[:160])
+        save()
+
+    # ---- 生成一个新版本 ----
+    def _submit(self, job, t, i, s, tk, save):
+        cur = picked(s)['local']; tool = tk['tool']
         try:
             if tk['mode'] == 'seedance_edit':
                 if not self.share:
@@ -85,22 +135,14 @@ class Redo:
                 imgs, ratio = [], 'adaptive'
                 sub = dict(duration=-1, ref_video=tk['ref_url'], resolution=tk['res'])
             else:
-                first = last_frame(prev) if prev else frame_at(cur, 0, 1600)
-                last = frame_at(nxt, 0, 1600) if nxt else (last_frame(cur) if s.get('last') is not None else None)
+                anchors = self._anchors(t, i); first, last = anchors[:2]
                 imgs = [first] + ([last] if last else [])
-                seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=tk['dur'],
-                           beat=(s.get('beat') or '') + f'\n修改要求（用户看过成片后写的，优先照做）：{tk["note"]}')
-                ppl = any(p.get('people') for p in (job['params'].get('storyboard') or {}).get('photos') or [])
-                anchors = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl),
-                           dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl)]
-                sb = dict((job['params'].get('storyboard') or {}), photos=anchors[:len(imgs)])
-                prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent')
-                prompt = prompts['redo']
+                prompt = tk.get('given') or self._compile(job, t, i, tool, tk['dur'], tk['note'], anchors)   # 用户看过、改过的提示词原样用
                 ratio = 'auto' if tool == 'veo' else nearest_ratio(first)
                 sub = dict(duration=tk['dur'], resolution=tk['res'] if TOOLS[tool]['res'] else '1080p')
         except Exception as e:   # 还没提交，不花视频的钱
             tk.update(status='failed', error=f'准备时出错，没有提交、没有扣视频费：{str(e)[:160]}'); self._drop_ref(tk); return
-        tk['prompt'] = prompt
+        tk['prompt'] = prompt; tk.pop('given', None)
         task = dict(tool=tool, name=TOOLS[tool]['name'], n=t.get('n', 1), seg=i, ratio=ratio, audio=False, **sub)
         tk['status'] = 'submitting'; save()   # 先写库再提交
         try:
@@ -108,12 +150,13 @@ class Redo:
         except Exception as e:
             tk.update(status='unknown', error=f'提交时网络出错，是否已建任务未知：{type(e).__name__}'); save(); return
         if tid:
-            tk.update(status='running', task_id=tid, submitted_at=time.time())
+            tk.update(status='running', task_id=tid, submitted_at=time.time(), draft=is_draft(task))
         else:
             tk.update(status='failed', error=err); self._drop_ref(tk)
         save()
 
-    def _wait(self, job, t, i, tk, save):
+    def _wait(self, tk, f, save, timeout=SEG_TIMEOUT_S):
+        """等一个已提交的任务做完并下载到 f；结果写进 tk（status / usd / local / dur / error）。"""
         errs = 0
         while True:
             try:
@@ -126,13 +169,12 @@ class Redo:
                     tk['warn'] = '查询暂时出错，正在自动重试（已提交，不会重复扣费）'; save()
                 self.sleep(self.check_s * (20 if errs > 20 else 1)); continue
             if r['status'] == 'running':
-                if time.time() - tk.get('submitted_at', time.time()) > SEG_TIMEOUT_S:
-                    tk.update(status='unknown', error='生成超过 90 分钟仍未完成，请到 Compass 核对'); return
+                if time.time() - tk.get('submitted_at', time.time()) > timeout:
+                    tk.update(status='unknown', error=f'超过 {timeout // 60} 分钟仍未完成，请到 Compass 核对'); return
                 self.sleep(self.check_s); continue
             tk['usd'] = r.get('usd'); tk.pop('warn', None)
             if r['status'] == 'failed':
                 tk.update(status='failed', error=r.get('error') or '生成失败'); self._drop_ref(tk); return
-            f = self.out / f'{job["id"]}_{t["tool"]}_{t.get("n", 1)}_seg{i + 1}_take{tk["k"] + 1}.mp4'
             try:
                 part = f.with_suffix('.part'); part.write_bytes(self.get(r['video_url']))
                 info = probe(part)
@@ -172,14 +214,7 @@ class Redo:
         try:
             stitch([picked(s)['local'] for s in t['segs']], tmp, audio=t.get('audio', False))
             if t.get('music') == 'ok':
-                found = sorted(self.out.glob(f'{jid}_music.*'))
-                if found:
-                    data, ext = found[0].read_bytes(), found[0].suffix[1:]
-                else:   # 旧任务没有留配乐：再生成一首
-                    data, ext = self.planner.music(job['params'].get('music') or DEFAULT_MUSIC, probe(tmp)['dur'] or 20)
-                    (self.out / f'{jid}_music.{ext}').write_bytes(data)
-                t['music_file'] = True
-                mix_music(tmp, data, ext, tmp2); tmp2.replace(tmp)
+                self.add_music(job, t, tmp, tmp2)
             tmp.replace(final)
             url = self.publish(t, final, None)
             if url.startswith('/outputs/'):   # 本机链接不变，浏览器会用旧缓存
@@ -187,11 +222,25 @@ class Redo:
             info = probe(final)
             t.update(video=url, local=str(final), actual_duration=round(info['dur'], 1) if info['dur'] else None,
                      restitch=False, redo_error=None)
+            for h in t.get('hd') or []:   # 高清版是按换段之前的成片做的
+                h['stale'] = True
         except Exception as e:
             t['redo_error'] = f'新版本已生成，但重新拼接出错：{str(e)[:160]}（版本都还在，可以再点一次“用这个版本”）'
             self.log('重新拼接失败', jid, str(e)[:200])
         finally:
             tmp.unlink(missing_ok=True); tmp2.unlink(missing_ok=True)
+
+    def add_music(self, job, t, f, tmp):
+        """给 f 配上这一单原来的那首音乐（就地替换）。"""
+        found = sorted(self.out.glob(f'{job["id"]}_music.*'))
+        found = [x for x in found if x.suffix != '.mp4']
+        if found:
+            data, ext = found[0].read_bytes(), found[0].suffix[1:]
+        else:   # 旧任务没有留配乐：再生成一首
+            data, ext = self.planner.music(job['params'].get('music') or DEFAULT_MUSIC, probe(f)['dur'] or 20)
+            (self.out / f'{job["id"]}_music.{ext}').write_bytes(data)
+        t['music_file'] = True
+        mix_music(f, data, ext, tmp); tmp.replace(f)
 
     def _review(self, job, t):
         try:

@@ -230,21 +230,22 @@ def replace_file(db, aid, filename, parts, size, local=False):
     return public(get_asset(db, aid))
 
 
-def save_from_job(db, job, n, seg=None, name=None, folder=None, where='relay'):
+def save_from_job(db, job, n, seg=None, name=None, folder=None, where='relay', hd=None):
     """把生成结果存进来：视频文件本来就在 Mac 上，不用手机再传。job 是 read_job 的结果，n 是第几个任务（从 0 起）。"""
     try:
         t = job['tasks'][int(n)]
         s = None if seg is None else t['segs'][int(seg)]
+        h = None if hd is None else t['hd'][int(hd)]
     except (IndexError, KeyError, TypeError, ValueError):
         raise LookupError('找不到这条视频')
-    if int(n) < 0 or (seg is not None and int(seg) < 0):
+    if int(n) < 0 or (seg is not None and int(seg) < 0) or (h and (int(hd) < 0 or h['status'] != 'done')):
         raise LookupError('找不到这条视频')
     if t.get('status') != 'done':
         raise ValueError('这条视频还没生成好')
-    title = ((job['params'].get('storyboard') or {}).get('title') or job['prompt'][:20]) + (f' 第{int(seg) + 1}段' if s else '')
+    title = ((job['params'].get('storyboard') or {}).get('title') or job['prompt'][:20]) + (f' 第{int(seg) + 1}段' if s else '') + (f' {h["name"]}' if h else '')
     src = f'生成 {job["id"]} · {t["name"]}'
     return _insert(db, 'video', _name((name or title)[:80]), _folder(db, folder), 'pending', ext='mp4', source=src, note=_note(job['prompt'][:300]),
-                   todo={'op': 'job', 'job': job['id'], 'n': int(n), 'seg': None if seg is None else int(seg), 'where': where})
+                   todo={'op': 'job', 'job': job['id'], 'n': int(n), 'seg': None if seg is None else int(seg), 'hd': None if hd is None else int(hd), 'where': where})
 
 
 def edit_asset(db, aid, name=None, note=None, text=None, folder='='):
@@ -352,7 +353,7 @@ def handle_post(db, req, local=False, find_job=None):
         job = find_job(str(req.get('job') or ''))
         if not job:
             raise LookupError('找不到这个任务')
-        return save_from_job(db, job, req.get('n'), req.get('seg'), req.get('name'), fid, 'local' if local else 'relay')
+        return save_from_job(db, job, req.get('n'), req.get('seg'), req.get('name'), fid, 'local' if local else 'relay', req.get('hd'))
     if op == 'edit':
         return edit_asset(db, aid, req.get('name'), req.get('note'), req.get('text'), req.get('folder', '='))
     fn = {'delete': trash_asset, 'restore': restore_asset, 'purge': purge_asset, 'open': open_asset}.get(op)

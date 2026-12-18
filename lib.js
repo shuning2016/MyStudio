@@ -287,9 +287,9 @@ function pick({kinds, max = 1, frames = false, title = '从素材库选'}) {
   });
 }
 async function saveText(kind, text) { const d = await get({folder: '-'}); return textForm(kind, text, d.folders, ''); }
-async function saveJob(job, n, name) {
+async function saveJob(job, n, name, hd) {
   const d = await get({folder: '-'});
-  return form('存入素材库', [{k: 'name', label: '名字', v: name}, {k: 'folder', label: '放在哪个文件夹', options: folderOptions(d.folders, '')}], '存入', v => post({op: 'from_job', job, n, ...v}));
+  return form('存入素材库', [{k: 'name', label: '名字', v: name}, {k: 'folder', label: '放在哪个文件夹', options: folderOptions(d.folders, '')}], '存入', v => post({op: 'from_job', job, n, hd, ...v}));
 }
 window.MyLib = {mount, pick, saveText, saveJob, asset: id => get({id}), KIND, LOCAL};
 })();

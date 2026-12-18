@@ -17,7 +17,7 @@ import os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 
 from _core import segments, strip_duration_words, RATIO_VAL
-from _compass import image_size, is_internal
+from _compass import image_size, is_draft, is_internal
 
 TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
 SEG_BAD = ('failed', 'unknown')
@@ -47,7 +47,8 @@ def probe(path):
     m = re.search(r'Video:.*?(\d{2,5})x(\d{2,5})', err)
     f = re.search(r'([\d.]+) fps', err)
     d = re.search(r'Duration: (\d+):(\d+):([\d.]+)', err)
-    return dict(w=int(m.group(1)) if m else None, h=int(m.group(2)) if m else None,
+    c = re.search(r'Video: (\w+)', err)
+    return dict(codec=c.group(1) if c else None, w=int(m.group(1)) if m else None, h=int(m.group(2)) if m else None,
                 fps=float(f.group(1)) if f else 24.0, audio='Audio:' in err,
                 dur=(int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3))) if d else None)
 
@@ -272,6 +273,8 @@ class Pipeline:
         if tid:
             now = time.time()
             s.update(task_id=tid, status='running', submitted_at=now, error=None)
+            if is_draft(sub):
+                s['draft'] = True
             t.setdefault('submitted_at', now); t.setdefault('task_id', tid)
         else:
             s.update(status='failed', error=err)
@@ -333,7 +336,10 @@ class Pipeline:
                 # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:
                 raw = Path(segs[0]['local'])
-                if not t.get('audio', True) and probe(raw)['audio']:
+                info = probe(raw)
+                if info['codec'] == 'hevc':   # Seedance 1080p 给的是 10 位 HEVC、码率很高：很多手机浏览器放不了，转成 H.264
+                    stitch([raw], tmp, audio=t.get('audio', True)); tmp.replace(final); raw.unlink(missing_ok=True)
+                elif not t.get('audio', True) and info['audio']:
                     strip_audio(raw, tmp); tmp.replace(final); raw.unlink(missing_ok=True)
                 else:
                     raw.replace(final); src = segs[0].get('src')

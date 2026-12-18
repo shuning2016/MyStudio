@@ -150,7 +150,7 @@ class Worker:
                 if time.time() - d.stat().st_mtime > days * 86400:
                     shutil.rmtree(d, ignore_errors=True)
         for f in self.out.glob('*_*'):   # 分段和配乐留 30 天，供单段重做；成片不动
-            if re.search(r'_(seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
+            if re.search(r'_((hd\d+_)?seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
                 f.unlink(missing_ok=True)
 
     def start(self, jid, kind='gen'):
@@ -189,6 +189,12 @@ class Worker:
                             if tk['status'] in ('queued', 'submitting', 'running'):
                                 tk.update(status='failed' if tk['status'] == 'queued' else 'unknown',
                                           error=('没有提交、没有扣费：' if tk['status'] == 'queued' else '请到 Compass 核对：') + err)
+                    for h in t.get('hd') or []:
+                        if h['status'] in ('queued', 'running'):
+                            sent = any(p.get('task_id') or p['status'] == 'submitting' for p in h['parts'])
+                            h.update(status='unknown' if sent else 'failed', error=('请到 Compass 核对：' if sent else '没有提交、没有扣费：') + err)
+                    if (t.get('fix') or {}).get('status') in ('queued', 'writing'):
+                        t['fix'].update(status='failed', error=err)
                     t['restitch'] = False
                 job.update(status='done', error=None); self.save_all(job); return
             if job is None:
@@ -274,6 +280,7 @@ class Worker:
 
     def redo(self, job):
         """单段重做 / 换版本（见 segredo.py）。原成片在新成片拼好之前一直可用。"""
+        import hires
         from segredo import Redo, share_with
         r = Redo(base=self.base, token=self.token, submit=self.submit, check=self.check, get=self.get, planner=self.planner,
                  publish=self.pipe.publish, outdir=self.out, log=self.log, check_s=self.check_s,
@@ -281,6 +288,7 @@ class Worker:
                  unshare=self.unshare or (lambda u: self.blob.delete([u])))
         job['status'] = 'redoing'
         r.run(job, save=lambda: self.save(job))
+        hires.run(r, job, save=lambda: self.save(job))
         job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
         job.update(status='done', error=None); self.save_all(job)
         self.log('重做结束', job['id'])

@@ -99,9 +99,9 @@ try:
     check('结果卡有「分段与版本」和重做按钮', cdp.ev(ws, "document.querySelectorAll('[data-redo]').length") == 2)
     n0 = len(vid.calls)
     cdp.ev(ws, "document.querySelector('[data-redo=\"0,1\"]').click();1")
-    check('重做对话框给出价格，推荐可灵（照片有人物）', cdp.wait(ws, "!$('rdGo').disabled&&$('rdGo').textContent.includes('$')", 15)
+    check('重做对话框给出价格，推荐可灵（照片有人物）', cdp.wait(ws, "$('rdGo').textContent.includes('$')", 15)
           and '推荐' in cdp.ev(ws, "document.querySelector('#rdModes .on').textContent") and '可灵' in cdp.ev(ws, "document.querySelector('#rdModes .on').textContent"))
-    cdp.ev(ws, "$('rdNote').value='两人回头挥手';1"); time.sleep(0.3); shot(ws, '5_redo')
+    cdp.ev(ws, "$('rdNote').value='两人回头挥手';$('rdNote').dispatchEvent(new Event('input'));1"); cdp.wait(ws, "!$('rdGo').disabled", 10); time.sleep(0.2); shot(ws, '5_redo')
     check('对话框 390px 不溢出', not cdp.ev(ws, "$('rdDlg').scrollWidth>$('rdDlg').clientWidth+2"))
     cdp.ev(ws, "$('rdGo').click();1")
     check('重做完成：第 2 段有两个版本，选中新版本', cdp.wait(ws, "CUR&&CUR.status==='done'&&CUR.tasks[0].segs[1].pick===1", 90), str(cdp.ev(ws, 'CUR&&CUR.status')))
@@ -110,6 +110,46 @@ try:
     cdp.ev(ws, "window.confirm=()=>true;document.querySelector('[data-pick=\"0,1,0\"]').click();1")
     check('换回原片（不花钱）', cdp.wait(ws, "CUR&&CUR.status==='done'&&CUR.tasks[0].segs[1].pick===0", 60) and len(vid.calls) == n0 + 1)
     cdp.ev(ws, "document.querySelector('#results details.pr:last-of-type')?.scrollIntoView();1"); time.sleep(0.3); shot(ws, '6_versions')
+    # 勾选复核问题 → 重写提示词 → 看、改 → 重做
+    import json
+    jid = cdp.ev(ws, 'CUR.id'); rows, _ = server.LOCAL_DB.q('SELECT tasks FROM MyVideoJob WHERE id=?', [jid]); ts = json.loads(rows[0]['tasks'])
+    ts[0]['review'] = dict(verdict='minor', summary='转景顺畅，第 2 段有瑕疵', frames=20, photos=3, issues=[
+        dict(seg=2, t=14.5, severity='high', type='人物', desc='下降途中只剩约 4 位，前一帧还有十余位', fix='保持完整队伍和正常成人比例'),
+        dict(seg=2, t=17.5, severity='low', type='物体', desc='水的来源不明', fix='俯身从莲池掬水'), dict(seg=1, t=2, severity='low', type='人物', desc='后排叠影', fix='人物各自清晰')])
+    ts[0]['resolution'] = '720p'
+    server.LOCAL_DB.q('UPDATE MyVideoJob SET tasks=? WHERE id=?', [json.dumps(ts), jid])
+    cdp.ev(ws, "watch(CUR.id);1"); cdp.wait(ws, "document.querySelectorAll('[data-iss]').length===3", 10)
+    check('没勾选时按钮不能点', cdp.ev(ws, "document.querySelector('[data-fixopen]').disabled"))
+    cdp.ev(ws, "document.querySelector('[data-iss=\"0,0\"]').closest('details').open=true;document.querySelector('[data-iss=\"0,0\"]').click();document.querySelector('[data-iss=\"0,1\"]').click();document.querySelector('.rv [data-iss]').closest('.rv').scrollIntoView();1")
+    check('勾两条 → 按钮写明条数', '2 条' in cdp.ev(ws, "document.querySelector('[data-fixopen]').textContent")); time.sleep(.3); shot(ws, '7_pick')
+    cdp.ev(ws, "document.querySelector('[data-fixopen]').click();1")
+    check('对话框只带有问题的第 2 段，勾选带过来，两个价格都有', cdp.wait(ws, "!$('rdWrite').disabled", 10) and cdp.ev(ws, "document.querySelectorAll('#rdDlg [data-k]:checked').length") == 2
+          and '第 2 段' in cdp.ev(ws, "document.querySelector('#rdBody h2').textContent") and '$' in cdp.ev(ws, "$('rdWrite').textContent+$('rdGo').textContent"))
+    cdp.ev(ws, "document.querySelectorAll('#rdDlg [data-k]').forEach(c=>c.click());1"); time.sleep(.6)
+    check('全不选、也没写要求 → 两个按钮都锁住', cdp.ev(ws, "$('rdWrite').disabled&&$('rdGo').disabled"))
+    cdp.ev(ws, "document.querySelector('#rdDlg [data-k]').click();1"); cdp.wait(ws, "!$('rdWrite').disabled", 10); time.sleep(.2); shot(ws, '8_dialog'); n0 = len(vid.calls)
+    cdp.ev(ws, "$('rdWrite').click();1")
+    check('新提示词写好、可以改，还没重做视频', cdp.wait(ws, "!!document.querySelector('[data-fixp]')&&!document.querySelector('[data-fixgo]').disabled", 60) and len(vid.calls) == n0)
+    cdp.ev(ws, "document.querySelector('[data-fix]').scrollIntoView();1"); time.sleep(.3); shot(ws, '9_fix')
+    cdp.ev(ws, "document.querySelector('[data-fixp]').value+=' USER EDIT';document.querySelector('[data-fixgo]').click();1")
+    check('用改过的提示词重做', cdp.wait(ws, "CUR.status==='done'&&CUR.tasks[0].segs[1].takes.length===3&&!CUR.tasks[0].fix", 90) and vid.calls[-1]['prompt'].endswith('USER EDIT') and len(vid.calls) == n0 + 1)
+    cdp.wait(ws, "document.querySelector('#results').textContent.includes('版本3')", 10)
+    check('「查看提示词」显示现在用的这一版', cdp.ev(ws, "$('results').textContent.includes('USER EDIT')"))
+    # 变清晰
+    w.share = lambda d: 'https://blob.test/x'; w.unshare = lambda u: None
+    cdp.ev(ws, "document.querySelector('[data-hd]').click();1"); cdp.wait(ws, "$('rdDlg').open&&!!$('hdGo')", 10); time.sleep(.3); shot(ws, '10_hd')
+    check('变清晰：默认选专业放大并带价格', '专业放大' in cdp.ev(ws, "document.querySelector('#hdO .on').textContent") and '$' in cdp.ev(ws, "$('hdGo').textContent"))
+    cdp.ev(ws, "$('hdGo').click();1")
+    check('放大完成，页面自动播放高清版', cdp.wait(ws, "CUR.status==='done'&&CUR.tasks[0].hd?.[0].status==='done'&&document.querySelector('#results video').src.includes('_hd1')", 60), cdp.ev(ws, "JSON.stringify(CUR.tasks[0].hd)"))
+    cdp.ev(ws, "document.querySelector('#results').scrollIntoView();1"); time.sleep(.3); shot(ws, '11_hd_done')
+    cdp.ev(ws, "document.querySelector('[data-view]').click();1")
+    check('可以切回原来的成片', cdp.ev(ws, "!document.querySelector('#results video').src.includes('_hd1')"))
+    check('390px 不溢出', not cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth'))
+    # 480p 提示
+    cdp.ev(ws, "$('adv').open=true;document.querySelector('#res [data-v=\"480p\"]').click();1")
+    check('选 480p 时提醒只有 Seedance 省钱，可一键切换', not cdp.ev(ws, "$('resHint').hidden") and cdp.ev(ws, "!!$('useSd')"))
+    cdp.ev(ws, "$('useSd').click();1"); check('一键切到 Seedance', cdp.ev(ws, 'S.tools.join()') == 'seedance')
+    cdp.ev(ws, "$('adv').scrollIntoView();1"); time.sleep(.5); shot(ws, '12_480p')
     # 刷新页面后打开一单待确认的分镜：设置回到那一单的，仍可随便改
     from plan import new_plan_job
     j = new_plan_job({'prompt': '海边', 'images': [], 'duration': 12, 'ratio': '9:16', 'sound': 'silent', 'tools': ['veo']}, server.LOCAL_DB, server.LOCAL_BLOB)
