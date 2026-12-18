@@ -572,6 +572,37 @@ $('cancel').onclick=()=>$('confirm').close();
 $('ok').onclick=async()=>{$('ok').disabled=true;try{$('confirm').close();await onOk?.();}finally{$('ok').disabled=!['local','relay'].includes(MODE);}};
 
 /* ---------- 轮询 ---------- */
+// history.state 跟随当前标签页的记录，刷新时不受其他标签页或旧分镜影响。
+function saveReview(){
+  if(!CUR||$('results').dataset.job!==CUR.id)return;
+  const tasks=CUR.tasks.map((t,i)=>{
+    const drafts={};
+    $('results').querySelectorAll(`[data-fix="${i}"] [data-fixp]`).forEach(a=>{
+      if(!a.hidden||a.value!==a.defaultValue)drafts[a.dataset.fixp]={original:a.defaultValue,value:a.value,editing:!a.hidden};
+    });
+    return {review:JSON.stringify(t.review?.issues||[]),picks:[...(PICKS.get(CUR.id+':'+i)||[])],created:t.fix?.created,drafts};
+  });
+  try{
+    const key='mv.review.'+CUR.id;
+    if(tasks.some(x=>x.picks.length||Object.keys(x.drafts).length))sessionStorage.setItem(key,JSON.stringify(tasks));
+    else sessionStorage.removeItem(key);
+  }catch{}
+}
+function restoreReview(j){
+  const drafts=new Map();
+  try{
+    const saved=JSON.parse(sessionStorage.getItem('mv.review.'+j.id)||'[]');
+    j.tasks.forEach((t,i)=>{
+      const x=saved[i];if(!x)return;
+      if(x.review===JSON.stringify(t.review?.issues||[]))PICKS.set(j.id+':'+i,new Set(x.picks));
+      if(t.fix?.status==='ready'&&t.fix.created===x.created)
+        Object.entries(x.drafts).forEach(([k,d])=>drafts.set(i+':'+k,d));
+    });
+  }catch{}
+  return drafts;
+}
+addEventListener('pagehide',saveReview);
+$('results').addEventListener('input',e=>{if(e.target.matches('[data-fixp]'))saveReview();});
 let watching=null, SBDONE=null;
 const PLANNING=['plan_queued','planning'];
 async function watch(id,accepted=null){
@@ -582,11 +613,16 @@ async function watch(id,accepted=null){
     catch(e){if(e.status===404&&MODE==='relay'){const js=LS.jobs(),x=js.find(y=>y.id===id);if(x){x.status='failed';LS.save(js);}}throw e;}
     if(watching!==id)return;
     const previous=CUR;
-    CUR=j; remember(j); $('go').textContent=j.status==='planned'?'换了照片？重新看图':'预览分镜';
+    if(previous&&previous.id!==id)saveReview();
+    if(history.state?.studioJob!==id||location.hash.startsWith('#job=')){
+      history.replaceState({...history.state,studioJob:id},'',location.pathname+location.search);
+    }
+    CUR=j; try{remember(j);}catch{} $('go').textContent=j.status==='planned'?'换了照片？重新看图':'预览分镜';
     if(PLANNING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
     $('resCard').hidden=!j.tasks?.length;
     if(j.tasks?.length){
       renderJob(j,previous);
+      saveReview();
       if(accepted) $('results').querySelector('.redoStatus')?.scrollIntoView({block:'start'});
     }
     const live=PLANNING.includes(j.status)||['queued','claimed','running','redo_queued','redoing'].includes(j.status);
@@ -594,6 +630,7 @@ async function watch(id,accepted=null){
     loadHistory();
   }catch(e){
     if(watching!==id)return;
+    if(e.status===404&&history.state?.studioJob===id)history.replaceState(null,'');
     if(CUR?.id===id&&RB(CUR)){
       const line=$('results').querySelector('.redoStatus small');
       if(line)line.textContent=e.status===404?'找不到任务，请刷新查看':'暂时无法更新进度，正在重连，请勿重复提交';
@@ -825,7 +862,7 @@ $('clipClose').onclick=()=>$('clipDlg').close();
 $('clipDlg').onclose=()=>{const video=$('clipDlg').querySelector('video');video.pause();video.removeAttribute('src');video.load();};
 function renderJob(j,previous=CUR){
   // 同一任务刷新时保留手改的提示词，换稿后不沿用。
-  const root=$('results'), drafts=new Map();
+  const root=$('results'), drafts=previous?.id===j.id?new Map():restoreReview(j);
   if(root.dataset.job===j.id) root.querySelectorAll('[data-fixp]').forEach(a=>{
     drafts.set(a.closest('[data-fix]').dataset.fix+':'+a.dataset.fixp,{original:a.defaultValue,value:a.value,editing:!a.hidden});
   });
@@ -900,7 +937,16 @@ const PICKS=new Map(); // 勾选了哪些复核问题：任务编号+第几条 �
 const picks=(j,ti)=>{const k=j.id+':'+ti;if(!PICKS.has(k))PICKS.set(k,new Set());return PICKS.get(k);};
 const can=()=>['local','relay'].includes(MODE);
 /* 重做一段或几段：勾选问题 → 先让 AI 写好新提示词看一眼（或直接重做） */
-function openRedo(j,ti,segs){
+// 只恢复尚未提交的重做表单，刷新只重新报价。
+let readRedoForm=null;
+addEventListener('pagehide',()=>{
+  try{
+    if($('rdDlg').open&&$('rdNote')&&readRedoForm)
+      sessionStorage.setItem('mv.redoForm',JSON.stringify(readRedoForm()));
+    else sessionStorage.removeItem('mv.redoForm');
+  }catch{}
+});
+function openRedo(j,ti,segs,saved=null){
   const t=j.tasks[ti], sb=j.params?.storyboard||{}, ppl=(sb.photos||[]).some(p=>p.people), iss=allIss(t), pre=picks(j,ti), one=segs.length===1;
   const dur=s=>+(takeOf(s)?.dur||s.duration), from=i=>t.segs.slice(0,i).reduce((a,x)=>a+dur(x),0);
   const of=i=>iss.filter(x=>x.seg===i+1);
@@ -917,6 +963,16 @@ function openRedo(j,ti,segs){
       <input id="rdA" inputmode="decimal" value="${R.start}"> 到 <input id="rdB" inputmode="decimal" value="${R.end}"> 秒</div>
     <div class="hint" id="rdQ" style="margin-top:10px">计算费用…</div>
     <div class="rdActions"><button class="btn btn-sub btn-s" id="rdX">取消</button><button class="btn btn-sub btn-s" id="rdGo" disabled>直接重做</button><button class="btn btn-main btn-s" id="rdWrite" disabled>先看新提示词</button></div>`;
+  readRedoForm=()=>({id:j.id,updated:j.updated,ti,segs,mode:R.mode,issues:[...on],note:$('rdNote').value,start:$('rdA').value,end:$('rdB').value});
+  if(saved){
+    $('rdNote').value=saved.note;$('rdA').value=saved.start;$('rdB').value=saved.end;
+    if(MODES.some(m=>m[0]===saved.mode))R.mode=saved.mode;
+    on.clear();
+    $('rdBody').querySelectorAll('[data-k]').forEach(c=>{
+      const key=issKey(c.dataset.k);
+      c.checked=saved.issues.includes(key);if(c.checked)on.add(key);
+    });
+  }
   const active=()=>one||$('rdNote').value.trim()?segs:segs.filter(i=>of(i).some(x=>on.has(x.k)));
   const draw=()=>{$('rdModel').textContent=MODES.find(m=>m[0]===R.mode)[1].split(' 重新')[0].replace(' 只改其中几秒（试验）',' 局部修改');$('rdModes').innerHTML=MODES.filter(m=>one||m[0]!=='seedance_edit').map(([k,n,tip])=>`<button class="${R.mode===k?'on':''}" data-m="${k}"><b>${n}</b>${k===cur?' <span class="pill p-teal" style="display:inline-block">推荐 · 原模型</span>':''}<span>${tip}</span></button>`).join('');
     $('rdModes').querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{R.mode=b.dataset.m;draw();quote();});const e=R.mode==='seedance_edit';$('rdRange').hidden=!e;$('rdWrite').hidden=e;};
@@ -993,7 +1049,7 @@ function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
   each('[data-hd]',b=>b.onclick=()=>{const[ti,k]=b.dataset.hd.split(',');openHd(j,+ti,k);});
   each('[data-view]',b=>b.onclick=()=>{const[ti,v]=b.dataset.view.split(',');VIEW.set(j.id+':'+ti,v==='orig'?v:+v);renderJob(CUR?.id===j.id?CUR:j);});
   const tally=ti=>{const live=new Set(allIss(j.tasks[ti]).map(x=>x.k));picks(j,ti).forEach(k=>live.has(k)||picks(j,ti).delete(k));const n=picks(j,ti).size,b=R.querySelector(`[data-fixopen="${ti}"]`);if(b){b.hidden=!n;b.disabled=!n||busy;b.textContent=n?`修改选中的 ${n} 条`:'勾选要改的问题';}};
-  each('[data-iss]',c=>{const[a,b]=c.dataset.iss.split(','),ti=+a,k=issKey(b);c.onchange=()=>{c.checked?picks(j,ti).add(k):picks(j,ti).delete(k);tally(ti);};});
+  each('[data-iss]',c=>{const[a,b]=c.dataset.iss.split(','),ti=+a,k=issKey(b);c.onchange=()=>{c.checked?picks(j,ti).add(k):picks(j,ti).delete(k);tally(ti);saveReview();};});
   each('[data-fixopen]',b=>{const ti=+b.dataset.fixopen;tally(ti);b.onclick=()=>openRedo(j,ti,[...new Set([...picks(j,ti)].map(k=>allIss(j.tasks[ti]).find(x=>x.k===k).seg-1))].sort((a,c)=>a-c));});
   each('[data-fixdrop]',b=>b.onclick=async()=>{if(j.tasks[+b.dataset.fixdrop].fix.status==='ready'&&!confirm('不要这份新提示词了？写它的钱不会退。'))return;try{await api('/api/redo',{op:'drop_fix',id:j.id,n:+b.dataset.fixdrop});watch(j.id);}catch(e){alert(e.message);}});
   bindDiff(R);
@@ -1140,8 +1196,31 @@ async function connect(manual){
   ONLINE=true; WORKER=d.worker_online; setMode(d.mode||'preview');
   if(connected&&!manual) return; connected=true;
   loadHistory();
-  try{const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();
-    const last=js.find(j=>!['done','failed','plan_failed'].includes(j.status)); if(last) watch(last.id);}catch(e){}
+  if(useId||new URLSearchParams(location.search).has('demo')||watching)return;
+  const linked=location.hash.match(/^#job=([0-9]{8}-[0-9]{6}-[a-f0-9]{6})$/)?.[1];
+  let id=linked||history.state?.studioJob;
+  if(!id){
+    try{
+      // 手机上历史按最后查看时间排列，包括已完成但仍可复核的成片。
+      const js=MODE==='relay'?LS.jobs():await (await fetch('/api/jobs')).json();
+      id=js[0]?.id;
+    }catch{return;}
+  }
+  if(!id||watching)return;
+  await watch(id);
+  if(CUR?.id!==id)return;
+  try{
+    const form=JSON.parse(sessionStorage.getItem('mv.redoForm')||'null');
+    sessionStorage.removeItem('mv.redoForm');
+    if(form?.id===id&&form.updated===CUR.updated&&CUR.status==='done'&&form.segs.every(i=>CUR.tasks[form.ti]?.segs?.[i])){
+      openRedo(CUR,form.ti,form.segs,form);return;
+    }
+  }catch{}
+  const results=$('results');
+  const target=results.querySelector('.redoStatus')||results.querySelector('[data-fix]')||
+    results.querySelector('[data-iss]:checked')?.closest('.rv');
+  if(target)target.scrollIntoView({block:'center'});
+  else if(linked)$('resCard').scrollIntoView({block:'start'});
 }
 addEventListener('online',()=>{if(!ONLINE)connect();});
 connect();

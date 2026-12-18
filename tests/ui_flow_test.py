@@ -119,6 +119,8 @@ try:
           and '推荐' in cdp.ev(ws, "document.querySelector('#rdModes .on').textContent") and '可灵' in cdp.ev(ws, "document.querySelector('#rdModes .on').textContent"))
     cdp.ev(ws, "$('rdNote').value='两人回头挥手';$('rdNote').dispatchEvent(new Event('input'));1"); cdp.wait(ws, "!$('rdGo').disabled", 10); time.sleep(0.2); shot(ws, '5_redo')
     check('对话框 390px 不溢出', not cdp.ev(ws, "$('rdDlg').scrollWidth>$('rdDlg').clientWidth+2"))
+    ws.call('Page.reload', ignoreCache=True)
+    check('重做弹窗刷新后恢复补充要求且只报价', cdp.wait(ws, "$('rdDlg').open && $('rdNote').value==='两人回头挥手' && !$('rdGo').disabled", 20) and len(vid.calls)==n0)
     cdp.ev(ws, "$('rdGo').click();1")
     check('重做时强调第 2 段及旧版', cdp.wait(ws, "document.querySelector('.redoStatus')?.textContent.includes('第 2 段') && document.querySelector('.redoStatus').textContent.includes('旧版')", 4))
     check('重做完成：第 2 段有两个版本，选中新版本', cdp.wait(ws, "CUR&&CUR.status==='done'&&CUR.tasks[0].segs[1].pick===1", 90), str(cdp.ev(ws, 'CUR&&CUR.status')))
@@ -140,6 +142,8 @@ try:
     check('没勾选时按钮不能点', cdp.ev(ws, "document.querySelector('[data-fixopen]').disabled"))
     cdp.ev(ws, "document.querySelector('[data-iss=\"0,0\"]').closest('details').open=true;document.querySelector('[data-iss=\"0,0\"]').click();document.querySelector('[data-iss=\"0,1\"]').click();document.querySelector('.rv [data-iss]').closest('.rv').scrollIntoView();1")
     check('勾两条 → 按钮写明条数', '2 条' in cdp.ev(ws, "document.querySelector('[data-fixopen]').textContent")); time.sleep(.3); shot(ws, '7_pick')
+    ws.call('Page.reload', ignoreCache=True)
+    check('刷新回到成片，保留两条复核勾选', cdp.wait(ws, f"window.document.querySelectorAll('[data-iss]:checked').length===2 && CUR.id==='{jid}' && $('sbCard').hidden", 15))
     # 自己加一条：取视频当前位置
     cdp.ev(ws, "document.querySelector('#results video').currentTime=3;1"); cdp.wait(ws, "document.querySelector('#results video').currentTime>=3", 5)
     cdp.ev(ws, "document.querySelector('[data-addiss]').click();1")
@@ -162,6 +166,8 @@ try:
     cdp.ev(ws, "renderJob(CUR);1")
     check('刷新结果后保留手改内容和高亮', cdp.ev(ws, "document.querySelector('[data-fixp]').value.includes('MORE GOLD LIGHT') && [...document.querySelectorAll('[data-dfbox] ins')].some(x=>x.textContent.includes('MORE GOLD LIGHT'))"))
     cdp.wait(ws, "!document.querySelector('[data-fixgo]').disabled", 10)
+    ws.call('Page.reload', ignoreCache=True)
+    check('整页刷新后仍在修改同一成片，不重复生成', cdp.wait(ws, f"document.querySelector('[data-fixp]')?.value.includes('MORE GOLD LIGHT') && CUR.id==='{jid}' && !$('resCard').hidden && $('sbCard').hidden && !document.querySelector('[data-fixgo]').disabled", 15) and len(vid.calls)==n0)
     d = json.loads(cdp.ev(ws, '''JSON.stringify((()=>{const t=document.createElement('div');t.innerHTML=diffHtml("ACTION\\nThe monk turns fast and walks to the pond.\\nSame line.\\nLIGHT\\nWarm sun.","ACTION\\nThe monk turns slowly and walks to the pond.\\nSame line.\\nLIGHT\\nWarm sun.\\nNew line <i>x</i>.");
       return {ins:[...t.querySelectorAll('ins')].map(x=>x.textContent),del:[...t.querySelectorAll('del')].map(x=>x.textContent),txt:t.textContent,tag:!!t.querySelector('i')}})())'''))
     check('对比：只标出变了的词和新加的行', d['ins'] == ['slowly', 'New line <i>x</i>.'] and d['del'] == ['fast'] and '改了 2 处' in d['txt'] and not d['tag'], str(d))
@@ -196,7 +202,13 @@ try:
     # 刷新页面后打开一单待确认的分镜：设置回到那一单的，仍可随便改
     from plan import new_plan_job
     j = new_plan_job({'prompt': '海边', 'images': [], 'duration': 12, 'ratio': '9:16', 'sound': 'silent', 'tools': ['veo']}, server.LOCAL_DB, server.LOCAL_BLOB)
-    ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/simple.html'); cdp.wait(ws, "document.readyState==='complete'", 20)
+    ws.call('Page.reload', ignoreCache=True)
+    check('有其他待确认分镜时刷新仍回到当前成片', cdp.wait(ws, f"!!document.querySelector('#results video') && CUR.id==='{jid}' && $('sbCard').hidden", 15))
+    row = f"""document.querySelector('#history [data-id="{j["id"]}"]')"""
+    assert cdp.wait(ws, '!!'+row, 10)
+    cdp.ev(ws, row + '.click();1')
+    assert cdp.wait(ws, f"CUR.id==='{j['id']}' && CUR.status==='planned'", 30)
+    ws.call('Page.reload', ignoreCache=True)
     cdp.wait(ws, "CUR&&CUR.status==='planned'&&$('sbGo')&&!$('sbGo').disabled", 40)
     check('刷新后打开待确认的分镜：设置还原', cdp.ev(ws, "[S.dur,S.ratio,S.sound,S.tools.join(),$('prompt').value].join('|')") == '12|9:16|silent|veo|海边', str(cdp.ev(ws, "[S.dur,S.ratio,S.sound,S.tools.join(),$('prompt').value].join('|')")))
     a0 = go(); check('还原后改设置照样生效', after("document.querySelector('#dur [data-v=\"5\"]').click()") != a0, f'{a0} → {go()}')
