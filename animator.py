@@ -301,7 +301,11 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             ends = [(int(k), f) for k, f in (p.get('ends') or {}).items() if f['status'] in ('todo', 'drawing') and chosen(p['frames'][int(k)])]
             list(ex.map(lambda x: run(f'第 {x[0] + 1} 镜结束画面', x[1], lambda: self._end(job, x[0], x[1], save)), ends))
         left = [i + 1 for i, f in enumerate(p['frames']) if not chosen(f)]
-        job.update(status='drawn', error=f'第 {"、".join(map(str, left))} 镜没画出来，没有扣这几张的钱；点「重画」再试' if left else None); save()
+        hidden = [x for f in list(p['frames']) + list(p['plates'].values()) + list((p.get('ends') or {}).values()) for x in f['v'] if not x.get('url')]
+        err = f'第 {"、".join(map(str, left))} 镜没画出来；点「重画」再试' if left else None
+        if hidden:
+            err = '；'.join(x for x in (err, f'有 {len(hidden)} 张图已经画好，但传不到手机上（手机用的存储出了问题），图都在家里的 Mac 上') if x)
+        job.update(status='drawn', error=err); save()
 
     # ---------- 3 生成视频前 ----------
     def images(self, job):

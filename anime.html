@@ -193,7 +193,7 @@ const cur=f=>f?.v?.[f.pick||0];
 function frames(j){const c=$('c3');if(!j||!['draw_queued','drawing','drawn'].includes(j.status)){c.hidden=true;return;}c.hidden=false;const p=j.params,sb=p.storyboard,ends=p.ends||{},all=[...p.frames,...Object.values(ends)],done=all.filter(f=>cur(f)&&f.status==='done').length,live=j.status!=='drawn',ani=live&&p.want==='animatic',a=p.animatic;
   if(live)MARK={};
   const cell=(key,f,title,text)=>{const v=cur(f),m=key in MARK,w=['todo','drawing'].includes(f.status)&&live;
-    return `<div class="fr ${m?'mark':''}"><button class="im" data-open="${key}" ${v?`style="background-image:url('${esc(v.url)}')"`:''} aria-label="${esc(title)}，点开看大图">${v?'':w?(f.status==='drawing'?'<span class="spin"></span>正在画':'等着画'):'没画出来'}</button><div class="bd"><b>${esc(title)}</b><p>${esc(text)}</p>
+    return `<div class="fr ${m?'mark':''}"><button class="im" data-open="${key}" ${v?`style="background-image:url('${esc(v.url)}')"`:''} aria-label="${esc(title)}，点开看大图">${v?(v.url?'':'已画好，在 Mac 上（手机暂时看不到）'):w?(f.status==='drawing'?'<span class="spin"></span>正在画':'等着画'):'没画出来'}</button><div class="bd"><b>${esc(title)}</b><p>${esc(text)}</p>
     ${f.error?`<div class="pb">${esc(f.error)}</div>`:''}${(v?.problems||[]).length&&!w?`<div class="pb">AI 觉得：${esc(v.problems.join('；'))}</div>`:''}
     ${v?.unchecked&&!w?'<div class="mut">AI 这次没能检查，请自己多看一眼</div>':''}
     <div class="ft">${w&&v?'<span class="pill"><span class="spin" style="width:12px;height:12px;border-width:2px"></span>重画中</span>':''}${live?'':`<button class="pill ${m?'red':''}" data-open="${key}">${m?'要重画：'+esc((MARK[key].note||'再画一次').slice(0,14)):'看大图 / 重画'}</button>`}${f.v.length>1?`<span class="mut">第 ${(f.pick||0)+1}/${f.v.length} 版</span>`:''}</div></div></div>`;};

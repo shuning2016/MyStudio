@@ -47,12 +47,20 @@ class Worker:
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
                              make_music=self.make_music)
+        self.blob_err = ''
         self.watch_health = False; self.health_at = 0; self.state = {}; self.pinged = False   # loop() 里才开：测试不联网
         from animator import Anime
         self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
 
     def _publish_image(self, f):
-        return self.blob.put(f'myvideo/out/{Path(f).name}', Path(f).read_bytes(), 'image/jpeg', ttl_days=7)
+        """分镜图传一份给手机看。传不上去（例如 Vercel Blob 被停用）不能让已经画好、付过钱的图算失败：图留在 Mac 上，返回 ''。"""
+        try:
+            u = self.blob.put(f'myvideo/out/{Path(f).name}', Path(f).read_bytes(), 'image/jpeg', ttl_days=7)
+            self.blob_err = ''
+            return u
+        except Exception as e:
+            self.blob_err = blob_problem(e); self.log('分镜图传不上去', Path(f).name, self.blob_err)
+            return ''
 
     def make_music(self, prompt, seconds):
         if prompt.startswith('file:'):   # 动态样片里已经做好的那首
@@ -110,7 +118,7 @@ class Worker:
             self.state = dict(net=net)
             if self.planner.blocked or not self.pinged:
                 self.planner.ping(); self.pinged = True
-        return dict(self.state, ai=self.planner.blocked)
+        return dict(self.state, ai=self.planner.blocked, **({'blob': self.blob_err} if self.blob_err else {}))
 
     def heartbeat(self, force=False):
         if force or time.time() - self.last_beat > 30:
@@ -478,6 +486,16 @@ class Worker:
             except Exception as e:
                 self.log('队列检查出错', type(e).__name__, str(e)[:200])
             time.sleep(self.poll_s)
+
+
+def blob_problem(e):
+    """把 Vercel Blob 的报错翻成人话。"""
+    body = str(getattr(getattr(e, 'response', None), 'text', '') or '') + str(e)
+    if 'store_suspended' in body or 'suspended' in body.lower():
+        return '手机用的存储（Vercel Blob）被停用了，多半是超了免费额度'
+    if '403' in body or '401' in body:
+        return '手机用的存储（Vercel Blob）拒绝上传（权限问题）'
+    return f'手机用的存储（Vercel Blob）上传失败：{type(e).__name__}'
 
 
 def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=(), codex=''):

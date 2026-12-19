@@ -74,6 +74,8 @@ def worker_note(db):
         d = json.loads(rows[0]['info'] or '{}')
     except (ValueError, TypeError, IndexError):
         return ''
+    if d.get('blob'):
+        return f'{d["blob"]}。视频和分镜图照样能做，都留在家里的 Mac 上，但手机暂时看不到；要到 Vercel 后台处理（升级或等额度重置）。'
     if d.get('ai'):
         return f'AI 写分镜暂时用不了：{d["ai"]}。现在提交会失败，先别提交。'
     if d.get('net') is False:

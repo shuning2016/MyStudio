@@ -105,10 +105,27 @@ W.requests.get = lambda *a, **k: G(200); w.health_at = 0; w.planner.blocked = '�
 check('心跳里报：账号到上限', w.health()['ai'].startswith('个人') and w.health()['net'] is True)
 w.watch_health = False
 
+# 手机用的存储被停用（2026-12-19 真实发生：Vercel Blob store_suspended）：图照样画完、留在 Mac 上，提示说清楚
+class Dead(Exception):
+    response = type('R', (), {'text': '{"error":{"code":"store_suspended","message":"Store is suspended"}}'})()
+real_put = blob.put
+def bad_put(name, data, ct, ttl_days=None):
+    if name.endswith('.jpg'):
+        raise Dead('403 Client Error: Forbidden')
+    return real_put(name, data, ct, ttl_days)
+blob.put = bad_put; n0 = ai.img_calls
+j = T.A(me, op='new', story='y', duration=15); T.drain(w); T.A(me, op='draw', id=j['id']); T.drain(w); j = read_job(me, j['id']); p = j['params']
+check('存储停用：场景和每一镜照样画完，不算失败', j['status'] == 'drawn' and all(f['status'] == 'done' and f['v'] and f['v'][0]['url'] == '' and Path(f['v'][0]['local']).is_file() for f in p['frames']) and ai.img_calls > n0 + 1, str(j.get('error')))
+check('存储停用：提示说图在 Mac 上、手机看不到，不说「没扣钱」', '传不到手机' in (j['error'] or '') and '没有扣' not in (j['error'] or ''), str(j.get('error')))
+w.watch_health = True; w.health_at = time.time()
+check('存储停用：手机顶部提示是存储问题', 'Vercel Blob' in w.health().get('blob', '') and 'store_suspended' not in w.health()['blob'])
+w.watch_health = False; blob.put = real_put; w.blob_err = ''
+
 # 页面顶部提示分得清三种情况
 d = LocalDB(':memory:')
 check('程序没开', '没有在运行' in worker_note(d))
 d.q("INSERT INTO MyVideoWorker (id, heartbeat, info) VALUES ('mac', ?, ?)", [time.time(), json.dumps({'net': True, 'ai': ''})]); check('一切正常没有提示', worker_note(d) == '')
 d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': False, 'ai': ''})]); check('没连公司网络', '公司网络' in worker_note(d))
 d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': True, 'ai': '个人 Anthropic 账号到了每月用量上限'})]); check('AI 账号到上限：说清楚，不说成网络问题', '用量上限' in worker_note(d) and '网络' not in worker_note(d))
+d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': True, 'ai': '', 'blob': '手机用的存储（Vercel Blob）被停用了，多半是超了免费额度'})]); check('存储停用：提示说手机暂时看不到、要去 Vercel 处理', 'Vercel' in worker_note(d) and '手机暂时看不到' in worker_note(d))
 print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)
