@@ -63,8 +63,8 @@ def _claude_key():
 
 
 CLAUDE_KEY = _claude_key()
-# 默认用 Shuning 自己的 Claude 订阅（PC_16 满了换 PC_26，见 planner.ACCOUNTS）；.env.local 里写 MYSTUDIO_CLAUDE=api 才改回个人 API 密钥
-CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,pro2').split(',') if x.strip())
+# 默认用 Shuning 自己的 Claude 订阅（PC_16 → PC_26 → CC，见 planner.ACCOUNTS）；.env.local 里写 MYSTUDIO_CLAUDE=api 才改回个人 API 密钥
+CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,pro2,work').split(',') if x.strip())
 RELAY_ENV = _relay_env()
 if _ENV.get('INTERNAL_HOST_SUFFIXES'):
     os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])

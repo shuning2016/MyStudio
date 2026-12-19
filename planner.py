@@ -1,6 +1,6 @@
 """看图 + 分镜 + 配乐（只在 Mac 上运行）。
 
-账号（Shuning 2026-12-19 改）：看图、分镜、导演提示词、复核默认走 Shuning 自己的 Claude 订阅（PC_16，用量满了换 PC_26），
+账号（Shuning 2026-12-19 改）：看图、分镜、导演提示词、复核默认走 Shuning 自己的 Claude 订阅（PC_16，满了换 PC_26，再满了换公司的 CC），
 做法和 MyAIS 一样：在这台 Mac 上启动官方 claude 程序（claude -p），只给 Shuning 本人用。订阅都满了就报错，不自动改用付费 API。
 配了 accounts=() 才走个人 Anthropic API 密钥（测试、或以后要换回去时）。配乐和生成视频走 Compass。
 
@@ -30,8 +30,8 @@ STEP_MODELS = {
 }
 CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
 ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
-# 订阅账号：Claude Code 的配置目录 → 页面上的名字（和 MyAIS 一致）。CC（公司 Enterprise 席位）不用。
-ACCOUNTS = {'pro': 'PC_16', 'pro2': 'PC_26'}
+# 订阅账号：Claude Code 的配置目录 → 页面上的名字（和 MyAIS 一致）。CC 是公司 Enterprise 席位，Shuning 2026-12-19 已和公司确认可用，排在两个个人账号之后。
+ACCOUNTS = {'pro': 'PC_16', 'pro2': 'PC_26', 'work': 'CC'}
 CLAUDE_BIN = os.path.expanduser('~/.local/bin/claude')
 LIMIT_WORDS = re.compile(r'hit your (session|weekly|usage|daily)? ?limit|usage limit|rate limit|limit reached|resets? ', re.I)
 SAFE_WORDS = re.compile(r'safeguards flagged|usage policy|refus', re.I)

@@ -49,6 +49,10 @@ r = Run(pro='limit'); p = Planner('b', 't', accounts=('pro', 'pro2'), run=r, log
 p.chat([{'type': 'text', 'text': 'x'}], step='看图')
 check('PC_16 满了自动换 PC_26', [x['acct'] for x in r.calls] == ['pro', 'pro2'] and p.take_usage()[0]['account'] == 'PC_26')
 
+r = Run(pro='limit', pro2='limit'); p = Planner('b', 't', accounts=('pro', 'pro2', 'work'), run=r, log=lambda *a: None)
+p.chat([{'type': 'text', 'text': 'x'}], step='看图')
+check('两个个人账号都满了才用 CC', [x['acct'] for x in r.calls] == ['pro', 'pro2', 'work'] and p.take_usage()[0]['account'] == 'CC' and r.calls[-1]['env']['CLAUDE_CONFIG_DIR'].endswith('.claude-work'))
+
 r = Run(pro='limit', pro2='limit'); p = Planner('b', 't', accounts=('pro', 'pro2'), run=r, log=lambda *a: None)
 try:
     p.chat([{'type': 'text', 'text': 'x'}], step='写分镜'); e = ''
