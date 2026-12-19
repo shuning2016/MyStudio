@@ -19,7 +19,7 @@ TOOLS = {
                 res=['720p', '1080p', '4k'], dur=(4, 8), ratios=['16:9', '9:16'],
                 note='每段最长 8 秒，只有 16:9 / 9:16；更长的时长分段接力后拼接'),
     'muse': dict(name='Muse Video 2', model='meta/muse-video-2/image-to-video', text_model='meta/muse-video-2/text-to-video',
-                 res=['720p'], dur=(4, 30), ratios='all', last=False,
+                 res=['720p'], dur=(4, 30), ratios='all', last=False, ambient=True,
                  note='只有 720p；只能锁住每段开头，同一处连拍的照片合成一个连续镜头，换地方才切换'),
 }
 MUSE_FULL_PRICE_AT = 1798732800   # 五折到 2027-01-01（新加坡时间 0 点起按原价报）（fal 页面），之后恢复原价
@@ -278,7 +278,7 @@ def plan(req):
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res_eff if cap['res'] else '1080p', audio) * dur, 2)
-        out.append(dict(tool=t, name=cap['name'], resolution=res_eff, duration=dur, ratio=ratio_eff, ratio_req=fixed, audio=audio, sound=sound, own_music=bool(req.get('music_asset')),
+        out.append(dict(tool=t, name=cap['name'], scope=ratio == 'adaptive', resolution=res_eff, duration=dur, ratio=ratio_eff, ratio_req=fixed, audio=audio, sound=sound, own_music=bool(req.get('music_asset')),
                         segs=segs, notes=notes, usd_each=usd, count=count, usd=round(usd * count, 2)))
     return out
 
@@ -292,7 +292,7 @@ def make_tasks(p, storyboard=None):
         for n in range(1, x['count'] + 1):
             segs = attach_beats([dict(s, status='queued') for s in copy.deepcopy(x['segs'])], sb.get('beats'))
             out.append(dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'],
-                            ratio=x['ratio'], audio=x['audio'], notes=x['notes'], usd_est=x['usd_each'], status='queued',
+                            ratio=x['ratio'], audio=x['audio'], scope=x.get('scope', False), notes=x['notes'], usd_est=x['usd_each'], status='queued',
                             style=sb.get('style'), segs=segs, **({'ratio_req': x['ratio_req']} if x.get('ratio_req') else {})))
     return out
 

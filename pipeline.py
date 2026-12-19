@@ -219,15 +219,29 @@ def _stitch_plain(paths, out, audio=True):
 
 
 def mix_music(video, music, ext, out):
-    """给无声成片配上整条音乐：音乐不够长就循环，按视频长度截断，开头淡入、结尾淡出。"""
-    dur = probe(video)['dur'] or 10
+    """给成片配上整条音乐：音乐不够长就循环，按视频长度截断，开头淡入、结尾淡出，响度统一到 -16 LUFS。
+    成片自己带声音时（Muse 免费给的浪声、风声、马达声），压到 -30 LUFS 垫在音乐下面当环境声——电影的“声音质感”一半来自它。"""
+    info = probe(video); dur = info['dur'] or 10
     fade = min(2.5, dur / 4)
+    mus = f'loudnorm=I=-16:TP=-1.5,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}'
     with tempfile.TemporaryDirectory() as td:
         m = Path(td) / f'music.{ext}'; m.write_bytes(music)
-        _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
-              '-af', f'afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}',
-              '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
+        if info['audio']:
+            fc = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{dur:.3f},{mus}[m];'
+                  f'[0:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=60,loudnorm=I=-30:TP=-8[e];'
+                  f'[m][e]amix=inputs=2:normalize=0:duration=first[a]')
+            _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-filter_complex', fc, '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
+                  '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
+        else:
+            _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
+                  '-af', mus, '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
     return out
+
+
+def keeps_sound(t):
+    """这条成片要不要留模型自己生成的声音：选了原生声音；或者配乐模式下，模型白送环境声（Muse）。选了无声就不留。"""
+    from _core import TOOLS
+    return bool(t.get('audio')) or (bool(t.get('want_music', t.get('music') == 'ok')) and TOOLS.get(t.get('tool'), {}).get('ambient', False))
 
 
 def strip_audio(src, out):
@@ -292,12 +306,13 @@ def ensure_segs(task, n_img):
 
 class Pipeline:
     def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep,
-                 make_music=None):
+                 make_music=None, cine=True):
         """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。"""
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
         self.make_music = make_music
         self.out = Path(outdir); self.publish, self.log = publish, log
         self.check_s, self.sleep = check_s, sleep
+        self.cine = cine
 
     def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None):
         """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
@@ -467,15 +482,15 @@ class Pipeline:
                 pass   # 上次已拼好、分段文件已清理：直接用成片
             elif len(segs) > 1:
                 t['status'] = 'stitching'
-                stitch([s['local'] for s in segs], tmp, audio=t.get('audio', True), cuts=cut_seams(segs))
+                stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs))
                 tmp.replace(final)
                 # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:
                 raw = Path(segs[0]['local'])
                 info = probe(raw)
                 if info['codec'] == 'hevc':   # Seedance 1080p 给的是 10 位 HEVC、码率很高：很多手机浏览器放不了，转成 H.264
-                    stitch([raw], tmp, audio=t.get('audio', True)); tmp.replace(final); raw.unlink(missing_ok=True)
-                elif not t.get('audio', True) and info['audio']:
+                    stitch([raw], tmp, audio=keeps_sound(t)); tmp.replace(final); raw.unlink(missing_ok=True)
+                elif not keeps_sound(t) and info['audio']:
                     strip_audio(raw, tmp); tmp.replace(final); raw.unlink(missing_ok=True)
                 else:
                     raw.replace(final); src = segs[0].get('src')
@@ -491,6 +506,15 @@ class Pipeline:
         self._publish(t, final, src)
 
     def _publish(self, t, final, src=None):
+        if self.cine:   # 电影化后期：调色、宽银幕、放大、颗粒；失败就发原片
+            from finishing import finish_inplace
+            for s in t.get('segs') or []:   # 只有一段时原片就是成片：先另存原片，以后重做 / 重拼要用没做过后期的
+                if s.get('local') and Path(s['local']) == Path(final) and Path(final).is_file():
+                    keep = Path(final).with_name(Path(final).stem + '_seg1.mp4'); part = keep.with_suffix('.part')
+                    shutil.copyfile(final, part); part.replace(keep); s['local'] = str(keep)
+            r = finish_inplace(final, t.get('scope'), self.log)
+            if r:
+                t['cine'] = r; src = None   # 成片变了，不能再用厂商的原始链接
         try:
             t['video'] = self.publish(t, final, src)
         except Exception as e:

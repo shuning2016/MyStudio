@@ -20,9 +20,9 @@ def check(name, cond, extra=''):
 
 # 1 skill 文件与挑选
 names = skillbook.available()
-check('skills/ 里 8 个 skill 都能读到（含自己写的转场、修改提示词 skill）', len(names) == 8, str(names))
+check('skills/ 里 9 个 skill 都能读到（含电影摄影）（含自己写的转场、修改提示词 skill）', len(names) == 9, str(names))
 pk = lambda idea, people=True, n=1: [x[0] for x in skillbook.pick(idea, [{'people': people}] * n, n)]
-check('有人物：写法 + 表演 + 参考图', pk('我们三个在鸭川散步') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS])
+check('有人物：写法 + 表演 + 参考图', pk('我们三个在鸭川散步') == [skillbook.WRITER, skillbook.CINEMA, skillbook.ACTING, skillbook.LOCATIONS])
 pic = lambda **k: [x[0] for x in skillbook.pick('三幅图转景', [dict(people=False, **k)], 1)]
 check('画里的菩萨不是真人，但要表演：加表演 skill', skillbook.ACTING in pic(characters=True) and skillbook.ACTING not in pic(characters=False, caption='没有人物的山'))
 check('旧分镜没有 characters：从描述里认出菩萨；纯风景不加', skillbook.ACTING in pic(caption='多位菩萨手捧花篮') and skillbook.ACTING not in pic(caption='红叶山寺', composition='wide shot of a temple'))
@@ -80,7 +80,7 @@ check('请求里带着用户改写的分镜', '我改的：三人在桥上回头
 check('第一次不合格 → 按问题清单自动修正一次', sum('Fix ONLY these problems' in x for x in ai.texts) == 1)
 check('发给视频模型的是修正后的英文提示词', all(c['prompt'].startswith('SCENE CONTEXT') and '不要' not in c['prompt'] for c in v.calls), v.calls[0]['prompt'][:60])
 check('提示词存在每段上，修正后全部过检', all(s.get('prompt_en') and not s.get('prompt_lint') for s in t['segs']))
-check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, skillbook.ACTING, skillbook.LOCATIONS, skillbook.TRANSITIONS], str(t.get('skills')))
+check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, skillbook.CINEMA, skillbook.ACTING, skillbook.LOCATIONS, skillbook.TRANSITIONS], str(t.get('skills')))
 check('不再附“整体想法仅作背景”', all('整体想法' not in c['prompt'] for c in v.calls))
 u = j['params'].get('ai_usage') or []
 check('记下每次 AI 调用的真实用量和费用', [x['step'] for x in u] == ['看图', '写分镜', '导演提示词·kling', '导演提示词修正·kling', '配乐', '成片复核']
@@ -114,7 +114,7 @@ j, v, ai = run(FakeCompassAI())
 u = j['params'].get('ai_usage') or []
 su = j['tasks'][0].get('skills_used') or []
 sent = next(b for b in ai.bodies if 'Segments to write' in str(b))['messages'][0]['content'][0]['text']
-check('页面显示的 skill = 真正发给模型的：每个的原文都在请求里', len(su) == 4 and all(x['chars'] > 500 and skillbook.skill_text(x['name'], 3) in sent for x in su), str([(x['name'], x['chars']) for x in su]))
+check('页面显示的 skill = 真正发给模型的：每个的原文都在请求里', len(su) == 5 and all(x['chars'] > 500 and skillbook.skill_text(x['name'], 3) in sent for x in su), str([(x['name'], x['chars']) for x in su]))
 check('用量分账：Claude 记个人，配乐记 Compass', [x['account'] for x in u] == ['personal'] * 3 + ['compass', 'personal'], str([(x['step'], x['account']) for x in u]))
 check('Claude 请求全部直连官方', sum(c == 'https://api.anthropic.com/v1/messages' for c in ai.calls) == 4)
 check('成片做了 AI 复核，模型是 Opus 5.5', j['tasks'][0].get('review', {}).get('verdict') in ('good', 'minor', 'redo') and u[-1]['model'] == 'claude-opus-5-5', str(j['tasks'][0].get('review')))

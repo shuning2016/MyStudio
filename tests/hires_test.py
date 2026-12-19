@@ -207,7 +207,8 @@ check('没写好时不能拿来重做；可以关掉', 'ValueError' in err(lambd
 
 # 12 只有一段的视频：重做后原片还在，能换回来
 db, blob, vid, ai, w, j = done_job('1080p', ('kling',), 1, 5, 'silent'); jid = j['id']
-first = Path(j['tasks'][0]['local']).read_bytes()
+first = Path(j['tasks'][0]['segs'][0]['local']).read_bytes()   # 原片（电影化后期之前另存的那份）
+check('一段的视频：原片另存，成片是做过后期的', j['tasks'][0]['segs'][0]['local'] != j['tasks'][0]['local'] and j['tasks'][0].get('cine'))
 check('1080p 的成片没有“变清晰”', R(db, jid, op='hd_quote')['options'] == [])
 R(db, jid, op='redo', seg=0, mode='kling', note='x'); drain(w); s = read_job(db, jid)['tasks'][0]['segs'][0]
 check('一段的视频重做后，原片没有被盖掉', s['pick'] == 1 and Path(s['takes'][0]['local']).read_bytes() == first and s['takes'][0]['local'] != read_job(db, jid)['tasks'][0]['local'])

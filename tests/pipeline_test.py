@@ -45,7 +45,7 @@ def run(tools, n_photos, dur, ratio='3:4', audio=True, cp=None, out=None, tasks=
     cp = cp or FakeCompass(); out = out or tempfile.mkdtemp()
     p = _core.plan({'tools': tools, 'image_count': n_photos, 'resolution': '1080p', 'duration': dur, 'ratio': ratio, 'audio': audio})
     tasks = tasks or _core.make_tasks(p)
-    pipe = Pipeline(base='b', token='t', submit=cp.submit, check=cp.check, get=cp.get, outdir=out,
+    pipe = Pipeline(base='b', token='t', submit=cp.submit, check=cp.check, get=cp.get, outdir=out, cine=False,   # 这里只测拼接；后期在 cinema_test
                     publish=lambda t, local, src: 'local://' + Path(local).name, log=lambda *a: None, check_s=0, sleep=lambda s: None)
     imgs = PHOTOS[:n_photos] if images == 'default' else images
     pipe.run('J', tasks, '制作二十秒视频，三幅图转景自然', ratio, imgs, save=lambda: None, audio=audio, n_img=n_photos)

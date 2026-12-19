@@ -14,7 +14,7 @@ from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC, locks_end
 import _framing
 import skillbook
-from pipeline import cut_seams, frame_at, framed, last_frame, mix_music, probe, stitch
+from pipeline import keeps_sound, cut_seams, frame_at, framed, last_frame, mix_music, probe, stitch
 
 SEG_TIMEOUT_S = 90 * 60
 ERROR_TIMEOUT_S = 24 * 3600
@@ -131,7 +131,8 @@ class Redo:
                     photos[k].update(x)
             except Exception as e:
                 self.log('没看清照片里人的位置，照旧居中裁', str(e)[:120])
-        info = probe(t['local']) if t.get('local') and Path(t['local']).is_file() else probe(picked(t['segs'][0])['local'])
+        raw = picked(t['segs'][0]) or {}   # 用片段原来的画幅：成片可能做过电影化后期（裁成宽银幕），不能拿它定重做的画幅
+        info = probe(raw['local']) if raw.get('local') and Path(raw['local']).is_file() else probe(t['local'])
         near = lambda ks: min(ks, key=lambda k: abs(_framing.CANDIDATES[k] - info['w'] / info['h']))
         cur = near(_framing.CANDIDATES); allowed = ['16:9', '9:16'] if tool == 'veo' else None
         mine = [photos[k] for k in used]
@@ -304,9 +305,11 @@ class Redo:
         jid = job['id']; final = Path(t.get('local') or self.out / f'{jid}_{t["tool"]}_{t.get("n", 1)}.mp4')
         tmp = final.with_name(final.stem + '_redo.mp4'); tmp2 = final.with_name(final.stem + '_redo2.mp4')
         try:
-            stitch([picked(s)['local'] for s in t['segs']], tmp, audio=t.get('audio', False), cuts=cut_seams(t['segs']))
+            stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']))
             if t.get('music') == 'ok':
                 self.add_music(job, t, tmp, tmp2)
+            from finishing import finish_inplace
+            t['cine'] = finish_inplace(tmp, t.get('scope'), self.log) or t.get('cine')
             tmp.replace(final)
             url = self.publish(t, final, None)
             if url.startswith('/outputs/'):   # 本机链接不变，浏览器会用旧缓存

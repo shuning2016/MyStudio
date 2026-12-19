@@ -17,6 +17,7 @@ LOCATIONS = 'higgsfield-locations'
 FIGHT = 'higgsfield-fight-scene'
 CREATURE = 'higgsfield-creature-sculpt-pipeline'
 TRANSITIONS = 'mystudio-transitions'      # 我们自己写的：多段拼接时怎么接缝（2026-12-18，见 skill 里的来源）
+CINEMA = 'mystudio-cinematography'        # 我们自己写的：景别、一个有理由的运动、焦段固定、构图层次（2026-12-19，所有视频都要电影级）
 REVISION = 'mystudio-prompt-revision'     # 我们自己写的：按问题改提示词，先判断原因、再只换该换的句子（2026-12-18）
 
 FIGHT_WORDS = r'打斗|打架|格斗|功夫|武打|对打|截拳道|咏春|李小龙|叶问|拳击|fight|brawl|combat|kung ?fu|jkd|wing ?chun'
@@ -70,7 +71,7 @@ def pick(idea, photos, n_img, chained=False):
     """这一单要用哪些 skill：返回 [(名字, 原因)]。chained：有两段以上要拼接。"""
     idea = idea or ''
     people = has_characters(photos) or (not n_img and re.search(PEOPLE_WORDS + '|' + CHAR_WORDS, idea, re.I))
-    out = [(WRITER, '提示词写法（所有工具）')]
+    out = [(WRITER, '提示词写法（所有工具）'), (CINEMA, '电影摄影：景别、镜头运动、焦段、构图')]
     if people:
         out.append((ACTING, '画面里有角色：给每个角色表演任务，眼神不发直'))
     if n_img:
@@ -106,9 +107,10 @@ def bundle(picked, n_img, idea=''):
 def beat_guide():
     """写中文分镜时用的要点：直接取 skill 原文里的相关段落。"""
     w, a = load(WRITER), load(ACTING)
-    t = load(TRANSITIONS)
+    t = load(TRANSITIONS); c = load(CINEMA)
     parts = [section(w, 'CORE PRINCIPLE'), section(w, 'DIRECTING'), section(w, 'PROMPTING RULES'), section(a, 'Core principle'),
-             section(t, 'Core principle'), section(t, 'Choosing the transition'), section(t, 'Storyboard (Chinese beats)')]
+             section(t, 'Core principle'), section(t, 'Choosing the transition'), section(t, 'Storyboard (Chinese beats)'),
+             section(c, '1. Shot sizes tell the story'), section(c, '2. One motivated move per shot')]
     return '\n\n'.join(x for x in parts if x)
 
 
@@ -129,6 +131,7 @@ def house_rules(tool, sound, slack=0, chained=False):
 - These are real family photos: keep every person exactly as in the images, add no people, invent no events that the idea and photos do not support.
 - {"The video is generated silent and music is added afterwards: omit the AUDIO block." if sound != "native" else "Native audio is generated: an AUDIO block with ambient sound only is allowed."}
 - Resolution, aspect ratio and duration are set by the system: skip OUTPUT SETTINGS.
+- Cinematography (mystudio-cinematography skill): every segment names its shot size, ONE camera move with direction and km/h, and ONE focal length in mm that stays the same for the whole shot (write it positively, e.g. "the lens stays at 85 mm for the whole shot"); a dolly move changes the framing, a zoom never does. Horizon on a third, subject on a third with lead room, a foreground layer when the photo has one, every key subject whole in frame throughout.
 - English, positive phrasing only, FOV only from the anchor table, white balance in Kelvin, speeds in km/h.
 - Output JSON only, no code fences: {{"prompts": {{"<segment key>": "<prompt text>"}}}}'''
 
@@ -219,6 +222,10 @@ def lint(prompt, seg, tool, slack=0):
     bad = sorted({int(x) for x in re.findall(r'(\d+)\s*°', prompt)} - FOV_STEPS)
     if bad:
         issues.append('FOV must be one of 180/107/84/63/47/29/18/12/8 degrees (found: ' + ', '.join(map(str, bad)) + ')')
+    if re.search(r'\bzoom(s|ed|ing)?\b', prompt, re.I):
+        issues.append('replace the zoom with a physical camera move (dolly in/out) and keep the focal length fixed')
+    if not re.search(r'\b\d{2,3}\s?mm\b', prompt):
+        issues.append('state the focal length in mm (e.g. 35 mm, 85 mm) and keep it for the whole shot')
     if '@' in prompt:
         issues.append('remove @tags; refer to the first-frame / last-frame image instead')
     secs = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?)\s*(?:s\b|sec|seconds?)', prompt)]

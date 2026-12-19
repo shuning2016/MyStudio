@@ -58,7 +58,7 @@ class FakeCompassAI:
                     body = ('SCENE CONTEXT\nA family walks along a river path at golden hour.\n\nACTIVE REFERENCES\n'
                             'First-frame image = the opening frame: the people, faces, clothes and place, 100% matching the reference.'
                             + (' Last-frame image = the closing frame the shot lands on.' if last != 'none' else '') +
-                            '\n\nCAMERA\nEye-level 47° tracking shot moving at 3 km/h beside them.\n\nACTION\nThey walk forward together; '
+                            '\n\nCAMERA\nEye-level 47° tracking shot moving at 3 km/h beside them; the lens stays at 50 mm for the whole shot.\n\nACTION\nThey walk forward together; '
                             f'END STATE at {dur}s: the frame holds the closing composition.\n\nLIGHTING\nLow sun from camera left, 4000K.\n\n'
                             'POSITIVE LOCKS\nSame three people, same clothes, clean frame throughout.'
                             + ('\n\nHANDOFF IN\nPicks up exactly where the previous segment left off: tracking at 3 km/h already in progress.' if 'Seam INTO' in rest else '')

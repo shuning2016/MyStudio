@@ -102,7 +102,7 @@ db.q("UPDATE MyVideoJob SET status='queued' WHERE id=?", [job['id']])   # 放回
 
 # 3 正常处理
 w1.tick()
-for _ in range(100):
+for _ in range(1200):   # 发布前多了电影化后期，给足时间
     if not w1.active: break
     time.sleep(0.05)
 j = read_job(db, job['id'])
@@ -125,7 +125,7 @@ tasks[0]['segs'][0].update(status='submitting'); tasks[1]['segs'][0].update(stat
 tasks[0]['status'] = tasks[1]['status'] = 'running'
 db.q("UPDATE MyVideoJob SET status='running', tasks=? WHERE id=?", [json.dumps(tasks), job2['id']])
 w3 = mk(); w3.resume()
-for _ in range(100):
+for _ in range(1200):   # 发布前多了电影化后期，给足时间
     if not w3.active: break
     time.sleep(0.05)
 j2 = read_job(db, job2['id']); by2 = {t['tool']: t for t in j2['tasks']}
