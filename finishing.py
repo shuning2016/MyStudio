@@ -56,7 +56,7 @@ def _band(path, t0, t1, w, h):
         faint = [r for r in range(H - 1) if rows[r] > 0.025 * top_v and rows[r + 1] > 0.025 * top_v]
         busy = [r for r in range(H) if rows[r] > 0.12 * top_v] or [H // 2]
         first = min(faint[0] if faint else busy[0], busy[0])
-        hi_y = max(0, min(first - round(.05 * H), H - bh))
+        hi_y = max(0, min(first - round(.08 * H), H - bh))   # 头顶留 8% 天空：贴着画框上沿显得局促
         lo_y = max(0, min(busy[-1] + round(.04 * H) - bh, hi_y))
         ys.append(max(range(lo_y, hi_y + 1), key=lambda y: sum(rows[y:y + bh])))
     ys = ys or [(H - bh) // 2]
@@ -97,7 +97,7 @@ def finish(src, out, scope=False, cuts=None):
     shots = list(zip(edges, edges[1:]))
     cols = [_colour(src, a, b) for a, b in shots]
     have = [(c, b - a) for c, (a, b) in zip(cols, shots) if c]
-    tgt = [sum(c[i] * d for c, d in have) / sum(d for _, d in have) for i in range(4)] if have else None
+    tgt = [sum(c[i] * d for c, d in have) / sum(d for _, d in have) for i in range(3)] + [max(c[3] for c, _ in have)] if have else None   # 颜色往平均靠；饱和度只往高的靠，不把哪个镜头拉灰
     ch = h
     if cut:
         bands = [_band(src, a, b, w, h) for a, b in shots]; ch = bands[0][1]
