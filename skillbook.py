@@ -31,7 +31,7 @@ MODEL_NOTE = {
     'seedance': 'Seedance 2.5 (dreamina-seedance-2-5). Use the full block structure from the prompt-writer skill.',
     'kling': 'Kling V4. Its prompt field is short: keep only the blocks that matter (SCENE CONTEXT, ACTIVE REFERENCES, FIRST FRAME, CAMERA, ACTION with END STATE, PERFORMANCE if people, LIGHTING, POSITIVE LOCKS, plus HANDOFF IN / HANDOFF OUT when the segment is chained), dense sentences, within the character budget.',
     'veo': 'Google Veo 3.1. Use the block structure, compact; Veo follows camera and lighting language well.',
-    'muse': 'Meta Muse Video 2. Use the block structure. It takes a FIRST-FRAME image only and has no last-frame input, so describe the END STATE fully in words. When the next segment opens on a different photo, that join is a plain cut between two pictures: match the camera direction, speed and light across it, and keep the new photo\'s own content intact.',
+    'muse': 'Meta Muse Video 2. Use the block structure. It takes a FIRST-FRAME image only and has no last-frame input, so describe the END STATE fully in words. A segment that covers several images is ONE continuous take: travel through what those images show, in order, with one camera move and no cut. When the next segment opens on a different photo, that join is a plain cut between two pictures: match the camera direction, speed and light across it, and keep the new photo\'s own content intact.',
 }
 
 

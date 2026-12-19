@@ -393,7 +393,7 @@ const TOOLS={
   seedance:{name:'Seedance 2.5',d:'字节 · 每段 4–30 秒 · 支持 4K · 不收清晰真人照片'},
   kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物最稳定（有人物时推荐）'},
   veo:{name:'Veo 3.1',d:'Google · 每段 4/6/8 秒 · 风景空镜最有电影感（无人物时推荐）'},
-  muse:{name:'Muse Video 2',d:'Meta · 每段 4–30 秒 · 只有 720p · 最便宜 · 几张照片时直接切换'},
+  muse:{name:'Muse Video 2',d:'Meta · 每段 4–30 秒 · 只有 720p · 最便宜 · 连拍照片合成一个镜头'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
@@ -787,9 +787,9 @@ function drawSb(q){
   if(sig!==SB.sig){SB.sig=sig;
     $('sbSegs').innerHTML=segs.map((x,i)=>{const s=x.in[0].s,isNew=!(SB.beats[x.k]||'').trim();
       const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${thumb(s.first)}">${thumb(s.first)?'':'图'+(s.first+1)}</div>`;
-      const b=s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
+      const b=s.upto!=null?`<i>…</i><div class="th" style="${thumb(s.upto)}">${thumb(s.upto)?'':'图'+(s.upto+1)}</div>`:s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
       return `<div class="seg ${isNew?'new':''}"><div><div class="lab"><span>第 ${i+1} 段</span><span>${multi?x.in.map(y=>name(y.t)+' '+y.s.duration+'s').join('<br>'):s.duration+'s'}</span></div><div class="pair">${a}${b}</div></div>
-        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':s.last==null&&SB.sb.photos?.length>1&&s.first!==null?`Muse 版：从图片${s.first+1}的画面开始，结尾不锁定`:''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea>${i&&sb.seams?.[x.k]?`<div class="seam">↪ 怎么接上一段：${esc(sb.seams[x.k])}</div>`:''}</div></div>`}).join('');
+        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':s.last==null&&s.upto==null&&SB.sb.photos?.length>1&&s.first!==null?`Muse 版：从图片${s.first+1}的画面开始，结尾不锁定`:''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea>${i&&sb.seams?.[x.k]?`<div class="seam">↪ 怎么接上一段：${esc(sb.seams[x.k])}</div>`:''}</div></div>`}).join('');
     $('sbSegs').querySelectorAll('textarea').forEach(t=>t.oninput=()=>{SB.beats[t.dataset.key]=t.value;t.closest('.seg').classList.toggle('new',!t.value.trim());refreshSb();});
   }
   // 提醒：照片变了要重新看图；想法变了可以一键重写；时长变短会少掉哪些段

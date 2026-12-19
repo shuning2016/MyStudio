@@ -82,6 +82,31 @@ a = R._anchors(t, 1, None, (), [1], 'kling'); check('换可灵重做第 2 段：
 kt = pt.run(['kling'], 3, 10, audio=False)[0]['kling']; _redo.ensure_takes(kt); a = R._anchors(kt, 1, None, (), [1], 'kling')
 check('可灵原来的接法没变：从上一段末帧接', a[0] == segredo.last_frame(kt['segs'][0]['local']))
 
+# 4b 连拍合成一个镜头（2026-12-19 富士山渔港：6 张连拍各开一段 → 满屏跳切）
+s = _core.segments('muse', 6, 10, [1] * 6)
+check('6 张同一场面、10 秒：一个 10 秒的连续镜头，时长也对', [(x['first'], x.get('upto'), x['duration']) for x in s] == [(0, 5, 10)] and _core.seg_keys(s) == ['0to5'])
+s = _core.segments('muse', 6, 45, [1] * 6)
+check('超过 30 秒：接着上一段末帧续拍，不从照片重开', [(x['first'], x['duration']) for x in s] == [(0, 30), ('prev', 15)])
+s = _core.segments('muse', 6, 24, [1, 1, 2, 2, 2, 3])
+check('三个场面：只切两刀，时长按张数分', [(x['first'], x.get('upto'), x['duration']) for x in s] == [(0, 1, 8), (2, 4, 12), (5, None, 4)])
+check('没有场面编号（旧任务）：照旧', len(_core.segments('muse', 6, 10)) == 6)
+check('可灵不受影响', _core.segments('kling', 6, 10, [1] * 6) == _core.segments('kling', 6, 10))
+ph6 = [dict(scene=1, caption=f'图{i}') for i in range(6)]
+p = plan(['muse'], 6, photos=ph6)[0]; check('报价按一个镜头算', p['duration'] == 10 and p['usd'] <= .8 and '图1…图6 一个镜头' in ' '.join(p['notes']) or len(p['segs']) == 1, p['notes'])
+r = _core.resolve_plan(dict(duration=10, n_images=6, tools=['muse'], storyboard=dict(photos=ph6, tool='kling', beats={})), {'beats': {'0to5': '小船驶出'}})
+check('分镜文字能改、能存', r['storyboard']['beats'].get('0to5') == '小船驶出' and r['keys'] == ['0to5'] and not r['missing'])
+check('分镜卡说明', planner.key_desc('0to5').startswith('一个连续镜头'))
+seen2 = []; P2 = planner.Planner('b', 't', claude_key='x')
+P2.chat = lambda c, **k: (seen2.append(c[1]['text']), '{"prompts": {"0to5": "x"}}')[1]
+P2.compile('想法', dict(photos=[dict(i=i + 1) for i in range(6)]), 'muse', [dict(s[0], key='0to5', beat='b') for s in [_core.segments('muse', 6, 10, [1] * 6)]], [b'x'], 'music') if False else None
+import json as _j
+segs1 = [dict(_core.segments('muse', 6, 10, [1] * 6)[0], key='0to5', beat='b')]
+try:
+    P2.compile('想法', dict(photos=[dict(i=i + 1) for i in range(6)]), 'muse', segs1, [], 'music')
+except Exception:
+    pass
+check('导演提示词里写明是一个连续镜头、不切', seen2 and 'ONE CONTINUOUS TAKE covering images 1–6' in seen2[0] and 'No cut' in seen2[0])
+
 # 5 分镜和提示词
 segs, keys, desc = planner.layout('kling', ['kling', 'muse'], 3, 15)
 check('和可灵一起选：两种剪法的段落都有，说明分得清', keys[:2] == ['0-1', '1-2'] and '0-None' in keys and desc['2-None'].startswith('Muse 版') and 'Muse' not in desc['0-1'], desc)

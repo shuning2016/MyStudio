@@ -135,6 +135,9 @@ def key_desc(k, n=1):
     """段落键 → 给人看的说明。n：照片张数；两张以上还出现「只有开头」的段，就是不能锁结尾的 Muse。"""
     if k.startswith('tail'):
         return '紧接上一段的最后一个画面，继续往下演'
+    if 'to' in k:
+        a, b = (int(x) for x in k.split('to'))
+        return f'一个连续镜头：从图片{a + 1}的画面开始，依次走到图片{b + 1}的内容，中间不切换'
     a, b = k.split('-')
     if a == 'None':
         return '开场（没有照片，纯文字生成）'
@@ -143,12 +146,16 @@ def key_desc(k, n=1):
     return f'从图片{int(a) + 1}的画面' + ('开始' if b == 'None' else f'过渡到图片{int(b) + 1}的画面')
 
 
-def layout(main, chosen, n, duration):
+def scenes_of(photos, n):
+    return [p.get('scene') for p in photos] if photos and len(photos) == n else None
+
+
+def layout(main, chosen, n, duration, scenes=None):
     """分段，以及所有选中工具的段落键并集（不同工具续接段数不同）。"""
     keys = []
     for t in [main] + [x for x in chosen if x != main]:
-        keys += [k for k in seg_keys(segments(t, n, duration)) if k not in keys]
-    return segments(main, n, duration), keys, {k: key_desc(k, n) for k in keys}
+        keys += [k for k in seg_keys(segments(t, n, duration, scenes)) if k not in keys]
+    return segments(main, n, duration, scenes), keys, {k: key_desc(k, n) for k in keys}
 
 
 class Planner:
@@ -236,7 +243,7 @@ class Planner:
 下面按顺序给你 {n} 张照片（图片1…图片{n}）。{"没有照片，只按文字想法。" if not n else ""}
 请只输出一个 JSON 对象，不要其他文字：
 {{
-  "photos": [{{"i": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "characters": true, "people_count": 2, "clear_faces": true,
+  "photos": [{{"i": 1, "scene": 1, "caption": "一句中文，客观描述画面里有什么", "people": true, "characters": true, "people_count": 2, "clear_faces": true,
               "heads": [[left, top, right, bottom], …], "main": [left, top, right, bottom],
               "composition": "English, visible facts only: who stands where (left/right from camera), facing and gaze, shot size, camera height",
               "light": "English: light source and direction, white balance in Kelvin, time of day"}}],
@@ -245,7 +252,7 @@ class Planner:
   "music_zh": "配乐一句中文（情绪、乐器、速度），纯音乐不要人声",
   "music": "同一配乐的英文描述，给音乐模型用，纯音乐 instrumental"
 }}
-要求：people 指画面里有没有真人（含背影）；画像、佛像、雕塑、卡通不算真人。characters 指画面里有没有要动起来、要表演的角色：真人、画里的人物、佛菩萨、卡通、动物都算；纯风景才是 false。photos 数组必须正好 {n} 项。
+要求：people 指画面里有没有真人（含背影）；画像、佛像、雕塑、卡通不算真人。characters 指画面里有没有要动起来、要表演的角色：真人、画里的人物、佛菩萨、卡通、动物都算；纯风景才是 false。scene 是场面编号：相邻几张是同一个地方、同一个场面（连拍、同一处稍后的时刻、同一条船继续往前开）就用同一个数字，换了地方或场面就用下一个数字。photos 数组必须正好 {n} 项。
 {BOX_RULE}
 不要编造照片和用户想法里没有的人物或经历。'''
         content = [{'type': 'text', 'text': ask}]
@@ -259,6 +266,7 @@ class Planner:
             ph['i'] = i + 1
             ph['composition'] = str(ph.get('composition') or '')[:400]; ph['light'] = str(ph.get('light') or '')[:200]
             ph['people'] = bool(ph.get('people'))
+            ph['scene'] = ph['scene'] if isinstance(ph.get('scene'), int) and not isinstance(ph.get('scene'), bool) else None
             if 'characters' in ph:
                 ph['characters'] = bool(ph['characters']) or ph['people']
             _framing.clean(ph, sizes[i])
@@ -286,7 +294,7 @@ class Planner:
         done = '\n'.join(f'- {k}：{v}' for k, v in (fixed or {}).items())
         done = f'\n已经定下的段落（不要改、不要重复里面的情节，只让新写的段落和它们衔接）：\n{done}\n' if done else ''
         st = '，"style": "按新想法更新后的全片画面风格一句话"' if restyle else ''
-        all_keys = [k for k, _ in keys_plan] + list(fixed or {}); muse = [k for k in all_keys if len(info['photos']) > 1 and k.endswith('-None')]
+        all_keys = [k for k, _ in keys_plan] + list(fixed or {}); muse = [k for k in all_keys if len(info['photos']) > 1 and (k.endswith('-None') or 'to' in k)]
         twin = ('标着「Muse 版」的段落是同一个故事的另一种剪法，单独成片：它们自己要从头到尾把故事讲完整，和其他照片段落不是前后关系，情节重复没关系。\n'
                 if muse and any(re.fullmatch(r'\d+-\d+', k) for k in all_keys) else '')
         ask = f'''你是家庭短视频的导演。用户的想法：
@@ -326,7 +334,7 @@ class Planner:
         chosen = [t for t in (tools or []) if t in TOOLS] or [rec]
         n = len(images)
         main = chosen[0] if rec not in chosen else rec
-        segs, keys, desc = layout(main, chosen, n, duration)
+        segs, keys, desc = layout(main, chosen, n, duration, scenes_of(info['photos'], n))
         beats = self.write_beats(idea, info, [(k, desc[k]) for k in keys], extra)
         picked = skillbook.pick(idea, info['photos'], n)
         return dict(info, tool=rec, reason=reason, tools=chosen, beats=beats, keys=keys, key_desc=desc,
@@ -339,7 +347,7 @@ class Planner:
         sb = dict(sb); rec = sb['tool']; n = len(sb.get('photos') or [])
         chosen = [t for t in (tools or []) if t in TOOLS] or [rec]
         main = chosen[0] if rec not in chosen else rec
-        segs, keys, desc = layout(main, chosen, n, duration)
+        segs, keys, desc = layout(main, chosen, n, duration, scenes_of(sb.get('photos'), n))
         beats = self.write_beats(idea, sb, [(k, desc[k]) for k in keys], extra, restyle=True)
         return dict(sb, tools=chosen, beats=beats, keys=keys, key_desc=desc, segs=[dict(s, key=k) for s, k in zip(segs, seg_keys(segs))],
                     skills=[dict(name=k, why=w) for k, w in skillbook.pick(idea, sb.get('photos'), n)] + [dict(name=k, why='素材库') for k, _ in extra])
@@ -371,6 +379,9 @@ class Planner:
             k = s.get('key')
             first = f'image {s["first"] + 1}' if isinstance(s['first'], int) else ('last frame of the previous segment' if s['first'] == 'prev' else 'none (text only)')
             last = f'image {s["last"] + 1}' if s.get('last') is not None else 'none (free ending)'
+            if s.get('upto') is not None:
+                last += (f'. ONE CONTINUOUS TAKE covering images {s["first"] + 1}–{s["upto"] + 1}: only image {s["first"] + 1} is sent to the video model; the others show where the take goes. '
+                         f'Move through what they show, in order, at an even pace, reaching what image {s["upto"] + 1} shows in the final second. No cut, no change of shot size')
             lines.append(f'- key "{k}": {s["duration"]} seconds. First frame = {first}. Last frame = {last}. '
                          f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}'
                          + (f' | Seam INTO this segment (planned, Chinese): {seams.get(k) or "continuous camera move"}' if s['has_prev'] else '')

@@ -20,7 +20,7 @@ TOOLS = {
                 note='每段最长 8 秒，只有 16:9 / 9:16；更长的时长分段接力后拼接'),
     'muse': dict(name='Muse Video 2', model='meta/muse-video-2/image-to-video', text_model='meta/muse-video-2/text-to-video',
                  res=['720p'], dur=(4, 30), ratios='all', last=False,
-                 note='只有 720p；只能锁住每段开头，几张照片时每张开一段、中间直接切换'),
+                 note='只有 720p；只能锁住每段开头，同一处连拍的照片合成一个连续镜头，换地方才切换'),
 }
 MUSE_FULL_PRICE_AT = 1798732800   # 五折到 2027-01-01（新加坡时间 0 点起按原价报）（fal 页面），之后恢复原价
 RATIO_VAL = {'adaptive': None, '9:16': 9 / 16, '3:4': 3 / 4, '1:1': 1, '4:3': 4 / 3, '16:9': 16 / 9, '21:9': 21 / 9}
@@ -85,13 +85,38 @@ def locks_end(tool):
     return TOOLS[tool].get('last', True)
 
 
-def segments(tool, n_img, total):
+def shots(n_img, scenes=None):
+    """把照片按「同一处、同一个场面」分组（看图时给的 scene 编号，相邻且相同才算一组）。返回 [(第一张, 最后一张)]。没有编号就一张一组。"""
+    out = []
+    for i in range(n_img):
+        sc = (scenes or [None] * n_img)[i] if i < len(scenes or []) else None
+        if out and sc is not None and sc == out[-1][2]:
+            out[-1][1] = i
+        else:
+            out.append([i, i, sc])
+    return [(a, b) for a, b, _ in out]
+
+
+def segments(tool, n_img, total, scenes=None):
     """关键帧接力：照片按顺序两两作首尾帧（图1→图2、图2→图3……），保证每张照片都出现在画面里；
     单段放不下的时长，再从上一段的最后一帧接着往下生成。返回每段的 {i, first, last, duration}。
     first/last 是照片下标（从 0 起），first='prev' 表示用上一段视频的最后一帧。"""
     hi = TOOLS[tool]['dur'][1]
-    if n_img >= 2 and not locks_end(tool):   # 锁不住结尾：一张照片开一段，否则最后一张永远不会出现
-        pairs = [(i, None) for i in range(n_img)]
+    if n_img >= 2 and not locks_end(tool):
+        # 锁不住结尾的模型（Muse）：同一处连拍的照片合成一个连续镜头（一段从头拍到尾，不切）；换了地方才切。
+        # 2026-12-19 富士山渔港：6 张连拍各开一段，每刀都是构图几乎一样的硬切（跳切），船还往回跳。
+        lo, _ = TOOLS[tool]['dur']; out = []; groups = shots(n_img, scenes)
+        raw = [total * (b - a + 1) / n_img for a, b in groups]; ds = [int(x) for x in raw]   # 按张数分时长，余数给小数部分大的，总和正好等于 total
+        for k in sorted(range(len(raw)), key=lambda k: ds[k] - raw[k])[:total - sum(ds)]:
+            ds[k] += 1
+        for (a, b), d in zip(groups, ds):
+            d = max(lo, d)
+            while d > 0:
+                piece = min(hi, d) if d - min(hi, d) == 0 or d - min(hi, d) >= lo else d - lo
+                first = a if not out or out[-1].get('shot') != a else 'prev'
+                out.append(dict(i=len(out), first=first, last=None, duration=piece, shot=a, **({'upto': b} if b > a and first == a else {})))
+                d -= piece
+        return [{k: v for k, v in s.items() if k != 'shot'} for s in out]
     elif n_img >= 2:
         pairs = [(i, i + 1) for i in range(n_img - 1)]
     elif n_img == 1:
@@ -135,6 +160,8 @@ def seg_keys(segs):
     for s in segs:
         if s['first'] == 'prev':
             k += 1; keys.append(f'tail{k}')
+        elif s.get('upto') is not None:
+            keys.append(f'{s["first"]}to{s["upto"]}')
         else:
             keys.append(f'{s["first"]}-{s["last"]}')
     return keys
@@ -157,6 +184,8 @@ def attach_beats(segs, beats):
 
 def seg_label(s):
     f = '接着上一段' if s['first'] == 'prev' else (f'图{s["first"] + 1}' if s['first'] is not None else '文字')
+    if s.get('upto') is not None:
+        f += f'…图{s["upto"] + 1} 一个镜头'
     return f + (f'→图{s["last"] + 1}' if s['last'] is not None else '') + f' {s["duration"]}s'
 
 
@@ -205,14 +234,15 @@ def plan(req):
             res_eff = res
         want = max(3, min(MAX_TOTAL_S, int(req['duration'])))
         lo, hi = cap['dur']
-        segs = segments(t, n_img, want)
+        photos = req.get('photos') or []
+        segs = segments(t, n_img, want, [p.get('scene') for p in photos] if len(photos) == n_img else None)
         for s, k in zip(segs, seg_keys(segs)):
             s['key'] = k
         dur = sum(x['duration'] for x in segs)
         if len(segs) > 1:
             notes.append(f'分 {len(segs)} 段接力再拼成一条：' + ' · '.join(seg_label(x) for x in segs))
         if not locks_end(t) and n_img > 1:
-            notes.append('Muse 不能指定结尾画面：每张照片开一段，照片之间是直接切换，不是一张变到下一张')
+            notes.append('Muse 不能指定结尾画面：同一处连拍的照片合成一个连续镜头，不同地方之间才直接切换')
         if dur != want:
             why = f'每段 {lo}–{hi}s' if t != 'veo' else '每段只能 4/6/8s'
             notes.append(f'总时长 {want}s → {dur}s（{why}）')
@@ -228,7 +258,7 @@ def plan(req):
                     notes.append(f'比例 {ratio} → {ratio_eff}（Veo 只支持横竖两种）')
         else:
             ratio_eff = ratio
-        photos = req.get('photos') or []; fixed = None
+        fixed = None
         same = len(segs) == 1 and len({round(x['w'] / x['h'], 2) for x in photos if x.get('w') and x.get('h')}) == 1   # 一段、照片画幅都一样：不用裁
         if ratio == 'adaptive' and n_img and (t in ('veo', 'muse') or (n_img > 1 and not same)):   # 首尾帧要裁成同一种画幅：选一种不切掉人的
             fixed, why = _framing.choose(photos, cap['ratios'] if t == 'veo' else None)
@@ -314,7 +344,7 @@ def resolve_plan(params, choice=None):
         keys += [s['key'] for s in x['segs'] if s['key'] not in keys]
     beats = dict(sb.get('beats') or {})
     for k, v in (choice.get('beats') or {}).items():
-        if isinstance(v, str) and re.fullmatch(r'(None|\d+)-(None|\d+)|tail\d+', str(k)):
+        if isinstance(v, str) and re.fullmatch(r'(None|\d+)-(None|\d+)|tail\d+|\d+to\d+', str(k)):
             beats[k] = v.strip()[:300]   # 清空 = 让 AI 补写
     missing = [k for k in keys if not beats.get(k)]   # 时长变长、换工具多出来的段
     sb2 = dict(sb, beats={k: v for k, v in beats.items() if v})

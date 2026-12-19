@@ -55,6 +55,18 @@ Choose one per seam in the storyboard. The default is the continuous move. Use t
 
 Do not use fades or crossfades as the creative transition; the pipeline adds a very short dissolve itself only to hide sub-frame mismatches.
 
+## Cutting between photos: when to cut at all
+
+A seam that opens on a new photo is a real cut. Editors judge a cut before they direct it. Rules from continuity editing:
+
+- **Avoid the jump cut.** Two shots of the same subject from almost the same position and the same shot size read as a glitch, not an edit: the subject seems to jump. A cut between shots of the same subject needs either a camera angle change of at least 30° or a clear change of shot size (wide to medium, medium to close-up). If neither is true, do not cut: make it one continuous take.
+- **Time only moves forward across a cut.** A subject that is moving must not be further back after the cut than it was before it. A boat that has travelled to the left edge must not reappear at the centre. When the next photo shows an earlier moment than where the motion ended, the segment overshot; slow the motion so the segment reaches the next photo's state in its final second.
+- **Keep the eye where it was (eye trace).** The viewer's eye sits on the subject at the moment of the cut. Put the subject of the next shot near the same place in the frame, moving in the same screen direction.
+- **Rhythm before cleverness.** Murch ranks emotion, story and rhythm above every technical match. A calm piece ("平静舒缓") wants few, long shots. Six cuts in twenty seconds is a montage, not a calm piece.
+- **Burst photos are one shot.** Photos taken seconds apart at the same place (a burst of a boat leaving the harbour) are frames of one shot. Direct them as one continuous take that travels through what each photo shows, in order, with one camera move. Do not give each photo its own segment.
+
+When the model can lock the last frame (Kling, Seedance, Veo), consecutive photos become start/end keyframes and the take interpolates between them. When it cannot (Muse Video 2), the pipeline merges photos of the same scene into one segment and only cuts where the place or scene changes.
+
 ## Storyboard (Chinese beats)
 
 When writing the Chinese storyboard, describe each seam for the parent in one short line: what keeps moving across it, and which transition type is used ("镜头一直向前推，穿过飘过的云，进入下一幅画"). Describe the ending of each segment as the picture it **reaches while still moving**, not where it stops.
@@ -71,6 +83,8 @@ When the last-frame image pins the composition, the model tends to decelerate on
 - Exposure or colour jump.
 - Something changes across the seam: number of people, a held object, a face, a costume.
 - Screen direction reverses (a walker goes left-to-right, then right-to-left).
+- Jump cut: the next shot shows the same subject at nearly the same size and angle, so it seems to jump.
+- Time runs backwards across a cut: a moving subject is further back after the cut than before it.
 
 ## Sources
 
@@ -78,3 +92,6 @@ When the last-frame image pins the composition, the model tends to decelerate on
 - kenerateai.com — First and last frame AI video guide (prompt the motion not the scene, end frame derived from start frame, transition clips).
 - studiobinder.com — Match cuts / types of cuts; swish (whip) pan (same direction and speed on both halves).
 - Seedance 2.5 prompt-writer skill in this folder (cut types, END STATE per stage).
+- Wikipedia — 30-degree rule; Jump cut; Continuity editing (match on action, screen direction).
+- studiobinder.com — Walter Murch's Rule of Six (emotion, story, rhythm, eye trace, 2D plane, 3D space); eye trace.
+- hackernoon.com — How to chain AI video clips without the hidden stutter at every cut (chained clips share a pixel match at the join, but motion pace still has to match).
