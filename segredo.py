@@ -305,11 +305,11 @@ class Redo:
         jid = job['id']; final = Path(t.get('local') or self.out / f'{jid}_{t["tool"]}_{t.get("n", 1)}.mp4')
         tmp = final.with_name(final.stem + '_redo.mp4'); tmp2 = final.with_name(final.stem + '_redo2.mp4')
         try:
-            stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']))
+            ct = []; stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct); t['cut_times'] = ct
             if t.get('music') == 'ok':
                 self.add_music(job, t, tmp, tmp2)
             from finishing import finish_inplace
-            t['cine'] = finish_inplace(tmp, t.get('scope'), self.log) or t.get('cine')
+            t['cine'] = finish_inplace(tmp, t.get('scope'), self.log, ct) or t.get('cine')
             tmp.replace(final)
             url = self.publish(t, final, None)
             if url.startswith('/outputs/'):   # 本机链接不变，浏览器会用旧缓存

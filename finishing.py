@@ -10,7 +10,7 @@
 
 来源：宽银幕与三分法构图、统一调色（grade）、胶片颗粒是电影后期的常规做法；2026-12-19 富士山渔港样片验证过参数。
 """
-import subprocess, tempfile
+import re, subprocess, tempfile
 from pathlib import Path
 
 from pipeline import ffmpeg_bin, probe, _run
@@ -24,70 +24,110 @@ LOOK = 'noise=alls=3:allf=t,vignette=angle=PI/9'
 LONG_EDGE = 1920
 
 
-def _band(path, w, h):
-    """每 0.5 秒看一帧，按行算细节量，找每一时刻 2.39 构图带的位置，平滑后写成随时间变化的 y 表达式（像素）。
-    返回 (表达式, 裁切高度)。"""
-    W, H, FPS = 160, 120, 2
-    raw = subprocess.run([ffmpeg_bin(), '-v', 'error', '-i', str(path), '-vf',
-                          f'fps={FPS},scale={W}:{H},format=gray,edgedetect=low=0.08:high=0.2', '-f', 'rawvideo', '-'],
-                         capture_output=True, timeout=600).stdout
-    n = W * H; fr = [raw[i:i + n] for i in range(0, len(raw) - n + 1, n)]
-    bh = round(H * (w / h) / SCOPE)   # 2.39 带占的行数（缩略图是 W×H，按原片比例换算）
-    bh = max(1, min(H, bh))
+def cuts_in(path, dur):
+    """成片里真正换镜头的时刻（秒）：ffmpeg 场景变化检测，相邻两个至少隔 1 秒。"""
+    r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-i', str(path), '-vf', "scale=320:-2,select='gt(scene,0.3)',showinfo", '-an', '-f', 'null', '-'],
+                       capture_output=True, text=True, timeout=600)
+    out = []
+    for t in (float(x) for x in re.findall(r'pts_time:([\d.]+)', r.stderr)):
+        if 1 <= t <= dur - 1 and (not out or t - out[-1] >= 1):
+            out.append(t)
+    return out
+
+
+def _frames(path, t0, t1, W, H, fmt, chain=''):
+    raw = subprocess.run([ffmpeg_bin(), '-v', 'error', '-ss', f'{t0:.3f}', '-to', f'{t1:.3f}', '-i', str(path), '-vf',
+                          f'fps=2,scale={W}:{H},format={fmt}{chain}', '-f', 'rawvideo', '-'], capture_output=True, timeout=600).stdout
+    n = W * H * (3 if fmt == 'rgb24' else 1)
+    return [raw[i:i + n] for i in range(0, len(raw) - n + 1, n)]
+
+
+def _band(path, t0, t1, w, h):
+    """一个镜头里每 0.5 秒找一次 2.39 构图带（最上面的主体留住、下面的尽量留住），镜头内平滑。返回 ([(镜头内秒, y 像素)], 裁切高度)。"""
+    W, H = 160, 120
+    fr = _frames(path, t0, t1, W, H, 'gray', ',edgedetect=low=0.08:high=0.2')
+    bh = max(1, min(H, round(H * (w / h) / SCOPE)))   # 2.39 带占的行数
     ys = []
     for k in range(len(fr)):
         win = fr[max(0, k - 1):k + 2]
         rows = [sum(sum(f[r * W:(r + 1) * W]) for f in win) for r in range(H)]
         top_v = max(rows) or 1
+        # 最上面的主体（雪山顶、人头）轮廓常常很淡：连续两行超过最大值的 2.5% 就算（天空是 0）。2026-12-19 富士山顶只有最大值的 3%
+        faint = [r for r in range(H - 1) if rows[r] > 0.025 * top_v and rows[r + 1] > 0.025 * top_v]
         busy = [r for r in range(H) if rows[r] > 0.12 * top_v] or [H // 2]
-        hi_y = max(0, min(busy[0] - round(.05 * H), H - bh))            # 最上面的主体留住，上方再留一点空
-        lo_y = max(0, min(busy[-1] + round(.04 * H) - bh, hi_y))         # 下面的主体也尽量留住；放不下时先保上面
+        first = min(faint[0] if faint else busy[0], busy[0])
+        hi_y = max(0, min(first - round(.05 * H), H - bh))
+        lo_y = max(0, min(busy[-1] + round(.04 * H) - bh, hi_y))
         ys.append(max(range(lo_y, hi_y + 1), key=lambda y: sum(rows[y:y + bh])))
-    if not ys:
-        ys = [(H - bh) // 2]
-    sm = [sum(ys[max(0, k - 2):k + 3]) / len(ys[max(0, k - 2):k + 3]) for k in range(len(ys))]   # 平滑：裁切框不能抖
-    ch = int(h * bh / H) // 2 * 2
-    pts = [(k / FPS + .25, y / H * h) for k, y in enumerate(sm)]
+    ys = ys or [(H - bh) // 2]
+    sm = [sum(ys[max(0, k - 2):k + 3]) / len(ys[max(0, k - 2):k + 3]) for k in range(len(ys))]
+    return [(k / 2 + .25, y / H * h) for k, y in enumerate(sm)], int(h * bh / H) // 2 * 2
+
+
+def _expr(pts, top):
     expr = f'{pts[-1][1]:.1f}'
-    for (t0, y0), (t1, y1) in reversed(list(zip(pts, pts[1:]))):
-        expr = f'if(lt(t,{t1:.2f}),{y0:.1f}+({y1 - y0:.1f})*(t-{t0:.2f})/{t1 - t0:.2f},{expr})'
-    expr = f'if(lt(t,{pts[0][0]:.2f}),{pts[0][1]:.1f},{expr})'
-    return f'min({h - ch},max(0,{expr}))', ch
+    for (a, y0), (b, y1) in reversed(list(zip(pts, pts[1:]))):
+        expr = f'if(lt(t,{b:.2f}),{y0:.1f}+({y1 - y0:.1f})*(t-{a:.2f})/{b - a:.2f},{expr})'
+    return f'min({top},max(0,if(lt(t,{pts[0][0]:.2f}),{pts[0][1]:.1f},{expr})))'.replace(',', chr(92) + ',')
 
 
-def finish(src, out, scope=False):
-    """src → out（不能同名）。返回说明 dict(scope=是否裁了宽银幕, size='宽×高')。"""
+def _colour(path, t0, t1):
+    """一个镜头的平均 R、G、B 和饱和度（0–255），用来把各镜头的颜色先对齐。"""
+    fr = _frames(path, t0, t1, 64, 48, 'rgb24')
+    if not fr:
+        return None
+    n = 0; acc = [0.0, 0.0, 0.0, 0.0]
+    for f in fr:
+        for i in range(0, len(f), 3):
+            r, g, b = f[i], f[i + 1], f[i + 2]
+            acc[0] += r; acc[1] += g; acc[2] += b; acc[3] += max(r, g, b) - min(r, g, b); n += 1
+    return [x / n for x in acc]
+
+
+def finish(src, out, scope=False, cuts=None):
+    """src → out（不能同名）。按切点分镜头：每个镜头自己的宽银幕构图（不跨切点平滑）、颜色先对齐到整片平均，再统一调色。
+    返回说明 dict(scope=是否裁了宽银幕, size='宽×高', shots=镜头数)。"""
     info = probe(src)
-    w, h = info['w'], info['h']
-    if not (w and h):
+    w, h, dur = info['w'], info['h'], info['dur']
+    if not (w and h and dur):
         raise ValueError('读不出视频尺寸')
-    vf = []
     cut = scope and w / h >= SCOPE_MIN_SRC
+    cuts = cuts_in(src, dur) if cuts is None else [c for c in cuts if 0.5 <= c <= dur - 0.5]   # 拼接时记下的切点最准；老成片才靠检测
+    edges = [0.0] + sorted(cuts) + [dur]
+    shots = list(zip(edges, edges[1:]))
+    cols = [_colour(src, a, b) for a, b in shots]
+    have = [(c, b - a) for c, (a, b) in zip(cols, shots) if c]
+    tgt = [sum(c[i] * d for c, d in have) / sum(d for _, d in have) for i in range(4)] if have else None
+    ch = h
     if cut:
-        expr, ch = _band(src, w, h)
-        vf.append(f"crop={w}:{ch}:0:{expr.replace(',', chr(92) + ',')}")
-        h = ch
-    long = max(w, h)
-    if long < LONG_EDGE:   # 只放大不缩小（Veo 4K 保持原样）
-        k = LONG_EDGE / long
-        w, h = round(w * k / 2) * 2, round(h * k / 2) * 2
-        vf.append(f'scale={w}:{h}:flags=lanczos,unsharp=5:5:0.35')
-    else:
-        w, h = w // 2 * 2, h // 2 * 2
-        vf.append(f'scale={w}:{h}')
-    vf += ['setsar=1', GRADE, LOOK, 'format=yuv420p']
-    args = ['-v', 'error', '-y', '-i', str(src), '-vf', ','.join(vf), '-map', '0:v', '-map', '0:a?',
-            '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-maxrate', '16M', '-bufsize', '32M',
-            '-c:a', 'copy', '-movflags', '+faststart', str(out)]
-    _run(args, timeout=1800)
-    return dict(scope=bool(cut), size=f'{w}×{h}')
+        bands = [_band(src, a, b, w, h) for a, b in shots]; ch = bands[0][1]
+    long = max(w, ch)
+    k = LONG_EDGE / long if long < LONG_EDGE else 1
+    W, H = round(w * k / 2) * 2, round(ch * k / 2) * 2
+    fl = [f'[0:v]split={len(shots)}' + ''.join(f'[s{i}]' for i in range(len(shots)))]
+    for i, (a, b) in enumerate(shots):
+        f = [f'trim=start={a:.4f}:end={b:.4f}', 'setpts=PTS-STARTPTS']
+        if cut:
+            f.append(f'crop={w}:{ch}:0:{_expr(bands[i][0], h - ch)}')
+        c = cols[i]
+        if c and tgt:   # 各通道增益 + 饱和度往整片平均靠，限制在 ±12% 以内（只对齐，不改风格）
+            g = [max(.88, min(1.12, tgt[j] / max(1, c[j]))) for j in range(3)]
+            sat = max(.85, min(1.15, tgt[3] / max(1, c[3])))
+            f.append(f'colorchannelmixer=rr={g[0]:.3f}:gg={g[1]:.3f}:bb={g[2]:.3f},eq=saturation={sat:.3f}')
+        f.append(f'scale={W}:{H}:flags=lanczos' + (',unsharp=5:5:0.35' if k > 1 else ''))
+        fl.append(f'[s{i}]' + ','.join(f) + f',setsar=1[v{i}]')
+    fl.append(''.join(f'[v{i}]' for i in range(len(shots))) + f'concat=n={len(shots)}:v=1:a=0,{GRADE},{LOOK},format=yuv420p[v]')
+    _run(['-v', 'error', '-y', '-i', str(src), '-filter_complex', ';'.join(fl), '-map', '[v]', '-map', '0:a?',
+          '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-maxrate', '16M', '-bufsize', '32M',
+          '-c:a', 'copy', '-movflags', '+faststart', str(out)], timeout=1800)
+    return dict(scope=bool(cut), size=f'{W}×{H}', shots=len(shots))
 
 
-def finish_inplace(path, scope=False, log=print):
+def finish_inplace(path, scope=False, log=print, cuts=None):
     """就地做后期；出错就保留原片（成片已经付过钱，后期失败不能让它丢掉）。返回说明或 None。"""
     path = Path(path); tmp = path.with_name(path.stem + '_cine.mp4')
     try:
-        r = finish(path, tmp, scope)
+        r = finish(path, tmp, scope, cuts)
         if not probe(tmp)['dur']:
             raise RuntimeError('后期输出不是视频')
         tmp.replace(path)

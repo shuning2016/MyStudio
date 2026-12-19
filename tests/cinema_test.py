@@ -41,6 +41,25 @@ check('宽银幕构图带同时框住上面的山顶和下面的船', bright and
 bad = td / 'bad.mp4'; bad.write_bytes(b'not a video'); keep = bad.read_bytes()
 check('后期失败：返回 None，原文件不动', finishing.finish_inplace(bad, True, log=lambda *a: None) is None and bad.read_bytes() == keep)
 
+# 1b 按切点分镜头：拼接时记下切点；每个镜头自己的构图带、颜色对齐
+from pipeline import stitch
+x1, x2 = clip('c1.mp4', '960x720', d=2), td / 'c2.mp4'
+subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x806040:s=960x720:d=2:r=24', '-f', 'lavfi', '-i', 'sine=d=2',
+                '-vf', 'drawbox=x=300:y=500:w=200:h=60:color=white:t=fill', '-shortest', '-pix_fmt', 'yuv420p', str(x2)], check=True)
+ct = []; stitch([x1, x2], td / 'cc.mp4', cuts=[True], times=ct)
+check('拼接时记下硬切的时刻', len(ct) == 1 and 1.3 < ct[0] < 2.1, ct)
+ct2 = []; stitch([x1, x1], td / 'cc2.mp4', cuts=[False], times=ct2); check('连着的接缝不算切点', ct2 == [])
+r = finishing.finish(td / 'cc.mp4', td / 'cc_o.mp4', True, ct); check('按切点分成 2 个镜头分别处理', r['shots'] == 2 and abs(probe(td / 'cc_o.mp4')['dur'] - probe(td / 'cc.mp4')['dur']) < .1, r)
+c1, c2 = finishing._colour(td / 'cc.mp4', 0, ct[0]), finishing._colour(td / 'cc.mp4', ct[0], probe(td / 'cc.mp4')['dur'])
+o1, o2 = finishing._colour(td / 'cc_o.mp4', 0, ct[0]), finishing._colour(td / 'cc_o.mp4', ct[0], probe(td / 'cc_o.mp4')['dur'])
+check('两个镜头的颜色差距变小', abs(o1[2] - o2[2]) < abs(c1[2] - c2[2]), (c1, c2, o1, o2))
+# 淡淡的山顶（细节只有最大值的几个百分点）也要留住
+f = td / 'faint.mp4'
+subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x80b0e0:s=960x720:d=2:r=24', '-f', 'lavfi', '-i', 'testsrc2=s=960x300:d=2:r=24',
+                '-filter_complex', '[0]drawbox=x=460:y=160:w=40:h=12:color=white:t=fill[a];[a][1]overlay=0:420', '-pix_fmt', 'yuv420p', str(f)], check=True)
+pts, ch = finishing._band(f, 0, 2, 960, 720)
+check('淡的山顶也框进去（构图带上沿在山顶之上）', all(y <= 160 for _, y in pts), [round(y) for _, y in pts])
+
 # 2 环境声垫在配乐下面
 music = td / 'm.wav'; subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=600:d=2', str(music)], check=True)
 mix_music(clip('a.mp4', '320x240'), music.read_bytes(), 'wav', td / 'mix.mp4'); i = probe(td / 'mix.mp4')

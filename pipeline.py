@@ -146,19 +146,20 @@ def cut_seams(segs):
     return [isk(b.get('first')) and a.get('last') != b['first'] for a, b in zip(segs, segs[1:])]
 
 
-def stitch(paths, out, audio=True, smooth=True, cuts=None):
+def stitch(paths, out, audio=True, smooth=True, cuts=None, times=None):
     """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。
     smooth：多段时按 seam_plan 修接缝（剪停住的帧、补亮度差、0.25 秒极短溶接）；量不出来就退回直接拼。
-    cuts：每个接缝是否真换镜头（cut_seams）；真换镜头的接缝硬切、不补亮度。"""
+    cuts：每个接缝是否真换镜头（cut_seams）；真换镜头的接缝硬切、不补亮度。
+    times：传一个空列表进来，拼完后里面是成片里每一刀硬切的时刻（秒），给电影化后期分镜头用。"""
     if smooth and len(paths) > 1:
         try:
-            return _stitch_smooth(paths, out, audio, cuts)
+            return _stitch_smooth(paths, out, audio, cuts, times)
         except Exception:
             pass
-    return _stitch_plain(paths, out, audio)
+    return _stitch_plain(paths, out, audio, cuts, times)
 
 
-def _stitch_smooth(paths, out, audio, cuts=None):
+def _stitch_smooth(paths, out, audio, cuts=None, times=None):
     infos = [probe(p) for p in paths]
     W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
     fps = infos[0]['fps']
@@ -181,6 +182,8 @@ def _stitch_smooth(paths, out, audio, cuts=None):
     v, a, off = '[v0]', '[a0]', plan[0]['dur']   # off：已拼好部分的长度
     for i in range(1, len(paths)):
         if cuts[i - 1]:
+            if times is not None:
+                times.append(round(off, 3))
             fl.append(f'{v}[v{i}]concat=n=2:v=1:a=0[x{i}]'); off += plan[i]['dur']
             if use_audio:
                 fl.append(f'{a}[a{i}]concat=n=2:v=0:a=1[y{i}]')
@@ -197,7 +200,7 @@ def _stitch_smooth(paths, out, audio, cuts=None):
     return out
 
 
-def _stitch_plain(paths, out, audio=True):
+def _stitch_plain(paths, out, audio=True, cuts=None, times=None):
     infos = [probe(p) for p in paths]
     W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
     fps = infos[0]['fps']
@@ -215,6 +218,12 @@ def _stitch_plain(paths, out, audio=True):
     maps = ['-map', '[v]'] + (['-map', '[a]', '-c:a', 'aac', '-b:a', '192k'] if use_audio else ['-an'])
     _run([*args, '-filter_complex', ';'.join(fl), *maps, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
           '-movflags', '+faststart', str(out)])
+    if times is not None:
+        times.clear(); at = 0.0
+        for k, inf in enumerate(infos[:-1]):
+            at += inf['dur'] or 0
+            if (cuts or [False] * len(paths))[k]:
+                times.append(round(at, 3))
     return out
 
 
@@ -482,7 +491,7 @@ class Pipeline:
                 pass   # 上次已拼好、分段文件已清理：直接用成片
             elif len(segs) > 1:
                 t['status'] = 'stitching'
-                stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs))
+                ct = []; stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs), times=ct); t['cut_times'] = ct
                 tmp.replace(final)
                 # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:
@@ -512,7 +521,7 @@ class Pipeline:
                 if s.get('local') and Path(s['local']) == Path(final) and Path(final).is_file():
                     keep = Path(final).with_name(Path(final).stem + '_seg1.mp4'); part = keep.with_suffix('.part')
                     shutil.copyfile(final, part); part.replace(keep); s['local'] = str(keep)
-            r = finish_inplace(final, t.get('scope'), self.log)
+            r = finish_inplace(final, t.get('scope'), self.log, t.get('cut_times', [] if len(t.get('segs') or []) <= 1 else None))
             if r:
                 t['cine'] = r; src = None   # 成片变了，不能再用厂商的原始链接
         try:

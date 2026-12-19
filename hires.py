@@ -52,12 +52,12 @@ def _one(r, job, t, h, save):
             _run(['-i', files[0], *(['-i', str(src), '-map', '0:v', '-map', '1:a'] if sound else ['-map', '0:v', '-an']),
                   '-c', 'copy', '-movflags', '+faststart', str(tmp)])
         else:
-            stitch(files, tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']))
+            ct = []; stitch(files, tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct)
             if t.get('music') == 'ok':
                 r.add_music(job, t, tmp, tmp2)
             if t.get('cine'):   # 原片做过电影化后期，高清版也做（放大版是拿做过后期的成片放的，不再做）
                 from finishing import finish_inplace
-                finish_inplace(tmp, t.get('scope'), r.log)
+                finish_inplace(tmp, t.get('scope'), r.log, ct)
         tmp.replace(out)
         info = probe(out)
         h.update(url=r.publish(dict(t), out, None), local=str(out), size=f'{info["w"]}×{info["h"]}', status='done', finished_at=time.time(), error=None)
