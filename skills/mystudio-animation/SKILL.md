@@ -1,0 +1,88 @@
+---
+name: mystudio-animation
+description: How an animation director plans and prompts a short character animation - story beats and gags, key poses, timing charts, the twelve principles turned into words an image-to-video model can follow, acting for children and animals, staging, sound. Use for every MyStudio animated story (storyboard, key frames, motion prompts, review).
+---
+
+# MyStudio Animation Direction
+
+Live-action prompts record something that happens. Animation is designed: every second has a pose, a reason and a duration. A studio decides these things before anyone animates (script, storyboard, timed animatic, key poses, then motion), because motion is the expensive step. MyStudio follows the same order.
+
+## 1. Story beats and gags
+
+- One idea per shot. If the action needs "and then" twice, it is two shots.
+- Build: ordinary situation, disturbance, wrong answers that escalate, reveal, warm release, one last small twist that calls back to the beginning.
+- A gag has three parts: setup (the audience learns the rule), pause (they predict), payoff (it breaks the prediction). The pause is a held pose of 0.3–0.8 s. Skipping it kills the joke.
+- Let the audience know more than the characters: the culprit visible behind someone who does not look is funnier than a surprise.
+- Every character wants something in every shot. Reactions are actions: give each listener one specific reaction.
+- Clues seen in the reveal must be planted earlier with the same prop, count and position.
+
+## 2. Staging and continuity
+
+- One silhouette per pose: the action must read if the figure were filled in black. Put the acting hand, the prop or the paw clear of the body.
+- Keep screen direction: who is on the left stays on the left until a shot shows them crossing. Two people facing each other look at each other across the cut.
+- Change shot size or angle clearly between neighbouring shots. Use close-ups for thinking, wides for geography and physical comedy.
+- Four or more characters in frame: only one moves at a time, the others hold with blinks and breathing. Keep such shots under a third of the film.
+- Track props like a script supervisor: how many, where, in whose hand, at the start and the end of each shot.
+
+## 3. Key poses
+
+- Each shot has a START pose (the first frame) and an END pose. Describe the END pose as a readable drawing: where the weight is, what the hands do, where the eyes look.
+- START should already lean into the action (weight shifted, hand half way), never a neutral stand.
+- Draw a separate END key frame when the result matters to the story: something is taken, put down, opened, hidden, or a body changes position a lot. Keep the same camera, set and people.
+- Skip the END key frame for small acting (a look, a shake of the head).
+
+## 4. Timing chart
+
+Write each shot as a chart in seconds that fills the whole duration. For a 5 s shot:
+
+`0.0–0.6 settle in the start pose, blink · 0.6–1.0 anticipation (leans back) · 1.0–1.6 main action, fast · 1.6–2.2 overshoot and settle, hair follows · 2.2–4.4 hold with small life, the reaction lands · 4.4–5.0 eyes shift, lead-out`
+
+- One main action per 4–5 s. Two only when the second is a small reaction.
+- Contrast speeds: slow anticipation, fast action, long hold. Even speed is what makes generated motion look like drifting.
+- Comic snap: the action takes 0.2–0.4 s. Weight and sadness: 1 s or more.
+- Spoken lines: the mouth opens only inside the given speaking window. A gesture leads the word by about 0.2 s.
+
+## 5. Principles as prompt words
+
+| Principle | Say it like this |
+|---|---|
+| Anticipation | "she draws her head back a little, then leans in" |
+| Squash and stretch | "cheeks puff up round, then flatten as he blows out" (small amounts; heads keep their volume) |
+| Slow in, slow out | "the hand starts slowly, speeds up, eases to a stop on the plate" |
+| Follow-through | "hair and ears swing on for a moment after the head stops" |
+| Overlap | "eyes turn first, then the head, then the shoulders" |
+| Arcs | "the arm swings in a curve" |
+| Secondary action | "while he shakes his head, his fingers tighten on the phone" |
+| Exaggeration | "jaw drops wide, eyebrows jump up" (one feature at a time, on model) |
+| Moving hold | "holds the pose; only breathing, one blink and a slight ear twitch" |
+
+Name body parts and directions. Adjectives like "lively", "smooth" or "dynamic" give the model nothing to draw.
+
+## 6. Acting
+
+- Thought comes before action: eyes, then brow, then head, then body.
+- Children: quick changes, whole-body reactions, imperfect balance. Adults: fewer, weightier moves. Keep each person's own rhythm through the film.
+- Dogs act with ears, eyes, brows, tail and weight. Guilt: ears back, head low, eyes up, small low tail sweep. Innocence: frozen body, eyes sliding away. Alert: ears up, head tilt. Four feet on the ground or front paws resting on something; paws do not grip.
+
+## 7. Drawn look
+
+- Hand-drawn: lines and flat colours stay crisp while moving; the background is a still painting; only the characters and named props move. Locked-off camera or a simple push/pan, as on an animation stand.
+- 3D: soft contact with floor and furniture, cloth and hair with slight delay, stable materials.
+- On model: face shape, eye spacing, glasses, hair length, clothes print and height ratios stay as in the first frame in every pose, including turns.
+
+## 8. Sound
+
+- Cut the film to its sound: the line or the effect decides how long a shot lasts.
+- Place an effect on the exact moment of contact or realisation. At most two per shot; leave silent shots.
+- Silence of half a second before a reveal is the cheapest effect there is.
+
+## 9. Failure modes to check
+
+Morphing faces on turns; extra fingers or paws; a prop that changes count; feet sliding; everyone moving at the same time; motion at one even speed; drifting camera; mouths moving without a line; the end pose missing so the joke does not land; style sliding towards photo-realism.
+
+## Sources
+
+- Frank Thomas and Ollie Johnston, *The Illusion of Life*: the twelve principles.
+- Toon Boom Storyboard Pro documentation: panels timed on a timeline with camera moves, sound and transitions; storyboard approved and locked before the animatic, animatic before animation.
+- LTX Studio product pages: reusable character elements, storyboard approval before image-to-video, per-shot sound effects, voice-over, retake of one shot.
+- MyStudio tests, 2026-12-19: a frame redrawn from text keeps inventing furniture; editing the previous frame changes only what was asked.

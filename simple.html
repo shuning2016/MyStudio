@@ -398,7 +398,7 @@ const TOOLS={
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
 const IS_LOCAL=['127.0.0.1','localhost'].includes(location.hostname);
-let MODE='offline'; let WORKER=null; // local=本机 · relay=手机交给 Mac · preview=只能看 · nokey=本机没配密钥
+let MODE='offline'; let WORKER=null,NOTE=''; // local=本机 · relay=手机交给 Mac · preview=只能看 · nokey=本机没配密钥
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ratioName=r=>r==='adaptive'||r==='auto'?'自适应':r;
@@ -559,7 +559,7 @@ async function api(path,body){
   return d;
 }
 function remember(){} // 以前手机把历史存在浏览器里；现在存在云端，按 fuofuo 账号分开
-async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;if(d.mode)setMode(d.mode);}catch(e){}}
+async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;NOTE=d.note||'';if(d.mode)setMode(d.mode);}catch(e){}}
 
 /* ---------- ① → ② 提交看图 ---------- */
 async function submitPlan(auto){
@@ -587,7 +587,7 @@ $('goAuto').onclick=async()=>{
 let onOk=null;
 function openConfirm(title,rows,fn){
   $('cfTitle').textContent=title; $('planTable').innerHTML=rows
-    +(MODE==='relay'&&WORKER===false?`<tr><td colspan="2" style="color:var(--red-d)">⚠ Mac 不在线：提交后先排队，Mac 上线后才开始（那时才扣费）</td></tr>`:'');
+    +(MODE==='relay'&&WORKER===false?`<tr><td colspan="2" style="color:var(--red-d)">⚠ Mac 上的生成程序没在运行：提交后先排队，启动后才开始（那时才扣费）</td></tr>`:'');
   onOk=fn; $('confirm').showModal();
 }
 $('cancel').onclick=()=>$('confirm').close();
@@ -690,7 +690,7 @@ function renderStoryboard(j){
     $('sbInfo').textContent='';
     $('sbBody').innerHTML=`<div class="empty"><div class="spin" style="border-color:var(--g2);border-top-color:var(--red)"></div>
       <b>${p.rewrite?'AI 正在按新想法重写分镜…':'AI 正在看照片、写分镜…'}</b>大约 30 秒，不花视频的钱`
-      +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里的 Mac 不在线：等 Mac 开机并连上公司网络后才会开始</div>`:'')+`</div>`;
+      +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里 Mac 上的生成程序没在运行：启动后会自动开始</div>`:'')+`</div>`;
     return;
   }
   // 从另一份分镜重新看图后，后续操作改用新任务的原图引用。
@@ -910,7 +910,7 @@ function renderJob(j,previous=CUR){
   root.dataset.job=j.id;
   const p=j.params||{}, ai=(p.ai_usage||[]).reduce((a,u)=>a+(+u.usd||0),0), spent=j.tasks.reduce((a,t)=>a+(+t.usd_actual||0)+(+t.usd_redo||0)+(+t.usd_hd||0),0)+ai, est=p.est_usd??j.est_usd, count=p.count??j.count??1;
   $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`+(ai?`（其中 AI 看图/分镜/提示词/配乐 ${money(ai)}）`:''):'');
-  if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 不在线，任务排队中，Mac 上线后自动开始':' · 等 Mac 接单';
+  if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 上的生成程序没在运行，任务排队中，启动后自动开始':' · 等 Mac 接单';
   $('results').className='results';
   $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
@@ -1286,8 +1286,9 @@ const BANNER={
   nokey:'本机服务已启动，但还没配置 Compass：在 <code>.env.local</code> 里写好 <code>COMPASS_BASE_URL</code> 和 <code>COMPASS_AUTH_TOKEN</code> 后重启 <code>server.py</code>。',
 };
 function setMode(m){MODE=m;const b=$('offline');
-  b.innerHTML=m==='relay'&&WORKER===false?'⚠ 家里的 Mac 现在不在线：可以先提交，任务会排队，等 Mac 开机并连上公司网络后自动开始（那时才扣费）。':(BANNER[m]||'');
-  b.hidden=(m==='local'||m==='relay')&&!(m==='relay'&&WORKER===false);
+  const live=m==='local'||m==='relay',off=live?(NOTE||(m==='relay'&&WORKER===false?'家里 Mac 上的生成程序没有在运行。可以先提交，任务会排队，程序启动后自动开始，那时才扣费。':'')):'';
+  b.innerHTML=off?'⚠ '+esc(off):(BANNER[m]||'');
+  b.hidden=live&&!off;
   if($('demoBtn')) $('demoBtn').onclick=loadDemo;
   if($('retryBtn')) $('retryBtn').onclick=()=>connect(1);
   const can=m==='local'||m==='relay'; $('ok').disabled=!can; update();}
@@ -1317,7 +1318,7 @@ async function connectNow(manual){
   if(!location.protocol.startsWith('http')){ONLINE=false;setMode('offline');return;}
   const d=await fetchTools();
   if(!d){ONLINE=false;setMode('offline');retryT=setTimeout(connect,15000);return;}
-  ONLINE=true; WORKER=d.worker_online;
+  ONLINE=true; WORKER=d.worker_online; NOTE=d.note||'';
   if(d.mode==='login'&&!d.denied){goLogin(d.login);return;}
   if(d.user)$('who').innerHTML=`${esc(d.user.name)}${MODE!=='local'&&d.mode!=='local'?' · <a href="https://fuofuo.com/dashboard">fuofuo</a>':''}`;
   setMode(d.mode||'preview');

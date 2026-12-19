@@ -228,4 +228,5 @@ d = w.anime.dir(jid); os.utime(d, (1, 1)); d2 = w.anime.dir(k['id']); os.utime(d
 w.cleanup_cache()
 check('只清自己队列里已做完的旧动画', not d.exists() and d2.exists() and d3.exists())
 check('字幕里的特殊符号不会破坏格式', '{' not in subtitles(['a{b}\\N'], [0, 4], 1920, 1080).split('[Events]')[1] and subtitles(['', None], [0, 4, 8], 1920, 1080) == '')
-print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)
+if __name__ == "__main__":
+    print("全部通过" if ok else "有失败"); sys.exit(0 if ok else 1)

@@ -54,6 +54,9 @@ def friendly_http(status, text):
     return f'Compass 出错（HTTP {status}）：{text[:200]}'
 
 
+ACCOUNT_BAD = re.compile('余额不足|密钥无效|密钥（|用量上限')   # 账号本身的问题：换模型、重试都没用
+
+
 def friendly_claude(status, text):
     low = text.lower()
     if 'credit balance' in low or status == 402:
@@ -191,10 +194,25 @@ class Planner:
                 return self._chat_once(model, content, max_tokens, step, cache_first)
             except PlanError as e:
                 errs.append(f'{model}: {e}')
-                if re.search('余额不足|密钥|用量上限', str(e)):   # 账号本身的问题，换模型也没用
+                if ACCOUNT_BAD.search(str(e)):   # 账号本身的问题，换模型也没用
                     raise
                 self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
         raise PlanError('；'.join(errs)[:300])
+
+    blocked = ''   # 个人 Claude 账号整体不能用时的原因（到上限、没余额、密钥失效）；恢复后自动清空
+
+    def ping(self):
+        """账号能不能用：发一个最小请求（不到 $0.0001，被拒时不收费）。返回 '' 或原因；网络问题不算账号问题。"""
+        if not self.claude_key:
+            return ''
+        try:
+            r = self.post(ANTHROPIC_URL, headers={'x-api-key': self.claude_key, 'anthropic-version': '2023-06-01'}, timeout=30,
+                          json=dict(model='claude-haiku-5-5', max_tokens=16, messages=[{'role': 'user', 'content': 'hi'}]))
+        except requests.RequestException:
+            return self.blocked
+        msg = friendly_claude(r.status_code, r.text) if r.status_code != 200 else ''
+        self.blocked = msg if ACCOUNT_BAD.search(msg) else ''
+        return self.blocked
 
     def _chat_once(self, model, content, max_tokens, step, cache_first):
         """个人 Anthropic 密钥直连官方 /v1/messages。限流和 5xx 没有扣费，重试 2 次。"""
@@ -223,7 +241,11 @@ class Planner:
                 break
             time.sleep(self.retry_s * (i + 1))
         if r.status_code != 200:
-            raise PlanError(friendly_claude(r.status_code, r.text))
+            msg = friendly_claude(r.status_code, r.text)
+            if ACCOUNT_BAD.search(msg):
+                self.blocked = msg
+            raise PlanError(msg)
+        self.blocked = ''
         try:
             d = r.json()
             u = d.get('usage') or {}
@@ -546,6 +568,12 @@ Every issue appears in triage exactly once.'''
 - 说外形、衣服、颜色、道具“不对”，先和原照片比。原照片本来就是这样的，不是问题（画里本来就有的彩光、配色也一样）。两张原照片之间本身不同的，也不算视频的错。
 - fix 里写到人的长相、发型、衣服时，以原照片为准，不要自己编。
 - 也按电影标准看：主体（人头、山顶、船）有没有被画框切掉、画面中间是不是大片空白（构图）；相邻两段是不是同样景别、同样机位（景别/跳切）；镜头是不是自己变焦或无目的地漂（运镜）；前后两段颜色、亮度是不是对不上（调色）。'''}]
+        if (sb or {}).get('shots'):   # 动画故事：原照片就是分镜图
+            content[0]['text'] += '''
+这是动画短片，【原照片】是每一镜的分镜图（前面按镜头顺序是开始画面，后面可能还有结束画面）。再按动画标准看：
+- 角色离不离谱：脸型、眼镜、发长、衣服图案、身高比例有没有偏离分镜图；转头时脸有没有变形。
+- 关键姿势：这一镜的动作有没有做完，笑点或结果看不看得清；道具数量前后对不对。
+- 没有台词的人嘴是不是一直在动；所有人是不是同时乱动；背景有没有跟着晃；画风有没有往写实滑。'''
         for i, b in enumerate(photos or []):
             content += [{'type': 'text', 'text': f'【原照片 {i + 1}】'}, img(_shrink(b, 1024))]
         few = dur <= 6.5                                             # 短片看大图，长片看小图，控制费用

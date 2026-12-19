@@ -69,6 +69,7 @@ button.pill{min-height:36px}
 .fr .pb{color:var(--red-d);font-size:13px}.fr .ft{margin-top:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
 .tool{border:2px solid var(--line);border-radius:16px;background:#fff;padding:12px;text-align:left}.tool.on{border-color:var(--red);background:var(--c-soft)}.tool b{display:block;font-size:16px}.tool span{display:block;font:13px/1.5 var(--body);color:var(--g6)}
+.sfx{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.sfx select{width:auto;padding:6px 8px;font-size:14px}.sfx input{width:74px;padding:6px 8px;font-size:14px}.vo{display:grid;grid-template-columns:auto 1fr 2fr;gap:8px;align-items:center;margin-top:8px}.vo select,.vo input{padding:7px 10px;font-size:14px;min-width:0}
 .bar{position:sticky;bottom:0;z-index:9;margin:16px -20px -20px;padding:12px 20px calc(12px + env(safe-area-inset-bottom));background:var(--paper);border-top:2px solid var(--line);border-radius:0 0 18px 18px;display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 video{width:100%;border-radius:16px;background:var(--ink);display:block;max-height:78vh;margin-top:12px}
 dialog{margin:auto;border:2px solid var(--line);border-radius:20px;background:var(--paper);color:var(--ink);padding:18px;width:min(820px,94vw);max-height:92dvh;overflow:auto;box-shadow:0 10px 40px rgba(42,54,70,.25)}dialog::backdrop{background:rgba(42,54,70,.45)}
@@ -110,7 +111,7 @@ dialog img{width:100%;max-height:56vh;object-fit:contain;border-radius:14px;back
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=v=>'$'+(+v).toFixed(2);
 const IMG=.087,BUSY=['plan_queued','planning','draw_queued','drawing','queued','claimed','running','redo_queued','redoing'];
-const S={style:'C',dur:30,ratio:'16:9',who:[]};let WANT='',CAST={},J=null,SB=null,MARK={},TOOL='muse',SUBS=true,SOUND='music',Q={},timer=0,seen='',busy=false;
+const S={style:'C',dur:30,ratio:'16:9',who:[]};let WANT='',CAST={},J=null,SB=null,MARK={},TOOL='muse',OPT={subs:true,voice:true,title:true,twos:false},SOUND='music',META={voices:{},sfx:[]},Q={},timer=0,seen='',busy=false;
 const STY={C:'手绘',A:'精致 3D'};
 async function api(path,body){let r;try{r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});}catch(e){throw new Error('网络不通，请稍后再试');}
   const d=await r.json().catch(()=>({error:'服务器返回异常（HTTP '+r.status+'）'}));
@@ -120,6 +121,12 @@ const act=(op,x={})=>api('/api/anime',{id:J?.id,op,...x});
 function confirmBox(t,p,yes){return new Promise(ok=>{$('cfT').textContent=t;$('cfP').textContent=p;$('cfY').textContent=yes||'确认';let v=false;$('cfN').onclick=()=>$('cf').close();$('cfY').onclick=()=>{v=true;$('cf').close();};$('cf').onclose=()=>ok(v);$('cf').showModal();});}
 async function doit(fn){if(busy)return;busy=true;document.querySelectorAll('.btn.main').forEach(b=>b.disabled=true);try{return await fn();}catch(e){alert(e.message);if(e.status===409&&J)watch(J.id);}finally{busy=false;document.querySelectorAll('.btn.main').forEach(b=>b.disabled=false);}}
 
+/* ---------- 声音、音效小组件（分镜页和画面页共用） ---------- */
+const voicesHtml=sb=>sb.cast.map(c=>`<div class="vo" data-vo="${esc(c.name)}"><b>${esc(c.name)}</b><select aria-label="${esc(c.name)}的声音"><option value="">不说话</option>${Object.entries(META.voices).map(([k,n])=>`<option value="${k}" ${k===c.voice?'selected':''}>${esc(n)}</option>`).join('')}</select><input type="text" maxlength="80" value="${esc(c.how||'')}" placeholder="年龄、性格，可不写" aria-label="${esc(c.name)}的声音特点"></div>`).join('');
+const readVoices=el=>[...el.querySelectorAll('[data-vo]')].map(r=>({name:r.dataset.vo,voice:r.querySelector('select').value,how:r.querySelector('input').value.trim()}));
+const sfxHtml=list=>`<div class="sfx">${[0,1].map(k=>{const x=(list||[])[k];return `<span class="sfx" data-sx><select aria-label="音效 ${k+1}"><option value="">无音效</option>${META.sfx.map(n=>`<option ${x?.name===n?'selected':''}>${esc(n)}</option>`).join('')}</select><input type="number" min="0" max="10" step="0.1" value="${x?.at??1}" aria-label="第几秒响"><span class="mut">秒</span></span>`;}).join('')}</div>`;
+const readSfx=el=>[...el.querySelectorAll('[data-sx]')].map(x=>({name:x.querySelector('select').value,at:+x.querySelector('input').value||0})).filter(x=>x.name);
+
 /* ---------- ① 故事 ---------- */
 function opts(id,list,key,after){$(id).innerHTML=list.map(([v,n])=>`<button class="opt ${S[key]===v?'on':''}" aria-pressed="${S[key]===v}" data-v="${v}">${n}</button>`).join('');
   $(id).querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{S[key]=list[i][0];opts(id,list,key,after);after?.();});}
@@ -127,7 +134,7 @@ function drawCast(){const c=CAST[S.style];if(!c)return;S.who=S.who.filter(x=>c.s
   $('cast').innerHTML=c.map(x=>`<button class="who ${S.who.includes(x.name)?'on':''} ${x.outfits.length?'':'dog'}" aria-pressed="${S.who.includes(x.name)}" data-n="${esc(x.name)}"><i style="background-image:url('${esc(x.thumb||'')}')"></i>${esc(x.name)}</button>`).join('');
   $('whoHint').textContent=S.who.length?'':'不选就由故事决定';
   $('cast').querySelectorAll('button').forEach(b=>b.onclick=()=>{const n=b.dataset.n;S.who=S.who.includes(n)?S.who.filter(x=>x!==n):[...S.who,n];drawCast();});}
-async function loadCast(){if(CAST[S.style])return drawCast();try{CAST[S.style]=(await api('/api/anime?style='+S.style)).chars;drawCast();}catch(e){$('cast').innerHTML=`<span class="mut">${esc(e.message)}</span>`;}}
+async function loadCast(){if(CAST[S.style])return drawCast();try{const d=await api('/api/anime?style='+S.style);CAST[S.style]=d.chars;META={voices:d.voices||{},sfx:d.sfx||[]};drawCast();}catch(e){$('cast').innerHTML=`<span class="mut">${esc(e.message)}</span>`;}}
 $('go').onclick=()=>doit(async()=>{if(!$('story').value.trim()){alert('先写一句故事');$('story').focus();return;}
   const j=await api('/api/anime',{op:'new',story:$('story').value,style:S.style,who:S.who,duration:S.dur,ratio:S.ratio});seen='';show(j);$('wait').scrollIntoView({behavior:'smooth',block:'center'});});
 
@@ -140,8 +147,9 @@ function show(j){J=j;const st=stage(j),key=j?j.id+j.status+(j.status==='drawn'||
   if(!(j&&j.status==='drawn'&&seen===key))frames(j);
   film(j);seen=key;
   if(j){history.replaceState(null,'','#job='+j.id);if(BUSY.includes(j.status))timer=setTimeout(()=>watch(j.id),4000);}}
-async function watch(id){WANT=id;try{const j=await api('/api/job?id='+encodeURIComponent(id));if(WANT!==id)return;if(j.params.mode!=='anime'){location.replace('simple.html#job='+id);return;}$('off').hidden=j.worker_online!==false;$('off').textContent='家里的 Mac 现在不在线。任务已经排好队，等 Mac 开机并连上公司网络就会开始。';show(j);if(!BUSY.includes(j.status))hist();}
-  catch(e){if(WANT!==id)return;if(e.status===404){fresh();return;}$('off').hidden=false;$('off').textContent='暂时连不上，正在重试：'+e.message;timer=setTimeout(()=>watch(id),8000);}}
+async function watch(id){WANT=id;try{const j=await api('/api/job?id='+encodeURIComponent(id));if(WANT!==id)return;if(j.params.mode!=='anime'){location.replace('simple.html#job='+id);return;}if(BUSY.includes(j.status)&&j.worker_online===false&&!$('off').textContent)health();show(j);if(!BUSY.includes(j.status))hist();}
+  catch(e){if(WANT!==id)return;if(e.status===404){fresh();return;}$('off').hidden=false;$('off').textContent='暂时连不上，正在重试：'+e.message;setTimeout(health,9000);timer=setTimeout(()=>watch(id),8000);}}
+async function health(){try{const d=await api('/api/tools');$('off').textContent=d.note||'';$('off').hidden=!d.note;}catch(e){}}setInterval(()=>document.hidden||health(),60000);
 function fresh(){WANT='';J=null;SB=null;MARK={};seen='';clearTimeout(timer);history.replaceState(null,'',location.pathname);show(null);hist();scrollTo({top:0});}
 const newBtn='<button class="link" data-new>开始新动画</button>';
 document.addEventListener('click',e=>{if(e.target.closest('[data-new]'))fresh();if(e.target.closest('[data-back]'))doit(async()=>{seen='';MARK={};show(await act('reopen'));scrollTo({top:0});});});
@@ -151,24 +159,29 @@ function waitCard(j){const w=$('wait');const msg={plan_queued:'排队中，马�
 
 /* ---------- ② 分镜 ---------- */
 function board(j){const c=$('c2');if(!j||j.status!=='planned'){c.hidden=true;return;}SB=structuredClone(j.params.storyboard);c.hidden=false;drawBoard();}
+const need=()=>SB.shots.length+SB.locs.length+SB.shots.filter(s=>(s.end||'').trim()).length;
 function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),tot=SB.shots.reduce((a,s)=>a+ +s.sec,0);
   const wear=n=>SB.cast.find(x=>x.name===n)?.outfit||'';const used=all.filter(n=>SB.shots.some(s=>s.who.includes(n)));
   c.innerHTML=`<div class="row sb"><h2>${esc(SB.title||'分镜')}</h2><span class="mut">${SB.shots.length} 镜 · 约 ${tot} 秒</span></div>
-  ${J.error?`<div class="note bad">${esc(J.error)}</div>`:''}
+  ${J.error?`<div class="note bad">${esc(J.error)}</div>`:''}${(SB.warns||[]).length?`<div class="note">可以再看看：${esc(SB.warns.join('；'))}</div>`:''}
   <div class="sec"><h3>角色和衣服</h3><div class="row">${used.map(n=>`<label class="pill" style="gap:6px">${esc(n)}${Object.keys(R[n].outfits).length?`<select data-wear="${esc(n)}" aria-label="${esc(n)}的衣服" style="width:auto;border:0;padding:4px;font-size:14px"><option value="">平常衣服</option>${Object.keys(R[n].outfits).map(o=>`<option ${o===wear(n)?'selected':''}>${esc(o)}</option>`).join('')}</select>`:''}</label>`).join('')}</div></div>
+  <details class="sec" id="bv"><summary style="cursor:pointer;font-weight:700">角色的声音</summary>${voicesHtml(SB)}</details>
   <details class="sec"><summary style="cursor:pointer;font-weight:700">场景、道具和配乐</summary>${SB.locs.map((l,i)=>`<label class="mut">场景：${esc(l.name)}<textarea data-loc="${i}" rows="3">${esc(l.desc)}</textarea></label>`).join('')}
     <label class="mut">道具<textarea data-f="props" rows="2">${esc(SB.props)}</textarea></label><label class="mut">色调和光线<textarea data-f="style" rows="2">${esc(SB.style)}</textarea></label><p class="mut">配乐：${esc(SB.music_zh)}</p></details>
   ${SB.shots.map((s,i)=>`<div class="shot"><div class="hd"><span class="num">第 ${i+1} 镜</span><select data-sec="${i}" aria-label="秒数">${[4,5,6,7,8,9,10].map(v=>`<option value="${v}" ${v===+s.sec?'selected':''}>${v} 秒</option>`).join('')}</select>
     <span class="sp"></span><button class="link" data-up="${i}" ${i?'':'disabled'}>上移</button><button class="link" data-del="${i}" ${SB.shots.length>1?'':'disabled'}>删掉</button></div>
     <div class="row" style="gap:6px">${all.map(n=>`<button class="pill ${s.who.includes(n)?'on':''}" aria-pressed="${s.who.includes(n)}" data-w="${i}" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
     <label class="t">开始的画面</label><textarea data-s="${i}" data-k="frame">${esc(s.frame)}</textarea><label class="t">接下来发生什么</label><textarea data-s="${i}" data-k="action">${esc(s.action)}</textarea>
-    <label class="t">字幕（可以不写）</label><input type="text" maxlength="40" data-s="${i}" data-k="line" value="${esc(s.line)}"></div>`).join('')}
+    <label class="t">台词，写成「谁：说什么」（可以不写）</label><input type="text" maxlength="40" data-s="${i}" data-k="line" value="${esc(s.line)}">
+    <details data-more="${i}" ${s.end||(s.sfx||[]).length?'open':''} style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">结束画面、语气、音效</summary><label class="t">结束的画面（动作复杂时写，会多画一张，让动作落到位）</label><textarea data-s="${i}" data-k="end">${esc(s.end||'')}</textarea><label class="t">台词的语气</label><input type="text" maxlength="60" data-s="${i}" data-k="tone" value="${esc(s.tone||'')}" placeholder="比如：惊慌，越说越小声"><label class="t">音效</label>${sfxHtml(s.sfx)}<label class="mut" style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" data-fade="${i}" ${s.fade?'checked':''} ${i?'':'disabled'}>从黑里进来（时间或地点变了）</label></details></div>`).join('')}
   <details class="sec"><summary style="cursor:pointer;font-weight:700">不喜欢，让 AI 重写</summary><textarea id="rn" rows="2" placeholder="想怎么改？比如：结尾换成爸爸也偷吃了" style="margin-top:8px"></textarea><button class="btn sub" id="rw" style="margin-top:8px">重写分镜 · 约 $0.6</button></details>
-  <div class="bar">${newBtn}<button class="btn main" id="dr">画分镜图 · 约 ${money((SB.shots.length+SB.locs.length)*IMG)}</button></div>`;
+  <div class="bar">${newBtn}<button class="btn main" id="dr">画分镜图 · 约 ${money(need()*IMG)}</button></div>`;
   const q=s=>c.querySelectorAll(s);
-  q('[data-wear]').forEach(x=>x.onchange=()=>{SB.cast=SB.cast.filter(y=>y.name!==x.dataset.wear).concat({name:x.dataset.wear,outfit:x.value});});
+  q('[data-wear]').forEach(x=>x.onchange=()=>{const c=SB.cast.find(y=>y.name===x.dataset.wear);if(c)c.outfit=x.value;else SB.cast.push({name:x.dataset.wear,outfit:x.value});});
   q('[data-loc]').forEach(x=>x.oninput=()=>SB.locs[x.dataset.loc].desc=x.value);q('[data-f]').forEach(x=>x.oninput=()=>SB[x.dataset.f]=x.value);
-  q('[data-s]').forEach(x=>x.oninput=()=>SB.shots[x.dataset.s][x.dataset.k]=x.value);q('[data-sec]').forEach(x=>x.onchange=()=>{SB.shots[x.dataset.sec].sec=+x.value;drawBoard();});
+  q('[data-s]').forEach(x=>x.oninput=()=>{SB.shots[x.dataset.s][x.dataset.k]=x.value;if(x.dataset.k==='end')$('dr').textContent=`画分镜图 · 约 ${money(need()*IMG)}`;});
+  q('[data-more]').forEach(d=>d.querySelectorAll('[data-sx] select,[data-sx] input').forEach(x=>x.onchange=()=>SB.shots[d.dataset.more].sfx=readSfx(d)));q('[data-fade]').forEach(x=>x.onchange=()=>SB.shots[x.dataset.fade].fade=x.checked);
+  q('#bv select,#bv input').forEach(x=>x.onchange=()=>{const v=readVoices($('bv'));SB.cast=SB.cast.map(c=>({...c,...v.find(y=>y.name===c.name)}));});q('[data-sec]').forEach(x=>x.onchange=()=>{SB.shots[x.dataset.sec].sec=+x.value;drawBoard();});
   q('[data-w]').forEach(x=>x.onclick=()=>{const s=SB.shots[x.dataset.w],n=x.dataset.n;s.who=s.who.includes(n)?s.who.filter(y=>y!==n):[...s.who,n];drawBoard();});
   q('[data-up]').forEach(x=>x.onclick=()=>{const i=+x.dataset.up;[SB.shots[i-1],SB.shots[i]]=[SB.shots[i],SB.shots[i-1]];drawBoard();});
   q('[data-del]').forEach(x=>x.onclick=()=>{if(confirm(`删掉第 ${+x.dataset.del+1} 镜？`)){SB.shots.splice(+x.dataset.del,1);drawBoard();}});
@@ -177,7 +190,7 @@ function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),
 
 /* ---------- ③ 画面 ---------- */
 const cur=f=>f?.v?.[f.pick||0];
-function frames(j){const c=$('c3');if(!j||!['draw_queued','drawing','drawn'].includes(j.status)){c.hidden=true;return;}c.hidden=false;const p=j.params,sb=p.storyboard,done=p.frames.filter(f=>cur(f)&&f.status==='done').length,live=j.status!=='drawn';
+function frames(j){const c=$('c3');if(!j||!['draw_queued','drawing','drawn'].includes(j.status)){c.hidden=true;return;}c.hidden=false;const p=j.params,sb=p.storyboard,ends=p.ends||{},all=[...p.frames,...Object.values(ends)],done=all.filter(f=>cur(f)&&f.status==='done').length,live=j.status!=='drawn',ani=live&&p.want==='animatic',a=p.animatic;
   if(live)MARK={};
   const cell=(key,f,title,text)=>{const v=cur(f),m=key in MARK,w=['todo','drawing'].includes(f.status)&&live;
     return `<div class="fr ${m?'mark':''}"><button class="im" data-open="${key}" ${v?`style="background-image:url('${esc(v.url)}')"`:''} aria-label="${esc(title)}，点开看大图">${v?'':w?(f.status==='drawing'?'<span class="spin"></span>正在画':'等着画'):'没画出来'}</button><div class="bd"><b>${esc(title)}</b><p>${esc(text)}</p>
@@ -185,31 +198,38 @@ function frames(j){const c=$('c3');if(!j||!['draw_queued','drawing','drawn'].inc
     ${v?.unchecked&&!w?'<div class="mut">AI 这次没能检查，请自己多看一眼</div>':''}
     <div class="ft">${w&&v?'<span class="pill"><span class="spin" style="width:12px;height:12px;border-width:2px"></span>重画中</span>':''}${live?'':`<button class="pill ${m?'red':''}" data-open="${key}">${m?'要重画：'+esc((MARK[key].note||'再画一次').slice(0,14)):'看大图 / 重画'}</button>`}${f.v.length>1?`<span class="mut">第 ${(f.pick||0)+1}/${f.v.length} 版</span>`:''}</div></div></div>`;};
   c.className='card'+(p.ratio==='9:16'?' v':'');const n=Object.keys(MARK).length;
-  c.innerHTML=`<div class="row sb"><h2>${esc(sb.title||'分镜图')}</h2><span class="mut">${live?`<span class="spin"></span>已画好 ${done}/${p.frames.length}`:`${p.frames.length} 镜 · 约 ${sb.shots.reduce((a,s)=>a+s.sec,0)} 秒`}</span></div>
-  ${j.error?`<div class="note bad">${esc(j.error)}</div>`:''}${live?'<p class="mut">可以先离开，画好了回来看。</p>':'<p class="mut">逐张看一下像不像。不满意的点开写一句哪里不对，可以几张一起重画。</p>'}
-  <div class="grid">${sb.shots.map((s,i)=>cell(String(i),p.frames[i],`第 ${i+1} 镜 · ${s.sec} 秒`,s.line?`${s.action}（${s.line}）`:s.action)).join('')}</div>
+  c.innerHTML=`<div class="row sb"><h2>${esc(sb.title||'分镜图')}</h2><span class="mut">${live?`<span class="spin"></span>${ani?'正在做动态样片':`已画好 ${done}/${all.length}`}`:`${p.frames.length} 镜 · 约 ${sb.shots.reduce((a,s)=>a+s.sec,0)} 秒`}</span></div>
+  ${j.error?`<div class="note bad">${esc(j.error)}</div>`:''}${live?`<p class="mut">${ani?'配音、配乐、拼接，大约 1–2 分钟。':'可以先离开，画好了回来看。'}</p>`:'<p class="mut">逐张看一下像不像。不满意的点开写一句哪里不对，可以几张一起重画。</p>'}
+  <div class="grid">${sb.shots.map((s,i)=>cell(String(i),p.frames[i],`第 ${i+1} 镜 · ${s.sec} 秒`,s.line?`${s.action}（${s.line}）`:s.action)+(ends[i]?cell('e'+i,ends[i],`第 ${i+1} 镜 · 结束画面`,s.end):'')).join('')}</div>
   <details class="sec"><summary style="cursor:pointer;font-weight:700">场景（空镜头）</summary><div class="grid">${sb.locs.map(l=>cell(l.id,p.plates[l.id],l.name,l.desc)).join('')}</div><p class="mut" style="margin-top:8px">改了场景以后，要把用到它的镜头也重画一遍才会跟着变。</p></details>
-  ${live?'':`<div id="vid"></div><div class="bar">${newBtn}${n?`<button class="btn main" id="rd">重画 ${n} 张 · 约 ${money(n*IMG)}</button>`:`<button class="btn main" id="mk" disabled>算一下价格…</button>`}</div>`}`;
+  ${live?'':`<details class="sec" id="fv"><summary style="cursor:pointer;font-weight:700">角色的声音</summary>${voicesHtml(sb)}<button class="btn sub" id="fvs" style="margin-top:10px">保存声音</button></details>
+  <div class="sec" id="ani"><h3>动态样片</h3><p class="mut">分镜图按时间排好，配上台词、音效和音乐。先看节奏，再花视频的钱。</p>${a?`<video src="${esc(a.url)}" controls playsinline preload="metadata"></video>${a.stale?'<div class="note bad">做完样片后你又改过分镜，这条还是旧的。</div>':''}${a.warn?`<div class="note bad">${esc(a.warn)}</div>`:''}`:''}<button class="btn sub" id="am" style="margin-top:10px">${a?'重新做样片':'做动态样片'} · 约 $0.08</button></div><div id="vid"></div><div class="bar">${newBtn}${n?`<button class="btn main" id="rd">重画 ${n} 张 · 约 ${money(n*IMG)}</button>`:`<button class="btn main" id="mk" disabled>算一下价格…</button>`}</div>`}`;
   c.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>big(b.dataset.open));
   if(live)return;
-  if(n)$('rd').onclick=()=>doit(async()=>{const items=Object.entries(MARK).map(([k,m])=>p.plates[k]?{loc:k,note:m.note}:{i:+k,note:m.note,shot:m.shot});const r=await act('redraw',{items});MARK={};show(r);scrollTo({top:0,behavior:'smooth'});});
+  $('am').onclick=()=>doit(async()=>{show(await act('animatic'));scrollTo({top:0,behavior:'smooth'});});$('fvs').onclick=()=>doit(async()=>show(await act('edit',{cast:readVoices($('fv'))})));
+  if(n)$('rd').onclick=()=>doit(async()=>{const items=Object.entries(MARK).map(([k,m])=>p.plates[k]?{loc:k,note:m.note}:k[0]==='e'?{end:+k.slice(1),note:m.note,text:m.text}:{i:+k,note:m.note,shot:m.shot});const r=await act('redraw',{items});MARK={};show(r);scrollTo({top:0,behavior:'smooth'});});
   else videoBox();}
-function big(key){const p=J.params,loc=p.plates[key],f=loc||p.frames[+key],s=loc?null:p.storyboard.shots[+key],d=$('dl'),m=MARK[key]||{},live=J.status!=='drawn',all=Object.keys(p.roster.chars);let who=[...(m.shot?.who||s?.who||[])];let k=f.pick||0;
-  const draw=()=>{const v=f.v[k];d.innerHTML=`<div class="row sb"><h2>${loc?esc(p.storyboard.locs.find(x=>x.id===key).name):`第 ${+key+1} 镜`}</h2><button class="link" data-x>关闭</button></div>
+function big(key){const p=J.params,loc=p.plates[key],en=!loc&&key[0]==='e'?+key.slice(1):null,f=loc||(en!==null?p.ends?.[en]||{v:[],pick:0}:p.frames[+key]),s=loc||en!==null?null:p.storyboard.shots[+key],d=$('dl'),m=MARK[key]||{},live=J.status!=='drawn',all=Object.keys(p.roster.chars);let who=[...(m.shot?.who||s?.who||[])];let k=f.pick||0;
+  const draw=()=>{const v=f.v[k];d.innerHTML=`<div class="row sb"><h2>${loc?esc(p.storyboard.locs.find(x=>x.id===key).name):en!==null?`第 ${en+1} 镜的结束画面`:`第 ${+key+1} 镜`}</h2><button class="link" data-x>关闭</button></div>
    ${v?`<img src="${esc(v.url)}" alt="">`:`<div class="note bad">${esc(f.error||'还没有图')}</div>`}
    ${f.v.length>1?`<div class="row" style="margin-top:10px">${f.v.map((x,i)=>`<button class="pill ${i===k?'on':''}" data-k="${i}">第 ${i+1} 版${i===(f.pick||0)?'（在用）':''}</button>`).join('')}${!live&&k!==(f.pick||0)?'<button class="btn sub" data-use>用这一版</button>':''}</div>`:''}
    ${(v?.problems||[]).length?`<div class="note bad">AI 觉得：${esc(v.problems.join('；'))} <button class="link" data-take>填到下面</button></div>`:''}
    ${live?'':`<label class="t">哪里不对？</label><textarea id="nt" rows="2" placeholder="比如：姐姐没戴眼镜；小狗画小了">${esc(m.note||'')}</textarea>
-   ${s?`<details class="sec"><summary style="cursor:pointer;font-weight:700">改这一镜的内容</summary><div class="row" id="ww" style="gap:6px;margin-top:8px"></div><label class="t">开始的画面</label><textarea id="ef" rows="3">${esc(m.shot?.frame??s.frame)}</textarea><label class="t">接下来发生什么</label><textarea id="ea" rows="3">${esc(m.shot?.action??s.action)}</textarea><label class="t">字幕</label><input type="text" id="el" maxlength="40" value="${esc(m.shot?.line??s.line)}"><button class="btn sub" id="sv" style="margin-top:10px">只改动作和字幕，不重画</button></details>`:''}
+   ${en!==null?`<label class="t">结束的画面</label><textarea id="et" rows="3">${esc(m.text??p.storyboard.shots[en].end??'')}</textarea>${p.ends?.[en]?'<button class="btn sub" id="ex" style="margin-top:10px">不要结束画面了</button>':''}`:''}
+   ${s?`<div class="row" style="margin-top:10px"><button class="btn sub" id="try">先试拍这一镜</button>${p.ends?.[key]?'':'<button class="btn sub" id="ae">加一张结束画面</button>'}</div>`:''}
+   ${s?`<details class="sec"><summary style="cursor:pointer;font-weight:700">改这一镜的内容</summary><div class="row" id="ww" style="gap:6px;margin-top:8px"></div><label class="t">开始的画面</label><textarea id="ef" rows="3">${esc(m.shot?.frame??s.frame)}</textarea><label class="t">接下来发生什么</label><textarea id="ea" rows="3">${esc(m.shot?.action??s.action)}</textarea><label class="t">台词，写成「谁：说什么」</label><input type="text" id="el" maxlength="40" value="${esc(m.shot?.line??s.line)}"><label class="t">语气</label><input type="text" id="eo" maxlength="60" value="${esc(m.shot?.tone??s.tone??'')}"><label class="t">音效</label><div id="es">${sfxHtml(m.shot?.sfx??s.sfx)}</div><button class="btn sub" id="sv" style="margin-top:10px">只改动作和声音，不重画</button></details>`:''}
    <div class="row" style="justify-content:flex-end;margin-top:14px">${key in MARK?'<button class="btn sub" data-un>不重画了</button>':''}<button class="btn main" data-mark ${f.v.length>=6?'disabled':''}>${f.v.length>=6?'已经有 6 版了':'加入重画'}</button></div>`}`;
    d.querySelector('[data-x]').onclick=()=>d.close();
    d.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{k=+b.dataset.k;draw();});
    const on=(q,fn)=>{const b=d.querySelector(q);if(b)b.onclick=fn;};
    on('[data-take]',()=>{$('nt').value=v.problems.join('；');});
-   on('[data-use]',()=>doit(async()=>{const r=await act('pick',{...(loc?{loc:key}:{i:+key}),k});d.close();show(r);}));
+   on('[data-use]',()=>doit(async()=>{const r=await act('pick',{...(loc?{loc:key}:en!==null?{end:en}:{i:+key}),k});d.close();show(r);}));
    on('[data-un]',()=>{delete MARK[key];d.close();frames(J);});
-   on('#sv',()=>doit(async()=>{const r=await act('edit',{i:+key,shot:{action:$('ea').value,line:$('el').value}});d.close();show(r);}));
-   on('[data-mark]',()=>{MARK[key]={note:$('nt').value.trim(),...(s?{shot:{frame:$('ef').value,action:$('ea').value,line:$('el').value,who}}:{})};d.close();frames(J);});
+   on('#sv',()=>doit(async()=>{const r=await act('edit',{i:+key,shot:{action:$('ea').value,line:$('el').value,tone:$('eo').value,sfx:readSfx($('es'))}});d.close();show(r);}));
+   on('[data-mark]',()=>{MARK[key]={note:$('nt').value.trim(),...(en!==null?{text:$('et').value.trim()}:{}),...(s?{shot:{frame:$('ef').value,action:$('ea').value,line:$('el').value,tone:$('eo').value,sfx:readSfx($('es')),who}}:{})};d.close();frames(J);});
+   on('#ae',()=>{d.close();big('e'+key);});
+   on('#ex',()=>doit(async()=>{const r=await act('edit',{i:en,shot:{end:''}});delete MARK[key];d.close();show(r);}));
+   on('#try',()=>doit(async()=>{const t=TL.find(x=>x[0]===TOOL),b={only:+key,tool:t[2],resolution:t[3],sound:SOUND,voice:OPT.voice,subs:OPT.subs,twos:OPT.twos},q=await act('quote',b);d.close();if(!await confirmBox('先试拍这一镜？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。会另存成一条，原来的动画不动。`,'试拍'))return;seen='';show(await act('make',{...b,expect:q.usd}));scrollTo({top:0});}));
    const ww=()=>{if(!$('ww'))return;$('ww').innerHTML=all.map(n=>`<button class="pill ${who.includes(n)?'on':''}" data-n="${esc(n)}">${esc(n)}</button>`).join('');$('ww').querySelectorAll('button').forEach(b=>b.onclick=()=>{who=who.includes(b.dataset.n)?who.filter(x=>x!==b.dataset.n):[...who,b.dataset.n];ww();});};ww();};
   draw();d.showModal();}
 
@@ -218,15 +238,15 @@ const TL=[['muse','Muse 2','muse','720p','最便宜，适合先看效果'],['kli
 async function videoBox(){const b=$('vid');if(!b)return;const id=J.id,up=J.updated;
   if(J.params.frames.some(f=>!cur(f))){$('mk').textContent='还有镜头没画出来';return;}
   const paint=()=>{b.innerHTML=`<div class="sec"><h3>用哪个模型生成视频</h3><div class="tools">${TL.map(([k,n,,,d])=>`<button class="tool ${TOOL===k?'on':''}" aria-pressed="${TOOL===k}" data-t="${k}"><b>${n}</b><span>${d}</span><span>${Q[k]?.usd?`约 ${money(Q[k].usd)} · ${Q[k].duration} 秒`:esc(Q[k]?.err||'…')}</span></button>`).join('')}</div></div>
-   <div class="sec row"><button class="opt ${SUBS?'on':''}" id="tS" aria-pressed="${SUBS}">字幕</button><button class="opt ${SOUND==='music'?'on':''}" id="tM" aria-pressed="${SOUND==='music'}">配乐</button></div>`;
-   b.querySelectorAll('[data-t]').forEach(x=>x.onclick=()=>{TOOL=x.dataset.t;paint();});$('tS').onclick=()=>{SUBS=!SUBS;paint();};$('tM').onclick=()=>{SOUND=SOUND==='music'?'silent':'music';videoBox();};
+   <div class="sec row">${[['voice','配音'],['subs','字幕'],['title','片名'],['twos','一拍二（手绘顿挫感）']].map(([k,n])=>`<button class="opt ${OPT[k]?'on':''}" data-o="${k}" aria-pressed="${OPT[k]}">${n}</button>`).join('')}<button class="opt ${SOUND==='music'?'on':''}" id="tM" aria-pressed="${SOUND==='music'}">配乐</button></div>`;
+   b.querySelectorAll('[data-t]').forEach(x=>x.onclick=()=>{TOOL=x.dataset.t;paint();});b.querySelectorAll('[data-o]').forEach(x=>x.onclick=()=>{OPT[x.dataset.o]=!OPT[x.dataset.o];x.dataset.o==='voice'?videoBox():paint();});$('tM').onclick=()=>{SOUND=SOUND==='music'?'silent':'music';videoBox();};
    const q=Q[TOOL],m=$('mk');if(m){m.disabled=!q?.usd;m.textContent=q?.usd?`生成视频 · 约 ${money(q.usd)}`:q?.err?'换一个模型':'算一下价格…';m.onclick=make;}};
   Q={};paint();
-  await Promise.all(TL.map(async([k,,tool,resolution])=>{try{const r=await act('quote',{tool,resolution,sound:SOUND});Q[k]=r;}catch(e){Q[k]={err:e.message};}}));
+  await Promise.all(TL.map(async([k,,tool,resolution])=>{try{const r=await act('quote',{tool,resolution,sound:SOUND,voice:OPT.voice});Q[k]=r;}catch(e){Q[k]={err:e.message};}}));
   if(J?.id===id&&J.updated===up&&J.status==='drawn'&&$('vid'))paint();}
 async function make(){const q=Q[TOOL],t=TL.find(x=>x[0]===TOOL);const bad=J.params.frames.filter(f=>(cur(f)?.problems||[]).length).length;
-  if(!await confirmBox('生成视频？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。提交后不能取消。${bad?`还有 ${bad} 张图 AI 觉得有问题，确定不改了吗？`:''}`,'生成'))return;
-  doit(async()=>{show(await act('make',{tool:t[2],resolution:t[3],sound:SOUND,subs:SUBS,expect:q.usd}));scrollTo({top:0,behavior:'smooth'});});}
+  if(!await confirmBox('生成视频？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。提交后不能取消。${J.params.animatic&&!J.params.animatic.stale?'':'还没看过最新的动态样片。'}${Object.keys(J.params.ends||{}).length&&t[2]==='muse'?'Muse 不收结束画面，只能靠文字描述。':''}${bad?`还有 ${bad} 张图 AI 觉得有问题，确定不改了吗？`:''}`,'生成'))return;
+  doit(async()=>{show(await act('make',{tool:t[2],resolution:t[3],sound:SOUND,...OPT,expect:q.usd}));scrollTo({top:0,behavior:'smooth'});});}
 
 /* ---------- ④ 成片 ---------- */
 let lastV='';
@@ -246,7 +266,7 @@ async function hist(){try{const js=(await api('/api/jobs')).filter(j=>j.params.m
   $('hl').querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{if(!confirm('从列表里删掉这个动画？'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.rm});hist();}catch(e){alert(e.message);}});}catch(e){}}
 
 opts('oStyle',Object.entries(STY),'style',()=>{$('cast').innerHTML='<span class="mut">正在读素材库…</span>';loadCast();});opts('oDur',[[15,'15 秒'],[30,'30 秒'],[45,'45 秒'],[60,'60 秒']],'dur');opts('oRatio',[['16:9','横屏'],['9:16','竖屏']],'ratio');
-loadCast();const m=location.hash.match(/^#job=([0-9a-f-]{20,30})$/);if(m)watch(m[1]);else show(null);hist();
+health();loadCast().then(()=>{const m=location.hash.match(/^#job=([0-9a-f-]{20,30})$/);if(m)watch(m[1]);else show(null);hist();});
 </script>
 </body>
 </html>

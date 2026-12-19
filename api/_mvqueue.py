@@ -64,6 +64,23 @@ def worker_age(db):
     return (time.time() - float(rows[0]['heartbeat'])) if rows else None
 
 
+def worker_note(db):
+    """现在不能正常生成的原因（给页面顶部提示用），一切正常返回 ''。分清三种：程序没开、没连公司网络、AI 账号用不了。"""
+    age = worker_age(db)
+    if age is None or age >= 90:
+        return '家里 Mac 上的生成程序没有在运行（和网络、账号无关）。可以先提交，任务会排队，程序启动后自动开始，那时才扣费。'
+    rows, _ = db.q("SELECT info FROM MyVideoWorker WHERE id='mac'")
+    try:
+        d = json.loads(rows[0]['info'] or '{}')
+    except (ValueError, TypeError, IndexError):
+        return ''
+    if d.get('ai'):
+        return f'AI 写分镜暂时用不了：{d["ai"]}。现在提交会失败，先别提交。'
+    if d.get('net') is False:
+        return 'Mac 在线，但连不上公司网络（VPN 可能断了）。可以先写分镜，生成视频要等网络恢复。'
+    return ''
+
+
 # ---------------- Vercel Blob（HTTP） ----------------
 class Blob:
     def __init__(self, token):

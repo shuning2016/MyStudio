@@ -12,7 +12,7 @@ class handler(BaseHTTPRequestHandler):
         out = {'mode': 'relay' if configured() else 'preview', 'tools': TOOLS, 'max': MAX_JOB_USD}
         heads = []
         if configured():
-            from _mvqueue import turso_from_env, worker_age
+            from _mvqueue import turso_from_env, worker_age, worker_note
             db = turso_from_env()
             try:
                 u, heads = open_page(self.headers.get('Cookie', ''), db, self.headers.get('User-Agent') or '')
@@ -26,7 +26,7 @@ class handler(BaseHTTPRequestHandler):
             try:
                 age = worker_age(db)
                 out['worker_online'] = age is not None and age < WORKER_STALE_S
-                out['worker_age'] = None if age is None else round(age)
+                out['worker_age'] = None if age is None else round(age); out['note'] = worker_note(db)
             except Exception:
                 out['worker_online'] = None
         send(self, 200, out, heads)

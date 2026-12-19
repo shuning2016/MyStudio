@@ -517,7 +517,7 @@ class Pipeline:
                 pass   # 上次已拼好、分段文件已清理：直接用成片
             elif len(segs) > 1:
                 t['status'] = 'stitching'
-                ct = []; stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs), times=ct); t['cut_times'] = ct
+                ct = []; stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs), times=ct, smooth=not t.get('anime')); t['cut_times'] = ct
                 tmp.replace(final)
                 # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:

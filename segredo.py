@@ -308,7 +308,7 @@ class Redo:
         jid = job['id']; final = Path(t.get('local') or self.out / f'{jid}_{t["tool"]}_{t.get("n", 1)}.mp4')
         tmp = final.with_name(final.stem + '_redo.mp4'); tmp2 = final.with_name(final.stem + '_redo2.mp4')
         try:
-            ct = []; stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct); t['cut_times'] = ct
+            ct = []; stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct, smooth=not t.get('anime')); t['cut_times'] = ct
             if t.get('music') == 'ok':
                 self.add_music(job, t, tmp, tmp2)
             from finishing import finish_inplace

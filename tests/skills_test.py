@@ -20,7 +20,7 @@ def check(name, cond, extra=''):
 
 # 1 skill 文件与挑选
 names = skillbook.available()
-check('skills/ 里 9 个 skill 都能读到（含电影摄影）（含自己写的转场、修改提示词 skill）', len(names) == 9, str(names))
+check('skills/ 里 10 个 skill 都能读到（含电影摄影、动画导演、转场、修改提示词）', len(names) == 10, str(names))
 pk = lambda idea, people=True, n=1: [x[0] for x in skillbook.pick(idea, [{'people': people}] * n, n)]
 check('有人物：写法 + 表演 + 参考图', pk('我们三个在鸭川散步') == [skillbook.WRITER, skillbook.CINEMA, skillbook.ACTING, skillbook.LOCATIONS])
 pic = lambda **k: [x[0] for x in skillbook.pick('三幅图转景', [dict(people=False, **k)], 1)]

@@ -8,6 +8,7 @@
 - 照片从云端取走后立即删除云端那份；Mac 本地缓存到任务结束（重启后还能接着提交后面的段），结束即删。
 """
 import base64, json, os, re, shutil, subprocess, sys, threading, time, traceback
+import requests
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -46,6 +47,7 @@ class Worker:
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
                              make_music=self.make_music)
+        self.watch_health = False; self.health_at = 0; self.state = {}; self.pinged = False   # loop() 里才开：测试不联网
         from animator import Anime
         self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
 
@@ -53,6 +55,8 @@ class Worker:
         return self.blob.put(f'myvideo/out/{Path(f).name}', Path(f).read_bytes(), 'image/jpeg', ttl_days=7)
 
     def make_music(self, prompt, seconds):
+        if prompt.startswith('file:'):   # 动态样片里已经做好的那首
+            f = Path(prompt[5:]); return f.read_bytes(), f.suffix[1:]
         if prompt.startswith('asset:'):   # 用素材库里的音乐，不花钱
             return self._lib().audio(prompt[6:])
         return self.planner.music(prompt, seconds)
@@ -93,11 +97,26 @@ class Worker:
                   [job['status'], json.dumps(job['params'], ensure_ascii=False), json.dumps(job['tasks'], ensure_ascii=False),
                    job['updated'], job.get('error'), job['id']])
 
+    def health(self, every=300):
+        """手机页面要说清楚是哪里的问题：ai=个人 Claude 账号不能用的原因；net=False 表示连不上公司网络（Compass）。每 5 分钟看一次，都不花钱。"""
+        if not self.watch_health:
+            return {}
+        if time.time() - self.health_at > every:
+            self.health_at = time.time()
+            try:
+                r = requests.get(self.base + '/models', headers={'Authorization': 'Bearer ' + self.token}, timeout=15); net = r.status_code != 403
+            except requests.RequestException:
+                net = False
+            self.state = dict(net=net)
+            if self.planner.blocked or not self.pinged:
+                self.planner.ping(); self.pinged = True
+        return dict(self.state, ai=self.planner.blocked)
+
     def heartbeat(self, force=False):
         if force or time.time() - self.last_beat > 30:
             self.db.q('INSERT INTO MyVideoWorker (id, heartbeat, info) VALUES (?,?,?) '
                       'ON CONFLICT(id) DO UPDATE SET heartbeat=excluded.heartbeat, info=excluded.info',
-                      ['mac', time.time(), json.dumps({'active': len(self.active)})])
+                      ['mac', time.time(), json.dumps({'active': len(self.active), **self.health()}, ensure_ascii=False)])
             self.last_beat = time.time()
 
     def load(self, jid):
@@ -332,6 +351,9 @@ class Worker:
         if p.get('sound') == 'music':
             from _core import DEFAULT_MUSIC
             music = 'asset:' + p['music_asset']['id'] if p.get('music_asset') else p.get('music') or DEFAULT_MUSIC
+            had = next((f for f in self.out.glob(f'{job["id"]}_music.*') if f.suffix != '.mp4'), None) if p.get('mode') == 'anime' else None
+            if had:
+                music = f'file:{had}'
         self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
                       audio=p.get('audio', True), n_img=p.get('n_images'), music=music,
                       photos=(p.get('storyboard') or {}).get('photos'))
@@ -388,6 +410,9 @@ class Worker:
                 if t['status'] in TASK_FINAL or any(x.get('task_id') for x in t['segs']) or all(x.get('prompt_en') for x in t['segs']):
                     continue
                 try:
+                    t['cues'], errs = self.anime.voices(job, [x['duration'] for x in t['segs']], p.get('voice', False))   # 先有声音，动作按说话的时间来设计
+                    if errs:
+                        t['warn'] = '；'.join(errs[:4])
                     self.anime.direct(job, t, images or [])
                 except Exception as e:
                     t.update(status='failed', error=f'动作提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}'); self.log('动画提示词失败', job['id'], str(e)[:160])
@@ -439,6 +464,7 @@ class Worker:
             self.save_all(job)
 
     def loop(self, stop=None):
+        self.watch_health = True
         while not (stop and stop.is_set()):   # 开机时可能还没网：一直试到连上，不能让线程退出
             try:
                 self.heartbeat(force=True); self.cleanup_cache(); self.resume()

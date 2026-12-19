@@ -1,0 +1,105 @@
+"""动画专业功能：配音/音效规则、分镜自查、结束画面、动态样片、单镜试拍、混音、状态提示。假接口 + ffmpeg，不连外部服务。
+运行：python3 tests/anime_pro_test.py"""
+import base64, json, os, sys, tempfile, time, wave
+from pathlib import Path
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
+import anime_test as T                            # noqa: E402  复用同一套假接口（导入时会先跑一遍它自己的检查）
+from _anime import clean, speakers, spoken, notes_of, handle_post, roster   # noqa: E402
+from _mvqueue import LocalDB, worker_note         # noqa: E402
+from job import read_job                          # noqa: E402
+from pipeline import probe                        # noqa: E402
+from fakes import Resp                            # noqa: E402
+import sound                                      # noqa: E402
+
+ok = True
+def check(name, cond, extra=''):
+    global ok; ok &= bool(cond); print(('✅' if cond else '❌'), name, extra)
+
+
+def pcm(sec=1.0):
+    import math
+    return b''.join(int(8000 * math.sin(i / 10)).to_bytes(2, 'little', signed=True) for i in range(int(24000 * sec)))
+
+
+class AI(T.AI):
+    def __init__(self):
+        super().__init__(); self.tts = 0; self.direct_asks = []
+    def post(self, url, headers=None, json=None, timeout=None):
+        if '-tts:' in url:
+            self.tts += 1
+            return Resp(200, {'candidates': [{'content': {'parts': [{'inlineData': {'mimeType': 'audio/L16;codec=pcm;rate=24000', 'data': base64.b64encode(pcm(1.2)).decode()}}]}}], 'usageMetadata': {'priceCostUsd': 0.001}})
+        if 'one image-to-video prompt per shot' in str(json):
+            self.direct_asks.append(str(json))
+        return super().post(url, headers, json, timeout)
+
+
+db, me, blob, vid, ai0, w, L = T.setup(); ai = AI(); w.anime.post = ai.post; w.planner.post = ai.post
+r = roster(me, 'C')
+sb = dict(T.BOARD, cast=[dict(name='小明', outfit='校服', voice='boy', how='a shy boy'), dict(name='阿花', outfit='', voice='')],
+          shots=[dict(sec=4, loc='L1', who=['小明'], frame='站着', action='抬头', cam='中景', line='小明：我的饼干到底去哪里了呢？究竟是谁偷偷吃掉的', sfx=[dict(name='叮', at=9), dict(name='不存在', at=1)], end='手里拿着空盘'),
+                 dict(sec=5, loc='L1', who=['小明', '阿花'], frame='两个', action='看狗', cam='中景', line='全家：阿花！', fade=True),
+                 dict(sec=5, loc='L1', who=['小明', '阿花'], frame='一个', action='笑', cam='中景', line='旁白：完', fade=True)])
+c = clean(sb, r)
+s0, s1, s2 = c['shots']
+check('台词长：镜头自动加长到能说完', s0['sec'] >= 5, str(s0['sec']))
+check('音效：不认识的去掉，时间夹在镜头里', [x['name'] for x in s0['sfx']] == ['叮'] and s0['sfx'][0]['at'] <= s0['sec'] - .2)
+check('第一镜不能淡入', s0['fade'] is False and s1['fade'] is True)
+check('谁说的话谁念；「全家」由在场会说话的人一起念，被喊的除外', speakers(c, s0) == ['小明'] and speakers(c, s1) == ['小明'] and speakers(c, s2) == [])
+check('字幕里念的部分去掉「谁：」', spoken(s1['line']) == '阿花！' and spoken('没有冒号') == '')
+check('分镜自查：同景别同人提醒跳切', any('景别一样' in x for x in c['warns']), str(c['warns']))
+check('说话的人不在画面里会提醒', any('画外音' in x for x in notes_of(dict(c, shots=[dict(s0, who=['阿花'])]))))
+
+# 混音：台词 + 音效 + 音乐
+with tempfile.TemporaryDirectory() as td:
+    S = sound.Sound('https://compass.test', 'tok', post=ai.post, retry_s=0, log=lambda *a: None)
+    cues, errs = S.cues(c, td)
+    check('每句台词配音、音效合成出来', ai.tts == 2 and len(cues[0]['voice']) == 1 and len(cues[0]['sfx']) == 1 and not errs, str(errs))
+    n = ai.tts; S.cues(c, td); check('同一句台词不重复花钱', ai.tts == n)
+    vid0 = Path(td) / 'v.mp4'; vid0.write_bytes(T.sample_mp4(5, True, '640x360'))
+    out = Path(td) / 'o.wav'; got = sound.mix(vid0, cues[:1], [0], 5, out, td)
+    check('混出来的声音和视频一样长', got and abs(sound.probe_audio(out) - 5) < .2)
+    check('合成的 9 种音效都能做出来', all(S.effect(k, td, {}).is_file() for k in sound.SYNTH))
+
+# 结束画面、动态样片、试拍（真流程）
+j = T.A(me, op='new', story='x', duration=15); jid = j['id']; T.drain(w)
+p = read_job(me, jid)['params']; b = dict(p['storyboard']); b['cast'] = [dict(x, voice='boy' if x['name'] == '小明' else '') for x in b['cast']]
+b['shots'][0] = dict(b['shots'][0], end='小明手里拿着空盘子', sfx=[dict(name='咚', at=1)])
+T.A(me, op='draw', id=jid, storyboard=b); T.drain(w); j = read_job(me, jid); p = j['params']
+check('结束画面画好了，用开始画面去改', j['status'] == 'drawn' and p['ends']['0']['v'] and 'PREVIOUS VERSION, edit' in ' '.join(x.get('text', '') for x in ai.refs[-1] if isinstance(x, dict)), str(j.get('error')))
+T.A(me, op='animatic', id=jid); T.drain(w); j = read_job(me, jid); a = j['params'].get('animatic') or {}
+check('动态样片做好，时长等于分镜总秒数', j['status'] == 'drawn' and a.get('url') and abs(a['dur'] - sum(s['sec'] for s in j['params']['storyboard']['shots'])) < .5, str(j.get('error')) + str(a))
+check('样片的配乐留下来，正式成片直接用', any(Path(w.out).glob(f'{jid}_music.*')))
+T.A(me, op='edit', id=jid, i=1, shot=dict(line='小明：好'))
+check('样片之后改了分镜：标成旧的', read_job(me, jid)['params']['animatic'].get('stale'))
+q = T.A(me, op='quote', id=jid, tool='kling', resolution='1080p')
+check('可灵收结束画面；报价含配音', q['ends'] == 1 and q['voice'], str(q))
+check('Muse 不收结束画面', T.A(me, op='quote', id=jid, tool='muse', resolution='720p')['ends'] == 0)
+k = T.A(me, op='make', id=jid, only=1, tool='muse', resolution='720p', expect=T.A(me, op='quote', id=jid, only=1, tool='muse', resolution='720p')['usd'])
+check('单镜试拍另存一条，原来的不动', k['id'] != jid and len(k['tasks'][0]['segs']) == 1 and read_job(me, jid)['status'] == 'drawn')
+T.drain(w); k = read_job(me, k['id']); t = k['tasks'][0]
+check('试拍片做完，带配音', k['status'] == 'done' and t['cine'].get('voiced'), str(t.get('error')) + str(t.get('cine')))
+nv = len(vid.full)
+mk = T.A(me, op='make', id=jid, tool='kling', resolution='1080p', title=True, twos=True)
+T.drain(w); j = read_job(me, jid); t = j['tasks'][0]
+check('正片：结束画面交给可灵当末帧', len(vid.full[nv]['images']) == 2 and all(len(x['images']) == 1 for x in vid.full[nv + 1:]), str([len(x['images']) for x in vid.full[nv:]]))
+check('正片带片名、配音、一拍二', j['status'] == 'done' and t['title'] and t['twos'] and t['cine'].get('voiced'), str(t.get('cine')))
+check('动作提示词里写了说话的时间段', ai.direct_asks and 'Speaking window: 0.' in ai.direct_asks[-1])
+
+# Mac 端自查网络和账号（真跑 health，网络请求换成假的）
+import worker as W
+class G:
+    def __init__(self, code): self.status_code = code
+W.requests.get = lambda *a, **k: G(403); w.watch_health = True; w.health_at = 0; w.planner.ping = lambda: ''
+check('心跳里报：连不上公司网络', w.health() == {'net': False, 'ai': ''})
+W.requests.get = lambda *a, **k: G(200); w.health_at = 0; w.planner.blocked = '个人 Anthropic 账号到了每月用量上限'
+check('心跳里报：账号到上限', w.health()['ai'].startswith('个人') and w.health()['net'] is True)
+w.watch_health = False
+
+# 页面顶部提示分得清三种情况
+d = LocalDB(':memory:')
+check('程序没开', '没有在运行' in worker_note(d))
+d.q("INSERT INTO MyVideoWorker (id, heartbeat, info) VALUES ('mac', ?, ?)", [time.time(), json.dumps({'net': True, 'ai': ''})]); check('一切正常没有提示', worker_note(d) == '')
+d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': False, 'ai': ''})]); check('没连公司网络', '公司网络' in worker_note(d))
+d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': True, 'ai': '个人 Anthropic 账号到了每月用量上限'})]); check('AI 账号到上限：说清楚，不说成网络问题', '用量上限' in worker_note(d) and '网络' not in worker_note(d))
+print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)

@@ -7,8 +7,8 @@ plan_queued → planning → planned（看分镜）→ draw_queued → drawing �
 素材库约定（按名字认，不写死是谁）：根文件夹「卡通人物」；图片叫「角色_画风_说明」，例如「小明_C_正面」「小明_C_校服」（「小明 C 手绘 正面」也认）。
 有「角色_画风_正面」的就是一个角色；「…合照_画风」用来定身高比例；文字素材「角色说明」是每个人的固定特征。
 """
-import json, re, time, uuid
-from _core import TOOLS, MUSIC_USD, RATIO_VAL, per_second_usd, review_usd
+import json, math, re, time, uuid
+from _core import TOOLS, MUSIC_USD, locks_end, per_second_usd, review_usd
 from _redo import take_dur
 
 ROOT_NAME, NOTES_NAME = '卡通人物', '角色说明'
@@ -17,6 +17,15 @@ SHEETS = r'(\d*(转面图|表情图|脸部特写|动作图|细节图|耳朵尾�
 MAX_SHOTS, SEC = 15, (4, 10)
 MAX_VERSIONS = 6
 IMG_USD, CHECK_USD, WRITE_USD, DIRECT_USD = 0.075, 0.012, 0.6, 0.45   # 一张分镜图、检查一张、写故事、写 13 镜的英文动作提示词
+VOICE_USD = 0.002   # 一句配音（Gemini 2.5 Pro TTS，2026-12-19 实测 $0.0005–0.0013）
+# 可选的声音：键存在分镜里；(Gemini 音色, 给模型的默认说明, 页面上的名字)
+VOICES = {'girl_small': ('Leda', 'a bright, lively nine-year-old girl', '小女孩'), 'girl_teen': ('Aoede', 'a calm, clever thirteen-year-old girl', '少女'),
+          'mum': ('Sulafat', 'a warm, brisk mother in her forties', '妈妈'), 'woman': ('Kore', 'a clear, confident woman', '女声'),
+          'dad': ('Puck', 'a cheerful, slightly goofy father in his forties', '爸爸'), 'man': ('Charon', 'a steady, warm man', '男声'),
+          'boy': ('Zephyr', 'an energetic ten-year-old boy', '小男孩'), 'grandma': ('Gacrux', 'a kind grandmother', '奶奶'), 'grandpa': ('Algieba', 'a slow, kind grandfather', '爷爷')}
+SFX = ('叮', '啵', '嗖', '咚', '弹簧', '咔嚓', '快门', '踮脚', '悬疑')   # 本机合成，见 ../sound.py；素材库「音效」文件夹里同名音频会代替它
+SFX_ROOT = '音效'
+SIZES = ('大特写', '特写', '近景', '中景', '全景', '远景')
 BUSY = ('plan_queued', 'planning', 'draw_queued', 'drawing', 'queued', 'claimed', 'running', 'redo_queued', 'redoing')
 
 
@@ -60,14 +69,23 @@ def roster(lib, style, thumbs=False):
             c['outfits'][what] = r['id']
     if not chars:
         raise ValueError(f'素材库「{ROOT_NAME}」里还没有{STYLES[style]}画风的角色正面图')
+    sroot = next((f['id'] for f in fs if f['name'] == SFX_ROOT and not f['parent']), None); sfx = {}
+    if sroot:
+        for x in lib.q("SELECT id, name FROM MyVideoAsset WHERE deleted IS NULL AND status='ready' AND kind='audio' AND folder=? ORDER BY created", [sroot])[0]:
+            sfx[x['name'][:12]] = x['id']
     best = max(lineup, key=lambda r: (sum(1 for _ in re.findall('五|全家', r['name'])), float(r['created'])), default=None)   # 人最全的那张
-    return dict(chars=chars, lineup=best['id'] if best else None, notes=notes[:4000])
+    return dict(chars=chars, lineup=best['id'] if best else None, notes=notes[:4000], sfx=sfx)
+
+
+def choices(r):
+    return dict(voices={k: v[2] for k, v in VOICES.items()}, sfx=list(SFX) + [k for k in r.get('sfx') or {} if k not in SFX])
 
 
 def cast_view(lib, style):
     """给页面看的角色表。"""
     r = roster(lib, style, thumbs=True)
-    return dict(style=style, chars=[dict(name=k, thumb=v.get('thumb'), outfits=sorted(v['outfits'])) for k, v in r['chars'].items()])
+    return dict(style=style, chars=[dict(name=k, thumb=v.get('thumb'), outfits=sorted(v['outfits'])) for k, v in r['chars'].items()],
+                **choices(r))
 
 
 # ---------------- 新建 ----------------
@@ -88,15 +106,67 @@ def new_job(req, db, lib):
     return _insert(db, 'plan_queued', story, params)
 
 
-def _insert(db, status, story, params):
+def _stale(p):
+    if p.get('animatic'):
+        p['animatic']['stale'] = True
+
+
+def _one_shot(p, i):
+    p = json.loads(json.dumps(p)); sb = p['storyboard']; s = sb['shots'][i]
+    sb.update(shots=[dict(s, fade=False)], title=f'{sb["title"]} · 试拍第 {i + 1} 镜'[:40], warns=[]); p['frames'] = [p['frames'][i]]
+    p['ends'] = {'0': p['ends'][str(i)]} if (p.get('ends') or {}).get(str(i)) else {}; p['trial'] = i
+    return p
+
+
+def _insert(db, status, story, params, tasks=()):
     jid = time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6]; now = time.time()
     db.q('INSERT INTO MyVideoJob (id, created, updated, status, prompt, params, tasks, request_url) VALUES (?,?,?,?,?,?,?,?)',
-         [jid, now, now, status, story, json.dumps(params, ensure_ascii=False), '[]', None])
-    return dict(id=jid, created=now, updated=now, status=status, prompt=story, params=params, tasks=[], error=None)
+         [jid, now, now, status, story, json.dumps(params, ensure_ascii=False), json.dumps(list(tasks), ensure_ascii=False), None])
+    return dict(id=jid, created=now, updated=now, status=status, prompt=story, params=params, tasks=list(tasks), error=None)
 
 
 # ---------------- 分镜核对 ----------------
 _t = lambda v, n: re.sub(r'\s+', ' ', str(v or '')).strip()[:n]
+
+
+def _speech(line):
+    m = re.match(r'\s*([^：:]{1,8})[：:]\s*(.+)$', line or '')
+    return (m.group(1).strip(), m.group(2).strip()) if m else ('', '')
+
+
+def spoken(line):
+    """字幕里真正念出来的那句（去掉「谁：」）；没有写是谁说的就不念。"""
+    return _speech(line)[1]
+
+
+def speakers(sb, s):
+    """这句话由谁念。写的是角色名就是那个人；写「全家」「大家」就是在场所有会说话的人，被喊的那个人除外。"""
+    who, text = _speech(s['line']); voiced = [c['name'] for c in sb['cast'] if c.get('voice')]
+    if who in voiced:
+        return [who]
+    if not text or not re.search('全家|大家|一起|所有人|众人|全体|合', who):   # 旁白、不在名单里的人：不念
+        return []
+    bare = re.sub(r'\W|_|一', '', text)
+    return [n for n in voiced if n in s['who'] and n not in bare][:5]
+
+
+def notes_of(sb):
+    """分镜自查（不花钱）：专业分镜师会挑出来的毛病，只提醒，不拦。"""
+    out = []; shots = sb['shots']
+    size = lambda s: next((z for z in SIZES if z in s['cam'] + s['frame'][:12]), None)
+    for i, (a, b) in enumerate(zip(shots, shots[1:])):
+        if size(a) and size(a) == size(b) and a['loc'] == b['loc'] and a['who'] == b['who']:
+            out.append(f'第 {i + 1}、{i + 2} 镜景别一样（{size(a)}）、人也一样，切过去会像跳了一下')
+    crowd = [str(i + 1) for i, s in enumerate(shots) if len(s['who']) >= 4]
+    if len(shots) >= 4 and len(crowd) * 3 > len(shots):
+        out.append(f'四个以上角色同框的镜头偏多（第 {"、".join(crowd)} 镜），人越多越容易变样')
+    for i, s in enumerate(shots):
+        who, text = _speech(s['line'])
+        if text and who in {c['name'] for c in sb['cast']} and who not in s['who']:
+            out.append(f'第 {i + 1} 镜说话的{who}不在画面里，会变成画外音')
+    if len(shots) >= 5 and sum(s['sec'] for s in shots) / len(shots) > 7:
+        out.append('平均每镜超过 7 秒，节奏会偏慢')
+    return out[:6]
 
 
 def clean(sb, ros):
@@ -120,21 +190,51 @@ def clean(sb, ros):
             if w in chars and w not in who:
                 who.append(w)
         loc = x.get('loc') if x.get('loc') in locs else next(iter(locs))
-        shots.append(dict(sec=max(SEC[0], min(SEC[1], int(round(float(x.get('sec') or 5))))), loc=loc, who=who, frame=frame or action, action=action or frame,
-                          cam=_t(x.get('cam'), 120), line=_t(x.get('line'), 40)))
+        line = _t(x.get('line'), 40); text = spoken(line)
+        need = math.ceil(len(re.sub(r'\W|_', '', text)) / 4.5 + .7) if text else 0   # 中文约每秒 4.5 字：镜头至少够把台词说完
+        sec = max(SEC[0], min(SEC[1], max(need, int(round(float(x.get('sec') or 5))))))
+        sfx = []
+        for e in (x.get('sfx') or [])[:3]:
+            if isinstance(e, dict) and (e.get('name') in SFX or e.get('name') in (ros.get('sfx') or {})):
+                sfx.append(dict(name=e['name'], at=round(max(0, min(sec - .2, float(e.get('at') or 0))), 1)))
+        shots.append(dict(sec=sec, loc=loc, who=who, frame=frame or action, action=action or frame,
+                          cam=_t(x.get('cam'), 120), line=line,
+                          end=_t(x.get('end'), 400), tone=_t(x.get('tone'), 60), sfx=sfx, fade=bool(x.get('fade')) and bool(shots)))
     if not shots:
         raise ValueError('分镜里没有镜头')
     if len(shots) > MAX_SHOTS:
         raise ValueError(f'最多 {MAX_SHOTS} 个镜头，现在有 {len(shots)} 个')
     used = [w for w in chars if any(w in s['who'] for s in shots)]
     given = {c.get('name'): c for c in sb.get('cast') or [] if isinstance(c, dict)}
-    out['cast'] = [dict(name=w, outfit=given.get(w, {}).get('outfit') if given.get(w, {}).get('outfit') in chars[w]['outfits'] else '') for w in used]   # '' = 定稿的平常衣服
+    talk = {_speech(s['line'])[0] for s in shots}; free = [v for v in ('girl_teen', 'girl_small', 'mum', 'dad', 'woman', 'man')]
+    out['cast'] = []
+    for w in used:
+        g = given.get(w, {}); v = g.get('voice') if g.get('voice') in VOICES else ''
+        if not v and w in talk and 'voice' not in g:   # 说话却没挑声音：名字能对上就用那个，否则拿一个没用过的
+            v = next((k for k, x in VOICES.items() if x[2] == w), None) or next((k for k in free if k not in {c['voice'] for c in out['cast']}), 'woman')
+        out['cast'].append(dict(name=w, outfit=g.get('outfit') if g.get('outfit') in chars[w]['outfits'] else '', voice=v, how=_t(g.get('how'), 80)))   # outfit '' = 定稿的平常衣服；voice '' = 不说话
     out['locs'] = [v for k, v in locs.items() if any(s['loc'] == k for s in shots)]; out['shots'] = shots
+    out['warns'] = notes_of(out)
     return out
 
 
 def draw_usd(n_shots, n_locs=0):
+    """n_shots 含结束画面。"""
     return round((n_shots + n_locs) * (IMG_USD + CHECK_USD), 2)
+
+
+def n_ends(sb):
+    return sum(1 for s in sb['shots'] if s.get('end'))
+
+
+def ends_of(p):
+    """[(第几镜, 用的那张结束画面)]，按镜头顺序；它们排在首帧图后面交给视频模型。"""
+    return [(i, chosen(p['ends'][str(i)])) for i in range(len(p['storyboard']['shots'])) if chosen((p.get('ends') or {}).get(str(i)))]
+
+
+def animatic_usd(p):
+    n = sum(len(speakers(p['storyboard'], s)) for s in p['storyboard']['shots'] if spoken(s['line']))
+    return round(MUSIC_USD + n * VOICE_USD + .005, 2)
 
 
 def chosen(f):
@@ -153,20 +253,24 @@ def video_plan(params, req):
         res = '模型默认'
     elif res not in cap['res']:
         res = cap['res'][0]
-    secs = [take_dur(tool, s['sec']) for s in params['storyboard']['shots']]; total = sum(secs)
+    shots = params['storyboard']['shots']; secs = [take_dur(tool, s['sec']) for s in shots]; total = sum(secs)
     sound = 'silent' if req.get('sound') == 'silent' else 'music'
     video = per_second_usd(tool, res if cap['res'] else '1080p', False) * total
     music = MUSIC_USD if sound == 'music' else 0
-    usd = round(video + DIRECT_USD + music + review_usd(total), 2)
-    return dict(tool=tool, name=cap['name'], resolution=res, secs=secs, duration=total, sound=sound, video_usd=round(video, 2), usd=usd)
+    voice = req.get('voice', True) is not False
+    talk = sum(len(speakers(params['storyboard'], s)) for s in shots if spoken(s['line'])) * VOICE_USD if voice else 0
+    usd = round(video + DIRECT_USD * (.25 + .75 * min(1, len(shots) / 13)) + music + talk + review_usd(total), 2)
+    return dict(tool=tool, name=cap['name'], resolution=res, secs=secs, duration=total, sound=sound, voice=voice, ends=len(ends_of(params)) if locks_end(tool) else 0, video_usd=round(video, 2), usd=usd)
 
 
-def _tasks(params, q, subs):
-    shots = params['storyboard']['shots']
-    segs = [dict(i=i, first=i, last=None, duration=d, key=f'{i}-None', status='queued', beat=s['action'] + (f'（{s["line"]}）' if s['line'] else ''))
+def _tasks(params, q, subs, title=False, twos=False):
+    shots = params['storyboard']['shots']; n = len(shots)
+    last = {i: n + k for k, (i, _) in enumerate(ends_of(params))} if locks_end(q['tool']) else {}   # 只收首帧的模型（Muse）不给结束画面
+    segs = [dict(i=i, first=i, last=last.get(i), duration=d, key=f'{i}-{last.get(i)}', status='queued', beat=s['action'] + (f'（{s["line"]}）' if s['line'] else ''))
             for i, (s, d) in enumerate(zip(shots, q['secs']))]
     return [dict(tool=q['tool'], name=q['name'], n=1, resolution=q['resolution'], duration=q['duration'], ratio=params['ratio'], ratio_req=params['ratio'], audio=False,
-                 scope=False, anime=True, subs=[s['line'] for s in shots] if subs else [], notes=[], usd_est=q['video_usd'], status='queued',
+                 scope=False, anime=True, subs=[s['line'] for s in shots] if subs else [],
+                 title=params['storyboard']['title'] if title else '', twos=twos, fades=[i for i, s in enumerate(shots) if s.get('fade')], notes=[], usd_est=q['video_usd'], status='queued',
                  style=params['storyboard'].get('style'), segs=segs)]
 
 
@@ -177,7 +281,8 @@ def _expect(req, usd):
 
 
 def act(db, req, max_usd):
-    """op：replan 重写分镜 / draw 开始画分镜图 / redraw 重画几镜或场景 / pick 换用某个版本 / quote 视频报价 / make 生成视频 / reopen 回到画面（失败的原地回去；做好的复制一份，原片不动）。
+    """op：replan 重写分镜 / draw 开始画分镜图 / redraw 重画几镜、场景或结束画面 / edit 改动作台词音效声音 / pick 换用某个版本 /
+    animatic 做动态样片 / only=第几镜 配合 quote、make 单镜试拍 / quote 视频报价 / make 生成视频 / reopen 回到画面（失败的原地回去；做好的复制一份，原片不动）。
     每次都按原状态做条件更新：双击、两台手机同时点只会受理一次。"""
     from _mvqueue import job_row_to_dict
     jid, op = str(req.get('id') or ''), req.get('op')
@@ -198,8 +303,9 @@ def act(db, req, max_usd):
         if st == 'drawn':
             raise ValueError('已经画过了，请用「重画」')
         p['storyboard'] = sb = clean(req.get('storyboard') or p['storyboard'], p['roster'])
-        _expect(req, draw_usd(len(sb['shots']), len(sb['locs'])))
+        _expect(req, draw_usd(len(sb['shots']) + n_ends(sb), len(sb['locs'])))
         p['frames'] = [dict(v=[], pick=0, status='todo') for _ in sb['shots']]; p['plates'] = {x['id']: dict(v=[], pick=0, status='todo') for x in sb['locs']}
+        p['ends'] = {str(i): dict(v=[], pick=0, status='todo') for i, s in enumerate(sb['shots']) if s['end']}; p.pop('animatic', None)
         p['duration'] = sum(s['sec'] for s in sb['shots']); new = 'draw_queued'
     elif op == 'redraw':
         if st != 'drawn':
@@ -211,36 +317,61 @@ def act(db, req, max_usd):
         for x in items:
             if x.get('loc'):
                 f = p['plates'].get(x['loc']); what = '这个场景'
+            elif x.get('end') is not None:   # 这一镜的结束画面（没有就新加一张）
+                i = x['end']
+                if type(i) is not int or not 0 <= i < len(sb['shots']):
+                    raise LookupError('找不到这一镜')
+                if not chosen(p['frames'][i]):
+                    raise ValueError(f'第 {i + 1} 镜的开始画面还没画好')
+                if x.get('text'):
+                    sb = p['storyboard'] = clean(dict(sb, shots=[dict(s, **({'end': x['text']} if n == i else {})) for n, s in enumerate(sb['shots'])]), p['roster'])
+                if not sb['shots'][i]['end']:
+                    raise ValueError('先写结束的画面')
+                f = p.setdefault('ends', {}).setdefault(str(i), dict(v=[], pick=0, status='todo')); what = f'第 {i + 1} 镜的结束画面'
             else:
                 i = x.get('i')
                 if type(i) is not int or not 0 <= i < len(sb['shots']):
                     raise LookupError('找不到这一镜')
                 f = p['frames'][i]; what = f'第 {i + 1} 镜'; old = {k: sb['shots'][i][k] for k in ('frame', 'who')}
                 if isinstance(x.get('shot'), dict):   # 画面、动作、台词、出场的人都可以在这里改
-                    test = dict(sb, shots=[dict(s, **({k: x['shot'][k] for k in ('frame', 'action', 'line', 'who', 'sec', 'cam') if k in x['shot']} if n == i else {})) for n, s in enumerate(sb['shots'])])
+                    test = dict(sb, shots=[dict(s, **({k: x['shot'][k] for k in ('frame', 'action', 'line', 'who', 'sec', 'cam', 'tone', 'sfx') if k in x['shot']} if n == i else {})) for n, s in enumerate(sb['shots'])])
                     sb = p['storyboard'] = clean(test, p['roster'])
             if not f:
                 raise LookupError('找不到这个场景')
-            if not x.get('loc'):   # 只写了意见、画面内容没变：在上一版上改，别处不动；内容变了就重新画
+            if not x.get('loc') and x.get('end') is None:   # 只写了意见、画面内容没变：在上一版上改，别处不动；内容变了就重新画
                 f['touch'] = bool(_t(x.get('note'), 400)) and all(sb['shots'][i][k] == v for k, v in old.items())
+                e = (p.get('ends') or {}).get(str(i))
+                if e and not any(y.get('end') == i for y in items) and len(e['v']) < MAX_VERSIONS:   # 开始画面变了，结束画面跟着重画，免得前后对不上
+                    e.update(status='todo', note='', error=None); cost += 1
             if len(f['v']) >= MAX_VERSIONS:
                 raise ValueError(f'{what}已经有 {MAX_VERSIONS} 版，到上限了')
             f.update(status='todo', note=_t(x.get('note'), 400), error=None); cost += 1
-        _expect(req, draw_usd(cost)); new = 'draw_queued'
-    elif op == 'edit':   # 只改动作、台词、秒数，不用重画
+        _expect(req, draw_usd(cost)); _stale(p); new = 'draw_queued'
+    elif op == 'edit':   # 只改动作、台词、秒数、音效、声音，不用重画
         if st != 'drawn':
             raise ValueError('分镜图还没画好')
-        i, sh = req.get('i'), req.get('shot') or {}
-        if type(i) is not int or not 0 <= i < len(p['storyboard']['shots']):
-            raise LookupError('找不到这一镜')
-        s = p['storyboard']['shots'][i]
-        p['storyboard'] = clean(dict(p['storyboard'], shots=[dict(x, **({k: sh[k] for k in ('action', 'line', 'sec') if k in sh} if n == i else {})) for n, x in enumerate(p['storyboard']['shots'])]), p['roster'])
+        sb = p['storyboard']
+        if req.get('cast'):
+            ch = {c.get('name'): {k: c[k] for k in ('voice', 'how') if k in c} for c in req['cast'] if isinstance(c, dict)}
+            sb = dict(sb, cast=[dict(c, **ch.get(c['name'], {})) for c in sb['cast']])
+        if req.get('shot') is not None:
+            i, sh = req.get('i'), req['shot']
+            if type(i) is not int or not 0 <= i < len(sb['shots']):
+                raise LookupError('找不到这一镜')
+            sb = dict(sb, shots=[dict(x, **({k: sh[k] for k in ('action', 'line', 'sec', 'tone', 'sfx', 'fade', 'end') if k in sh and (k != 'end' or not sh[k])} if n == i else {})) for n, x in enumerate(sb['shots'])])
+            if 'end' in sh and not sh['end']:
+                (p.get('ends') or {}).pop(str(i), None)
+        p['storyboard'] = clean(sb, p['roster']); _stale(p)
         new = 'drawn'
     elif op == 'pick':
-        f = p['plates'].get(req['loc']) if req.get('loc') else (p.get('frames') or [])[int(req.get('i'))]
+        f = p['plates'].get(req['loc']) if req.get('loc') else (p.get('ends') or {}).get(str(req['end'])) if req.get('end') is not None else (p.get('frames') or [])[int(req.get('i'))]
         if st != 'drawn' or not f or type(req.get('k')) is not int or not 0 <= req['k'] < len(f['v']):
             raise LookupError('找不到这个版本')
-        f['pick'] = req['k']; new = 'drawn'
+        f['pick'] = req['k']; _stale(p); new = 'drawn'
+    elif op == 'animatic':   # 动态样片：分镜图按时间排好，配上台词、音效、音乐，先看节奏再花视频的钱
+        if st != 'drawn' or any(not chosen(f) for f in p['frames']):
+            raise ValueError('分镜图还没画好')
+        _expect(req, animatic_usd(p)); p['want'] = 'animatic'; new = 'draw_queued'
     elif op == 'reopen':
         if st not in ('failed', 'done') or not p.get('frames'):
             raise ValueError('这个动画还不能回到画面')
@@ -255,16 +386,26 @@ def act(db, req, max_usd):
         miss = [i + 1 for i, f in enumerate(p['frames']) if not chosen(f)]
         if miss:
             raise ValueError(f'第 {"、".join(map(str, miss))} 镜还没有图，先重画')
+        if req.get('only') is not None:   # 单镜试拍：先花一镜的钱看模型行不行，原来的动画不动
+            i = req['only']
+            if type(i) is not int or not 0 <= i < len(p['frames']):
+                raise LookupError('找不到这一镜')
+            p = _one_shot(p, i)
         q = video_plan(p, req)
         if q['usd'] > max_usd:
             raise ValueError(f'预估 ${q["usd"]} 超过单次上限 ${max_usd}')
         if op == 'quote':
-            return q
+            return dict(q, animatic_usd=animatic_usd(p))
         _expect(req, q['usd'])
         subs = req.get('subs', True) is not False
-        p.update(tools=[q['tool']], resolution=q['resolution'], sound=q['sound'], audio=False, duration=q['duration'], n_images=len(q['secs']), subs=subs,
+        p.update(tools=[q['tool']], resolution=q['resolution'], sound=q['sound'], audio=False, duration=q['duration'], n_images=len(q['secs']) + len(ends_of(p)), subs=subs,
                  est_usd=q['usd'], music=p['storyboard'].get('music') or None)
-        tasks = _tasks(p, q, subs); new = 'queued'
+        p['voice'] = q['voice']
+        tasks = _tasks(p, q, subs, bool(req.get('title')) and req.get('only') is None, bool(req.get('twos'))); new = 'queued'
+        if req.get('only') is not None:
+            for k in ('ai_usage', 'animatic'):
+                p.pop(k, None)
+            return _insert(db, 'queued', prompt, p, tasks)
     else:
         raise ValueError('不支持的操作')
     now = time.time()

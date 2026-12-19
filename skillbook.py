@@ -18,6 +18,7 @@ FIGHT = 'higgsfield-fight-scene'
 CREATURE = 'higgsfield-creature-sculpt-pipeline'
 TRANSITIONS = 'mystudio-transitions'      # 我们自己写的：多段拼接时怎么接缝（2026-12-18，见 skill 里的来源）
 CINEMA = 'mystudio-cinematography'        # 我们自己写的：景别、一个有理由的运动、焦段固定、构图层次（2026-12-19，所有视频都要电影级）
+ANIMATION = 'mystudio-animation'          # 我们自己写的：动画导演（故事节拍、关键姿势、动作时间表、十二原理、声音），只给动画故事用（2026-12-19）
 REVISION = 'mystudio-prompt-revision'     # 我们自己写的：按问题改提示词，先判断原因、再只换该换的句子（2026-12-18）
 
 FIGHT_WORDS = r'打斗|打架|格斗|功夫|武打|对打|截拳道|咏春|李小龙|叶问|拳击|fight|brawl|combat|kung ?fu|jkd|wing ?chun'
@@ -58,6 +59,12 @@ def section(text, heading):
     rest = text[m.end():]
     nxt = re.search(rf'^#{{1,{level}}}\s', rest, re.M)
     return (m.group(0) + rest[:nxt.start() if nxt else len(rest)]).strip()
+
+
+def sections(name, *heads):
+    """按标题开头取几节，例如 sections(ANIMATION, '3.', '4.')。"""
+    t = load(name)
+    return '\n\n'.join(x for x in (section(t, h) for h in heads) if x)
 
 
 def has_characters(photos):

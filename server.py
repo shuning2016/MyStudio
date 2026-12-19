@@ -100,6 +100,11 @@ def local_job(jid):
     return j
 
 
+def local_note():
+    from _mvqueue import worker_age, worker_note
+    return worker_note(LOCAL_DB) if TOKEN and BASE and worker_age(LOCAL_DB) is not None else ''
+
+
 def local_jobs(n=20):
     rows, _ = LOCAL_DB.q("SELECT id, created, updated, status, prompt, params, tasks, error FROM MyVideoJob WHERE status != 'deleted' ORDER BY created DESC LIMIT ?", [n])
     return [job_row_to_dict(r) for r in rows]
@@ -157,7 +162,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/':
             self.send_response(302); self.send_header('Location', '/simple.html'); self.end_headers(); return
         if path == '/api/tools':
-            return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS, 'user': {'name': '本机', 'username': 'local'}})
+            return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS, 'user': {'name': '本机', 'username': 'local'}, 'note': local_note()})
         if path == '/api/jobs':
             return self._json(200, local_jobs())
         if path == '/api/job' or re.fullmatch(r'/api/jobs/[\w-]+', path):

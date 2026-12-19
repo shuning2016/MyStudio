@@ -1,0 +1,173 @@
+"""动画的声音：角色配音（Gemini TTS，经 Compass）、卡通音效（本机合成，素材库「音效」文件夹里的同名音频优先）、和音乐混在一起。
+
+每一镜一组 cue：dict(voice=[dict(f, at, dur, text)], sfx=[dict(f, at)])，at 是从这一镜开头算的秒数。
+成片、动态样片、重做后重拼都在 finishing.finish_plain 里用同一组 cue，所以声音永远跟着切点走。
+"""
+import hashlib, math, re, tempfile, time
+from pathlib import Path
+
+import requests
+from _anime import SFX, VOICES, speakers, spoken
+from pipeline import _run, ffmpeg_bin, probe
+from planner import PlanError, friendly_http
+
+TTS_MODEL = 'gemini-2.5-pro-tts'
+LEAD = .35          # 台词从镜头开始后多久说
+R = 48000
+
+# 音效：ffmpeg 的公式，(左右声道同一条公式, 秒数, 后期滤镜)
+SYNTH = {
+    '叮': ("0.5*sin(2*PI*1568*t)*exp(-5*t)+0.3*sin(2*PI*3136*t)*exp(-7*t)+0.12*sin(2*PI*4704*t)*exp(-9*t)", 1.1, ''),
+    '啵': ("0.8*sin(2*PI*(300*t+2600*t*t))*exp(-28*t)", .22, ''),
+    '嗖': ("(random(0)*2-1)*0.9*pow(sin(PI*t/0.42),2)", .42, 'bandpass=f=1800:width_type=o:w=1.6'),
+    '咚': ("0.95*sin(2*PI*(48*t+4*(1-exp(-18*t))))*exp(-7*t)+0.2*(random(0)*2-1)*exp(-70*t)", .8, 'lowpass=f=900'),
+    '弹簧': ("0.6*sin(2*PI*(210*t)+9*sin(2*PI*11*t)*exp(-3*t))*exp(-4*t)", .95, ''),
+    '咔嚓': ("(random(0)*2-1)*0.9*(exp(-60*mod(t,0.085))*lt(t,0.34))*(0.6+0.4*sin(40*t))", .4, 'highpass=f=900,lowpass=f=7000'),
+    '快门': ("(random(0)*2-1)*(exp(-160*t)+0.8*gte(t,0.09)*exp(-130*(t-0.09)))*0.8", .25, 'highpass=f=1500'),
+    '踮脚': ("0.7*(sin(2*PI*196*mod(t,0.34))*exp(-13*mod(t,0.34))+0.35*sin(2*PI*392*mod(t,0.34))*exp(-18*mod(t,0.34)))", 1.02, ''),
+    '悬疑': ("0.28*(sin(2*PI*110*t)+sin(2*PI*130.8*t)+sin(2*PI*155.6*t)+0.5*sin(2*PI*220*t))*(1-exp(-30*t))*exp(-1.9*t)", 1.8, 'lowpass=f=2600'),
+}
+assert set(SYNTH) == set(SFX)
+
+
+def _level(path):
+    """(平均, 峰值) dB。"""
+    r = _run(['-i', str(path), '-af', 'volumedetect', '-f', 'null', '-'], timeout=60)
+    g = lambda k: float((re.search(rf'{k}_volume: (-?[\d.]+) dB', r.stderr or '') or [0, '-30'])[1])
+    return g('mean'), g('max')
+
+
+def level(src, out, mean=-19, peak=-2):
+    """短音频统一响度：平均到 mean，峰值不超过 peak；剪掉头尾静音。"""
+    tmp = Path(out).with_suffix('.trim.wav')
+    _run(['-y', '-i', str(src), '-af', 'silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse', '-ar', str(R), '-ac', '2', str(tmp)], timeout=60)
+    m, p = _level(tmp); gain = min(mean - m, peak - p)
+    _run(['-y', '-i', str(tmp), '-af', f'volume={gain:.2f}dB,afade=t=in:d=0.01', '-ar', str(R), '-ac', '2', str(out)], timeout=60); tmp.unlink(missing_ok=True)
+    return Path(out)
+
+
+class Sound:
+    def __init__(self, base, token, library=None, post=requests.post, log=print, record=None, retry_s=5):
+        self.base, self.token, self.library, self.post, self.log, self.record, self.retry_s = base, token, library, post, log, record or (lambda *a: None), retry_s
+
+    def speak(self, text, voice, how='', tone=''):
+        """一句台词 → 24k 单声道 PCM。"""
+        ask = 'Read ONLY the line after "LINE:" aloud, in the language it is written in (Mandarin for Chinese). ' \
+              f'Speaker: {how or VOICES[voice][1]}. Delivery: {tone or "natural, like a character in a family cartoon"}.\nLINE: {text}'
+        body = {'contents': [{'role': 'user', 'parts': [{'text': ask}]}],
+                'generationConfig': {'responseModalities': ['AUDIO'], 'speechConfig': {'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': VOICES[voice][0]}}}}}
+        err = ''
+        for i in range(3):
+            if i:
+                time.sleep(self.retry_s * i)
+            try:
+                r = self.post(f'{self.base}/models/{TTS_MODEL}:generateContent', headers={'Authorization': 'Bearer ' + self.token}, json=body, timeout=120)
+            except requests.RequestException as e:
+                err = f'连不上 Compass：{type(e).__name__}'; continue
+            if r.status_code != 200:
+                err = friendly_http(r.status_code, r.text)
+                if r.status_code == 429 or r.status_code >= 500:
+                    continue
+                break
+            d = r.json(); self.record('配音', TTS_MODEL, 0, 0, float((d.get('usageMetadata') or {}).get('priceCostUsd') or 0))
+            import base64
+            for x in ((d.get('candidates') or [{}])[0].get('content') or {}).get('parts') or []:
+                if x.get('inlineData'):
+                    b = base64.b64decode(x['inlineData']['data'])
+                    if len(b) > 24000 * 2 * .2:
+                        return b
+            err = '没有返回声音'
+        raise PlanError(f'配音没做成：{err}')
+
+    def effect(self, name, d, ids):
+        """音效文件：素材库里同名的优先，否则本机合成。"""
+        aid = (ids or {}).get(name); out = Path(d) / f'sfx_{hashlib.md5((name + str(aid)).encode()).hexdigest()[:10]}.wav'
+        if out.is_file():
+            return out
+        raw = out.with_suffix('.raw.wav')
+        try:
+            if aid and self.library:
+                b, ext = self.library.audio(aid); src = out.with_suffix('.src.' + ext); src.write_bytes(b)
+                _run(['-y', '-i', str(src), '-t', '6', str(raw)], timeout=60); src.unlink(missing_ok=True)
+            else:
+                f, dur, post = SYNTH[name]
+                _run(['-y', '-f', 'lavfi', '-i', f"aevalsrc=exprs='{f}':s={R}:d={dur}", '-af', ','.join(x for x in (post, f'afade=t=out:st={dur * .8:.3f}:d={dur * .2:.3f}') if x), str(raw)], timeout=60)
+            return level(raw, out, -24, -6)
+        finally:
+            raw.unlink(missing_ok=True)
+
+    def cues(self, sb, d, sfx_ids=None, secs=None, voice=True):
+        """按分镜做好每镜的声音。返回 (cues, 出错说明列表)：某一句没配成不影响别的。"""
+        d = Path(d); d.mkdir(parents=True, exist_ok=True); out, errs = [], []
+        cast = {c['name']: c for c in sb['cast']}
+        for i, s in enumerate(sb['shots']):
+            sec = (secs or [x['sec'] for x in sb['shots']])[i]; q = dict(voice=[], sfx=[])
+            text = spoken(s['line'])
+            for k, who in enumerate(speakers(sb, s) if voice and text else []):
+                c = cast[who]; key = hashlib.md5('|'.join((text, c['voice'], c.get('how') or '', s.get('tone') or '')).encode()).hexdigest()[:12]
+                f = d / f'voice_{key}.wav'
+                try:
+                    if not f.is_file():
+                        raw = d / f'voice_{key}.pcm'; raw.write_bytes(self.speak(text, c['voice'], c.get('how') or '', s.get('tone') or ''))
+                        wav = d / f'voice_{key}.raw.wav'; _run(['-y', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', str(raw), str(wav)], timeout=60)
+                        level(wav, f); raw.unlink(missing_ok=True); wav.unlink(missing_ok=True)
+                    dur = probe_audio(f); room = sec - LEAD - .25; use = f
+                    if dur > room:   # 说不完就稍微加快（最多 1.3 倍），不改镜头长度
+                        sp = min(1.3, dur / room); use = d / f'voice_{key}_{round(sp * 100)}.wav'
+                        if not use.is_file():
+                            _run(['-y', '-i', str(f), '-af', f'atempo={sp:.3f}', str(use)], timeout=60)
+                        dur = probe_audio(use)
+                        if dur > room + .25:
+                            errs.append(f'第 {i + 1} 镜台词有 {dur:.1f} 秒，镜头只有 {sec} 秒，结尾会被切掉')
+                    q['voice'].append(dict(f=str(use), at=round(LEAD + k * .07, 2), dur=round(dur, 2), text=text))
+                except Exception as e:
+                    errs.append(f'第 {i + 1} 镜配音没做成：{str(e)[:80]}'); self.log('配音没做成', i + 1, str(e)[:160])
+                    break
+            for x in s.get('sfx') or []:
+                try:
+                    q['sfx'].append(dict(f=str(self.effect(x['name'], d, sfx_ids)), at=min(float(x['at']), sec - .1)))
+                except Exception as e:
+                    errs.append(f'第 {i + 1} 镜音效「{x["name"]}」没做成'); self.log('音效没做成', i + 1, x['name'], str(e)[:160])
+            out.append(q)
+        return out, errs
+
+
+def probe_audio(f):
+    r = _run(['-i', str(f), '-f', 'null', '-'], timeout=60)
+    m = re.findall(r'time=(\d+):(\d+):([\d.]+)', r.stderr or '')
+    if not m:
+        raise ValueError('读不出音频长度')
+    h, a, b = m[-1]; return int(h) * 3600 + int(a) * 60 + float(b)
+
+
+def bus(items, dur, out):
+    """[(文件, 开始秒)] 叠成一条和成片一样长的音轨。"""
+    args, fl = [], []
+    for i, (f, at) in enumerate(items):
+        args += ['-i', str(f)]; fl.append(f'[{i}:a]aresample={R},aformat=channel_layouts=stereo,adelay={round(at * 1000)}:all=1[a{i}]')
+    fl.append(''.join(f'[a{i}]' for i in range(len(items))) + f'amix=inputs={len(items)}:normalize=0:duration=longest,apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}[o]')
+    _run(['-y', *args, '-filter_complex', ';'.join(fl), '-map', '[o]', '-ar', str(R), '-ac', '2', str(out)], timeout=300)
+    return out
+
+
+def mix(program, cues, edges, dur, out, td):
+    """program：成片原来的声音（音乐 + 环境声），没有就是 None。台词响起时音乐自动让开。没有任何声音返回 None。"""
+    v = [(x['f'], a + x['at']) for q, a in zip(cues, edges) for x in q['voice'] if Path(x['f']).is_file()]
+    s = [(x['f'], a + x['at']) for q, a in zip(cues, edges) for x in q['sfx'] if Path(x['f']).is_file()]
+    if not v and not s:
+        return None
+    td = Path(td); args, fl, lay = [], [], []; n = 0
+    if program:
+        args += ['-i', str(program)]; fl.append(f'[0:a]aresample={R},aformat=channel_layouts=stereo,volume=0.62[p]'); lay = ['[p]']; n = 1
+    if v:
+        bus(v, dur, td / 'v.wav'); args += ['-i', str(td / 'v.wav')]
+        if program:
+            fl.append(f'[{n}:a]asplit=2[k][v];[p][k]sidechaincompress=threshold=0.015:ratio=9:attack=60:release=450[pd]'); lay = ['[pd]', '[v]']
+        else:
+            fl.append(f'[{n}:a]anull[v]'); lay = ['[v]']
+        n += 1
+    if s:
+        bus(s, dur, td / 's.wav'); args += ['-i', str(td / 's.wav')]; fl.append(f'[{n}:a]anull[s]'); lay.append('[s]')
+    fl.append(''.join(lay) + f'amix=inputs={len(lay)}:normalize=0:duration=longest,alimiter=limit=0.92:level=0,apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}[o]')
+    _run(['-y', *args, '-filter_complex', ';'.join(fl), '-map', '[o]', '-ar', str(R), '-ac', '2', str(out)], timeout=600)
+    return out

@@ -4,14 +4,16 @@
 - 每张图画完让 AI 对着定稿图检查一次（少人 / 多人 / 衣服不对 / 眼镜 / 大小比例 / 手脚），有硬伤自动重画一次；还有问题就写在卡片上，由用户决定。
 - 画图走 Compass（Nano Banana 2.1），同步返回，失败不扣费；写故事和检查走个人 Claude。
 """
-import base64, json, re, shutil, threading, time
+import base64, json, re, shutil, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 import skillbook
-from _anime import STYLES, chosen, clean
+from _anime import SFX, STYLES, VOICES, chosen, clean, ends_of
+from sound import Sound
 from maclib import to_jpeg
+from _core import TOOLS
 from planner import PlanError, _shrink, friendly_http, parse_json
 
 IMAGE_MODEL = 'gemini-nano-banana-2.1'
@@ -26,6 +28,7 @@ class Anime:
         self.planner, self.library, self.base, self.token = planner, library, base, token
         self.out, self.publish, self.post, self.log, self.retry_s = Path(out), publish, post, log, retry_s
         self.lock = threading.RLock()
+        self.sound = Sound(base, token, library, post=lambda *a, **k: self.post(*a, **k), log=log, record=lambda *a: planner._record(*a), retry_s=retry_s)
 
     def dir(self, jid):
         d = self.out / 'anime' / jid; d.mkdir(parents=True, exist_ok=True)
@@ -47,22 +50,28 @@ class Anime:
 
 写法：
 - 先想清楚起因、误会或升级、转折、结尾一个小反转。每个出场角色都要有自己的作用，不能只是站着。笑点要看得见，不靠台词解释。
-- 每镜只有一个主要动作，{4}–8 秒；相邻两镜的景别要不同（远、中、近、特写交替）。同框 4 个以上角色的镜头不超过三分之一。
-- frame 写这一镜**开始那一刻**的静止画面：景别、每个出场角色在哪、朝哪边、什么姿势和表情、关键道具的位置和数量。action 写接下来几秒发生什么，必须能从 frame 那个画面自然动起来。
+- 每镜只有一个主要动作，4–8 秒；相邻两镜的景别要不同（远、中、近、特写交替）。同框 4 个以上角色的镜头不超过三分之一。
+- frame 写这一镜**开始那一刻**的静止画面：景别、每个出场角色在哪、朝哪边、什么姿势和表情、关键道具的位置和数量。frame 里身体已经带着要做的动作（重心、手到一半），不要立正站好。action 按时间写接下来几秒发生什么：先有一点预备动作，再快速做出主要动作，最后停在一个看得清的姿势上；必须能从 frame 那个画面自然动起来。
+- end 写这一镜**最后一刻**的静止画面，只在结果对故事要紧时写（东西被拿走、放下、藏起来，或身体姿势变化很大），同机位、同场景、同样的人；一般三分之一以内的镜头需要，其余留空。
+- tone 写这句台词的语气（例如「惊慌，越说越小声」）。sfx 是音效，只能从这些里选：{"、".join([*SFX, *(k for k in ros.get("sfx") or {} if k not in SFX)])}；at 是从这一镜开头算的秒数，放在碰到、发现的那一下；每镜最多 2 个，多数镜头不用。
+- fade 只在时间或地点跳跃时为 true（先黑一下再进来），其余 false。
 - 角色只能做身体做得到的事；动物不说话、不像人一样用手。
 - line 是字幕，最多 14 个字，写成「谁：说什么」；大约一半的镜头不需要，留空。
 - locs 是场景，尽量只用 1–2 个。desc 写清楚空场景里有什么家具、颜色、窗户和光从哪边来，不写人物。
 - props 写贯穿全片的道具长什么样（形状、颜色、数量），每一镜都会照着画。给动物吃的东西要安全（狗不能吃巧克力、葡萄、洋葱）。
-- cast 给每个出场角色挑衣服：按故事的地点和季节从可选衣服里照抄一个名字；在学校就穿校服；没有合适的填空字符串（平常衣服）。
+- cast 给每个会说话的角色挑声音 voice（只能用这些键：{"、".join(f"{k}={v[2]}" for k, v in VOICES.items())}；不说话的、动物填空字符串；不同角色尽量用不同声音），how 用一句英文写这个人声音的年龄和性格；再给每个出场角色挑衣服：按故事的地点和季节从可选衣服里照抄一个名字；在学校就穿校服；没有合适的填空字符串（平常衣服）。
 - 适合全家看，不出现受伤、危险模仿、品牌或现有动漫角色。
 
 景别和镜头参考：
 {skillbook.section(skillbook.load(skillbook.CINEMA), "1. Shot sizes tell the story")}
 
+动画导演的做法：
+{skillbook.sections(skillbook.ANIMATION, "1.", "2.", "3.", "6.", "8.")}
+
 只输出 JSON：
 {{"title": "片名", "style": "一句中文：画面色调和光线", "music_zh": "配乐一句中文", "music": "配乐英文描述，纯音乐", "props": "道具说明",
- "cast": [{{"name": "角色名", "outfit": "衣服名或空"}}], "locs": [{{"id": "L1", "name": "客厅", "desc": "空场景描述"}}],
- "shots": [{{"sec": 5, "loc": "L1", "who": ["角色名"], "frame": "开始那一刻的画面", "action": "接下来的动作", "cam": "景别；镜头怎么动", "line": "谁：台词，或空"}}]}}'''
+ "cast": [{{"name": "角色名", "outfit": "衣服名或空", "voice": "声音键或空", "how": "a shy eight-year-old girl"}}], "locs": [{{"id": "L1", "name": "客厅", "desc": "空场景描述"}}],
+ "shots": [{{"sec": 5, "loc": "L1", "who": ["角色名"], "frame": "开始那一刻的画面", "action": "接下来的动作", "cam": "景别；镜头怎么动", "line": "谁：台词，或空", "end": "", "tone": "", "sfx": [{{"name": "叮", "at": 1.5}}], "fade": false}}]}}'''
         err = None
         for k in range(2):
             try:
@@ -204,6 +213,59 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             base = Path(f['v'][-1]['local']).read_bytes() if base else None
         f['pick'] = min(range(first, len(f['v'])), key=lambda n: (len(f['v'][n].get('problems') or []), -n))   # 这次画的两版里用问题少的那张
 
+    def _end(self, job, i, f, save):
+        """结束画面：在开始画面上改姿势，同机位、同场景、同样的人。"""
+        p = job['params']; s = p['storyboard']['shots'][i]; start = Path(chosen(p['frames'][i])['local']).read_bytes()
+        fixes = [f['note']] if f.get('note') else []; old = chosen(f)
+        want = [f'This is the LAST frame of the same shot, {s["sec"]} seconds later. Move the characters and props to this final pose (Chinese): {s["end"]}', f'What happened in between (Chinese): {s["action"]}', 'Camera, set, light, people, clothes and drawing style stay exactly as in the image; anything not mentioned stays where it is'] + fixes
+        b, usd = self._image(self._shot_parts(job, i, want, start), p['ratio'])
+        tmp = self.dir(job['id']) / f'check_e{i + 1}.tmp'; tmp.write_bytes(b)
+        try:
+            bad = self._check(dict(job, params=dict(p, storyboard=dict(p['storyboard'], shots=[dict(x, frame=x['end'] or x['frame']) for x in p['storyboard']['shots']]))), i, to_jpeg(tmp, 1280, 3))
+        finally:
+            tmp.unlink(missing_ok=True)
+        with self.lock:
+            self._keep(job, f'end_{i + 1:02d}', f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad or [], **({'unchecked': True} if bad is None else {})); save()
+
+    # ---------- 动态样片 ----------
+    def voices(self, job, secs=None, voice=True):
+        """每一镜的台词和音效文件。"""
+        p = job['params']
+        return self.sound.cues(p['storyboard'], self.dir(job['id']) / 'sound', p['roster'].get('sfx'), secs, voice)
+
+    def animatic(self, job):
+        """分镜图按时间排好 + 简单推拉镜头 + 台词、音效、音乐、字幕。不用视频模型。音乐留着，正式成片直接用同一首。"""
+        from finishing import finish_plain
+        from pipeline import _run, mix_music, probe
+        p = job['params']; sb = p['storyboard']; ends = dict(ends_of(p)); W, H = (1280, 720) if p['ratio'] == '16:9' else (720, 1280)
+        cues, errs = self.voices(job); d = self.dir(job['id'])
+        music = next((f for f in self.out.glob(f'{job["id"]}_music.*') if f.suffix != '.mp4'), None)
+        if not music:
+            try:
+                b, ext = self.planner.music(sb.get('music') or 'playful light orchestral strings, pizzicato', sum(s['sec'] for s in sb['shots']))
+                music = self.out / f'{job["id"]}_music.{ext}'; music.write_bytes(b)
+            except Exception as e:
+                errs.append(f'配乐没做成：{str(e)[:60]}')
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); args, fl = [], []; n = 0; cat = ''
+            for i, (s, f) in enumerate(zip(sb['shots'], p['frames'])):
+                parts = [(chosen(f)['local'], s['sec'])] if i not in ends else [(chosen(f)['local'], s['sec'] * .6), (ends[i]['local'], s['sec'] * .4)]
+                cam = s['cam']; z = '1+0.06*on/{k}' if '推' in cam else '1.06-0.06*on/{k}' if '拉' in cam else '1'
+                for src, t in parts:
+                    k = max(1, round(t * 24)); args += ['-i', str(src)]
+                    fl.append(f"[{n}:v]scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase,crop={W * 2}:{H * 2},zoompan=z='{z.format(k=k)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={k}:s={W}x{H}:fps=24,setsar=1,format=yuv420p[v{n}]"); cat += f'[v{n}]'; n += 1
+            _run([*args, '-filter_complex', ';'.join(fl) + f';{cat}concat=n={n}:v=1:a=0[o]', '-map', '[o]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', str(td / 'a.mp4')])
+            cur = td / 'a.mp4'
+            if music:
+                mix_music(cur, music.read_bytes(), music.suffix[1:], td / 'b.mp4'); cur = td / 'b.mp4'
+            edges = []; at = 0
+            for s in sb['shots'][:-1]:
+                at += s['sec']; edges.append(at)
+            out = d / f'{job["id"]}_animatic.mp4'
+            finish_plain(cur, out, edges, dict(subs=[s['line'] for s in sb['shots']], cues=cues, title=sb['title'], fades=[i for i, s in enumerate(sb['shots']) if s.get('fade')]), edge=1280, crf=23)
+        p['animatic'] = dict(url=self.publish(out), at=time.time(), dur=round(probe(out)['dur'], 1), warn='；'.join(errs[:4]))
+        self.log('动态样片做好', job['id'], p['animatic']['dur'], errs)
+
     def draw(self, job, save_all):
         """画所有 status=todo 的场景和镜头。每画好一张就存一次，页面能看到进度；重启后接着画没画完的。"""
         p = job['params']; sb = p['storyboard']
@@ -219,6 +281,13 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
                 st = dict(status='done' if chosen(f) else 'failed', error=str(e)[:200]); self.log('分镜图没画成', job['id'], what, str(e)[:160])
             with self.lock:
                 f.update(st); save()
+        if p.get('want') == 'animatic':
+            err = None
+            try:
+                self.animatic(job)
+            except Exception as e:
+                err = f'动态样片没做成：{str(e)[:200]}'; self.log(err, job['id'])
+            p.pop('want', None); job.update(status='drawn', error=err); save(); return
         for loc in sb['locs']:
             f = p['plates'].setdefault(loc['id'], dict(v=[], pick=0, status='todo'))
             if f['status'] in ('todo', 'drawing'):
@@ -229,6 +298,8 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             f = p['frames'][i]; f.update(status='done' if chosen(f) else 'failed', error='场景没画出来：' + str(p['plates'][sb['shots'][i]['loc']].get('error'))); todo.remove(i)
         with ThreadPoolExecutor(PARALLEL) as ex:
             list(ex.map(lambda i: run(f'第 {i + 1} 镜', p['frames'][i], lambda: self._shot(job, i, p['frames'][i], save)), todo))
+            ends = [(int(k), f) for k, f in (p.get('ends') or {}).items() if f['status'] in ('todo', 'drawing') and chosen(p['frames'][int(k)])]
+            list(ex.map(lambda x: run(f'第 {x[0] + 1} 镜结束画面', x[1], lambda: self._end(job, x[0], x[1], save)), ends))
         left = [i + 1 for i, f in enumerate(p['frames']) if not chosen(f)]
         job.update(status='drawn', error=f'第 {"、".join(map(str, left))} 镜没画出来，没有扣这几张的钱；点「重画」再试' if left else None); save()
 
@@ -240,11 +311,16 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             if not q or not q.is_file():
                 raise ValueError(f'第 {i + 1} 镜的分镜图不在这台 Mac 上了，请重画')
             out.append(q.read_bytes())
-        return out
+        return out + [Path(v['local']).read_bytes() for _, v in ends_of(job['params'])]
+
+    @staticmethod
+    def _window(cues, i):
+        v = cues[i]['voice'] if i < len(cues) else []
+        return f'Speaking window: {v[0]["at"]:.1f}-{max(x["at"] + x["dur"] for x in v):.1f} s.' if v else 'Speaking window: none, mouths stay closed or react without words.'
 
     def direct(self, job, t, images):
         """把每镜的中文动作写成英文提示词（看着真正的首帧写），存进 prompt_en。"""
-        p = job['params']; sb = p['storyboard']; tool = t['tool']; top = skillbook.BUDGET.get(tool, 3000); top = min(top, 2200)
+        p = job['params']; sb = p['storyboard']; tool = t['tool']; ambient = TOOLS[tool].get('ambient', False) and p.get('sound') == 'music'; cues = t.get('cues') or []; top = skillbook.BUDGET.get(tool, 3000); top = min(top, 2200)
         ask = f'''Write one image-to-video prompt per shot for an animated family film ({LOOK[p["style_key"]]}). The target model receives ONLY the first-frame image shown for that shot plus your text. Every shot is cut straight to the next one.
 
 Film idea (Chinese): {job["prompt"]}
@@ -253,19 +329,29 @@ Props (Chinese): {sb["props"]}
 
 Rules for every prompt:
 - English, plain sentences, at most {top} characters, positive phrasing only (say what is there; skip words like no, not, never, without).
-- Blocks with these headings on their own lines: SCENE, FIRST FRAME, CAMERA, ACTION, PERFORMANCE, STYLE LOCK.
+- Blocks with these headings on their own lines: SCENE, FIRST FRAME, CAMERA, ACTION, PERFORMANCE, STYLE LOCK{', SOUND' if ambient else ''}.
 - FIRST FRAME: say the first-frame image defines the characters, their faces, clothes, the room and the drawing style, then name who stands where, described by looks (for example "the girl with round glasses and long hair"), since the model does not know names.
 - CAMERA: one behaviour only, usually locked-off or a very slow dolly; one focal length in mm, "the lens stays at NN mm for the whole shot".
-- ACTION: one clear main action in order, timed in seconds inside the shot length, ending on a readable pose. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them. Characters who are waiting still breathe, blink and react a little.
-- PERFORMANCE: what the faces show. If the shot has a spoken line, the speaker's mouth moves briefly and naturally while the others keep their mouths closed and listen. The dog behaves like a real dog with expressive ears, eyes and tail.
-- STYLE LOCK: the same drawing style, line quality, colours, faces, clothes and character count from the first frame to the last; a clean picture free of text.
+- ACTION: a timing chart in seconds that fills the whole shot (settle, anticipation, fast main action, overshoot and settle, moving hold), one clear main action, ending on a readable pose. When a LAST FRAME image is shown, the chart lands exactly on it. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them. Characters who are waiting still breathe, blink and react a little.
+- PERFORMANCE: what the faces show. If the shot has a speaking window, the speaker's mouth opens and closes with the syllables only inside that window and rests closed outside it; the others keep their mouths closed and listen. The dog behaves like a real dog with expressive ears, eyes and tail.
+- STYLE LOCK: the same drawing style, line quality, colours, faces, clothes and character count from the first frame to the last; a clean picture free of text.{chr(10) + '- SOUND: the soundtrack holds only quiet room tone and the natural sounds of the action (name them: steps, plate, paws, cloth). Voices and music are added later, so every character acts silently.' if ambient else ''}
+
+ANIMATION DIRECTION (follow it when choosing timing, poses and wording):
+{skillbook.sections(skillbook.ANIMATION, '3.', '4.', '5.', '6.', '7.')}
+
+CAMERA CRAFT:
+{skillbook.sections(skillbook.CINEMA, '2.', '3.')}
 
 Look at each first frame carefully: when it differs from the Chinese description, start from what the image really shows.
 Return JSON only: {{"prompts": {{"0": "...", "1": "..."}}}} with every shot number.'''
         content = [{'type': 'text', 'text': ask}]
         for s, x, b in zip(t['segs'], sb['shots'], images):
-            content += [{'type': 'text', 'text': f'Shot {s["i"]}: {s["duration"]} seconds. Characters: {", ".join(x["who"]) or "none"}. Opening frame: {x["frame"]} Action: {x["action"]} Camera: {x["cam"]} Spoken line shown as a subtitle: {x["line"] or "none"}'},
+            content += [{'type': 'text', 'text': f'Shot {s["i"]}: {s["duration"]} seconds. Characters: {", ".join(x["who"]) or "none"}. Opening frame: {x["frame"]} Action: {x["action"]} Camera: {x["cam"]} Spoken line: {x["line"] or "none"}. ' + self._window(cues, s['i'])},
                         {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}}]
+            if isinstance(s.get('last'), int):
+                content += [{'type': 'text', 'text': f'LAST FRAME of shot {s["i"]} (the model receives it too and must land on it): {x.get("end")}'}, {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(images[s['last']], 768)).decode()}}]
+            elif x.get('end'):
+                content += [{'type': 'text', 'text': f'Shot {s["i"]} should end like this (text only, describe it in ACTION): {x["end"]}'}]
         keys = [str(s['i']) for s in t['segs']]; turn = content; best = None
         for k in range(2):
             got = self.planner._prompts(self.planner.chat(turn, max_tokens=16000, step='导演提示词·动画'), keys)
