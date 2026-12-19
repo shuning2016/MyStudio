@@ -318,6 +318,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
 <main class="wrap">
   <div class="banner" id="offline" hidden></div>
   <div class="banner" id="loadNote" role="status" hidden></div>
+  <div class="banner" id="movedNote" role="status" hidden>你点的是旧图标，它用的旧网址记不住登录，已自动转到新网址。请删掉桌面上的旧图标，再用 Chrome 打开 <b>myvideo.fuofuo.com</b>，点右上角 ⋮ →「添加到主屏幕」。</div>
 
   <!-- 结果 -->
   <section class="card" id="resCard" hidden>
@@ -1347,6 +1348,7 @@ async function connectNow(manual){
 addEventListener('online',()=>{if(!ONLINE)connect();});
 connect();
 if(new URLSearchParams(location.search).has('demo')) loadDemo();
+if(new URLSearchParams(location.search).has('moved'))$('movedNote').hidden=false;
 const useId=new URLSearchParams(location.search).get('use');
 if(useId){history.replaceState(null,'',location.pathname);useAsset(useId);}
 </script>

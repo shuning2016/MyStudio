@@ -1,4 +1,28 @@
 {
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "mystudio-taupe.vercel.app"
+        }
+      ],
+      "destination": "https://myvideo.fuofuo.com/?moved=1",
+      "permanent": false
+    },
+    {
+      "source": "/:page(simple|studio|library).html",
+      "has": [
+        {
+          "type": "host",
+          "value": "mystudio-taupe.vercel.app"
+        }
+      ],
+      "destination": "https://myvideo.fuofuo.com/:page.html?moved=1",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/",

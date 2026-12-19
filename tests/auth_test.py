@@ -131,6 +131,11 @@ check('库连不上：有 fuofuo 登录照常进；只有自己的登录就报�
 check('两份都没有 → 去登录，并记下缺了什么', op('')[0] is None and '要重新登录' in logs()[-1])
 k = len(logs()); _auth.open_page('', ldb, 'curl/8', ask); check('爬虫、脚本不记', len(logs()) == k)
 
+# 1d 旧网址收不到 fuofuo 的登录（cookie 只发给 *.fuofuo.com）：打开页面一律转到新网址
+rd = json.load(open(os.path.join(ROOT, 'vercel.json')))['redirects']
+check('旧网址的首页和三个页面都转到 myvideo.fuofuo.com，只针对旧网址', len(rd) == 2 and all(r['destination'].startswith('https://myvideo.fuofuo.com/') and r['has'] == [{'type': 'host', 'value': 'mystudio-taupe.vercel.app'}] and not r['permanent'] for r in rd)
+      and all(p in rd[1]['source'] for p in ('simple', 'studio', 'library')))
+
 # 2 每人一套数据
 db = LocalDB(':memory:'); A, B = Owned(db, 'U1'), Owned(db, 'U2')
 class Blob:
