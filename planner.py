@@ -1,7 +1,8 @@
 """看图 + 分镜 + 配乐（只在 Mac 上运行）。
 
-账号（Shuning 2026-12-18 定）：看图、分镜、导演提示词走个人 Anthropic 密钥、直连官方接口（同学堂 ai_tutor.py）；
-配乐和生成视频走 Compass。个人账号出错就报错，绝不转回 Compass。
+账号（Shuning 2026-12-19 改）：看图、分镜、导演提示词、复核默认走 Shuning 自己的 Claude 订阅（PC_16，用量满了换 PC_26），
+做法和 MyAIS 一样：在这台 Mac 上启动官方 claude 程序（claude -p），只给 Shuning 本人用。订阅都满了就报错，不自动改用付费 API。
+配了 accounts=() 才走个人 Anthropic API 密钥（测试、或以后要换回去时）。配乐和生成视频走 Compass。
 
 流程（专业版的结论搬到简单版）：
 1. 看图：每张照片一句描述、有没有人物、横竖；全片统一的画面风格；配乐的情绪。
@@ -11,7 +12,7 @@
 
 规则：只用每家最好的模型；AI 不编造照片和用户描述里没有的家庭经历。
 """
-import base64, io, json, re, time
+import base64, io, json, os, re, subprocess, tempfile, time
 from pathlib import Path
 import requests
 
@@ -29,6 +30,12 @@ STEP_MODELS = {
 }
 CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
 ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
+# 订阅账号：Claude Code 的配置目录 → 页面上的名字（和 MyAIS 一致）。CC（公司 Enterprise 席位）不用。
+ACCOUNTS = {'pro': 'PC_16', 'pro2': 'PC_26'}
+CLAUDE_BIN = os.path.expanduser('~/.local/bin/claude')
+LIMIT_WORDS = re.compile(r'hit your (session|weekly|usage|daily)? ?limit|usage limit|rate limit|limit reached|resets? ', re.I)
+SAFE_WORDS = re.compile(r'safeguards flagged|usage policy|refus', re.I)
+LOGIN_WORDS = re.compile(r'/login|not logged in|invalid api key|authentication|oauth', re.I)
 MUSIC_MODELS = ('lyria-3-pro-preview', 'lyria-002')   # 先试 Lyria 3 Pro（2026-12-18 经 Compass 仍报参数错误）；实际由 Lyria 2 出（30 秒一段，循环）
 
 
@@ -55,6 +62,13 @@ def friendly_http(status, text):
 
 
 ACCOUNT_BAD = re.compile('余额不足|密钥无效|密钥（|用量上限')   # 账号本身的问题：换模型、重试都没用
+
+
+def _jline(l):
+    try:
+        return json.loads(l)
+    except ValueError:
+        return {}
 
 
 def friendly_claude(status, text):
@@ -165,8 +179,10 @@ def layout(main, chosen, n, duration, scenes=None):
 
 
 class Planner:
-    def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5):
+    def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5, accounts=(), run=subprocess.run):
+        """accounts：按顺序试的订阅账号（配置目录名，见 ACCOUNTS）；空就用 claude_key（个人 API 密钥）。"""
         self.claude_key, self.retry_s = claude_key, retry_s   # 个人 Anthropic 密钥；base/token 只用于配乐
+        self.accounts, self.run = tuple(accounts), run
         self.base, self.token, self.post, self.log = base, token, post, log
         self.usage = []   # 每次调用的真实用量：{step, model, in, out, usd}
 
@@ -175,7 +191,7 @@ class Planner:
             pi, po, pc = PRICES.get(model, (0, 0, 0))
             usd = (tin * pi + cache_write * pi * 1.25 + cache_read * pc + tout * po) / 1e6
         row = dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4),
-                   account='personal' if model.startswith('claude') else 'compass')
+                   account=self.used or 'personal' if model.startswith('claude') else 'compass')
         if cache_write or cache_read:
             row.update(cache_write=cache_write, cache_read=cache_read)
         self.usage.append(row)
@@ -199,10 +215,18 @@ class Planner:
                 self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
         raise PlanError('；'.join(errs)[:300])
 
+    used = ''      # 订阅模式下这次实际用的账号（PC_16 / PC_26）
     blocked = ''   # 个人 Claude 账号整体不能用时的原因（到上限、没余额、密钥失效）；恢复后自动清空
 
     def ping(self):
         """账号能不能用：发一个最小请求（不到 $0.0001，被拒时不收费）。返回 '' 或原因；网络问题不算账号问题。"""
+        if self.accounts:   # 订阅：问一个最短的问题（占用一点点订阅用量，不花钱）
+            try:
+                self._chat_cli('claude-haiku-5-5', [{'type': 'text', 'text': 'Reply with OK.'}], '检查账号', record=False)
+                self.blocked = ''
+            except PlanError as e:
+                self.blocked = str(e) if ACCOUNT_BAD.search(str(e)) else self.blocked
+            return self.blocked
         if not self.claude_key:
             return ''
         try:
@@ -215,7 +239,9 @@ class Planner:
         return self.blocked
 
     def _chat_once(self, model, content, max_tokens, step, cache_first):
-        """个人 Anthropic 密钥直连官方 /v1/messages。限流和 5xx 没有扣费，重试 2 次。"""
+        """订阅账号走 claude -p；否则个人 Anthropic 密钥直连官方 /v1/messages。限流和 5xx 没有扣费，重试 2 次。"""
+        if self.accounts:
+            return self._chat_cli(model, content, step)
         if not self.claude_key:
             raise PlanError('还没配置个人 Anthropic 密钥（.env.local 的 CLAUDE_ENV_FILE）')
         blocks = []
@@ -258,6 +284,55 @@ class Planner:
             return ''.join(c.get('text', '') for c in d['content'] if c.get('type') == 'text')
         except (ValueError, KeyError, IndexError, TypeError):
             raise PlanError('Anthropic 返回格式不对')
+
+    def _chat_cli(self, model, content, step, record=True):
+        """用 Shuning 自己的 Claude 订阅：启动官方 claude 程序（不带工具、不读设置和 MCP、不存会话、不加载 CLAUDE.md 的规则），
+        把文字和图片按 Messages 格式从标准输入传进去，取回最终回答。一个账号满了换下一个；都满了报错（不改用付费 API）。"""
+        blocks = []
+        for c in content:
+            if c['type'] == 'text':
+                blocks.append({'type': 'text', 'text': c['text']})
+            else:
+                head, data = c['image_url']['url'].split(',', 1)
+                blocks.append({'type': 'image', 'source': {'type': 'base64', 'media_type': head[5:].split(';')[0], 'data': data}})
+        msg = json.dumps({'type': 'user', 'message': {'role': 'user', 'content': blocks}}, ensure_ascii=False) + '\n'
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('ANTHROPIC_', 'CLAUDE_CODE_', 'CLAUDECODE'))}   # 别继承本机会话的网关、令牌
+        cmd = [CLAUDE_BIN, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', model,
+               '--tools', '', '--strict-mcp-config', '--setting-sources', 'project', '--no-session-persistence',
+               '--system-prompt', 'You are an assistant inside a family video tool. Follow the user message exactly and return only what it asks for.']
+        full = []
+        tries = [a for a in self.accounts for _ in (0, 1)]; again = set()   # 每个账号最多两次：安全检查偶尔误拦（2026-12-19 同一条分镜再试就过了）
+        for n, acct in enumerate(tries):
+            name = ACCOUNTS.get(acct, acct)
+            if n % 2 and acct not in again:
+                continue
+            with tempfile.TemporaryDirectory() as cwd:   # 空目录：不会读到任何项目的 CLAUDE.md
+                try:
+                    r = self.run(cmd, input=msg, capture_output=True, text=True, timeout=900, cwd=cwd,
+                                 env=dict(env, CLAUDE_CONFIG_DIR=os.path.expanduser(f'~/.claude-{acct}')))
+                except subprocess.TimeoutExpired:
+                    raise PlanError(f'Claude（{name}）15 分钟没有回答')
+                except OSError as e:
+                    raise PlanError(f'这台 Mac 上启动不了 claude 程序：{e}')
+            res = next((d for d in map(_jline, r.stdout.splitlines()) if d.get('type') == 'result'), None)
+            text = str((res or {}).get('result') or r.stderr or '没有回答')[:300]
+            if res and not res.get('is_error'):
+                if record:
+                    u = res.get('usage') or {}; self.used = name
+                    self._record(step, model, int(u.get('input_tokens') or 0) + int(u.get('cache_read_input_tokens') or 0) + int(u.get('cache_creation_input_tokens') or 0),
+                                 int(u.get('output_tokens') or 0), usd=0); self.used = ''
+                self.blocked = ''; again.discard(acct)
+                return res['result']
+            if SAFE_WORDS.search(text) and n % 2 == 0:
+                again.add(acct); self.log(f'{step} 被安全检查拦了一下，再试一次', name); continue
+            again.discard(acct)
+            if LIMIT_WORDS.search(text):
+                full.append(f'{name}（{text}）'); continue
+            if LOGIN_WORDS.search(text):
+                full.append(f'{name} 没登录'); continue
+            raise PlanError(f'Claude（{name}）出错：{text}')
+        self.blocked = f'个人 Claude 订阅都到了用量上限：{"；".join(full)}' if any('没登录' not in x for x in full) else f'个人 Claude 订阅没登录：{"、".join(full)}，在 Mac 上用 CLAUDE_CONFIG_DIR 登录一次（密钥无效）'
+        raise PlanError(self.blocked)
 
     # ---- 1 看图 ----
     def analyze(self, idea, images):

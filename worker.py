@@ -32,7 +32,7 @@ def http_bytes(u):
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
                  poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5,
-                 claude_key='', library=None, share=None, unshare=None):
+                 claude_key='', library=None, share=None, unshare=None, claude_accounts=()):
         self.share, self.unshare = share, unshare   # 把原片临时传到公网给 Seedance 编辑用
         self.library = library   # maclib.MacLibrary：取素材库里的照片、音乐、skill
         self.retry_s = retry_s
@@ -42,7 +42,7 @@ class Worker:
         self.submit, self.check = submit, check
         self.poll_s, self.check_s, self.log = poll_s, check_s, log
         self.active = set(); self.lock = threading.Lock(); self.last_beat = 0
-        self.planner = planner or Planner(base, token, log=log, claude_key=claude_key)
+        self.planner = planner or Planner(base, token, log=log, claude_key=claude_key, accounts=claude_accounts)
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
@@ -480,14 +480,14 @@ class Worker:
             time.sleep(self.poll_s)
 
 
-def from_env(env, base, token, outdir, log=print, claude_key='', library=None):
+def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=()):
     """server.py 用：配置齐全才返回 Worker。"""
     from _mvqueue import turso_from_env, Blob
     db = turso_from_env(env)
     bt = env.get('BLOB_READ_WRITE_TOKEN')
     if not (db and bt and base and token):
         return None
-    return Worker(db, Blob(bt), base, token, outdir, log=log, claude_key=claude_key, library=library)
+    return Worker(db, Blob(bt), base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts)
 
 
 if __name__ == '__main__':

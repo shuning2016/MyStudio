@@ -63,6 +63,8 @@ def _claude_key():
 
 
 CLAUDE_KEY = _claude_key()
+# 默认用 Shuning 自己的 Claude 订阅（PC_16 满了换 PC_26，见 planner.ACCOUNTS）；.env.local 里写 MYSTUDIO_CLAUDE=api 才改回个人 API 密钥
+CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,pro2').split(',') if x.strip())
 RELAY_ENV = _relay_env()
 if _ENV.get('INTERNAL_HOST_SUFFIXES'):
     os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])
@@ -307,20 +309,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', '8790'))
-    import worker
+    import worker, planner
     threading.Thread(target=LIBRARY.loop, daemon=True).start()
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
-        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, library=LIBRARY, http_get=local_get,
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, library=LIBRARY, http_get=local_get,
                            share=(share_with(RELAY_BLOB) if RELAY_BLOB else None), unshare=lambda u: RELAY_BLOB and RELAY_BLOB.delete([u]), poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
-        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, library=LIBRARY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
+        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, library=LIBRARY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
             threading.Thread(target=w.loop, daemon=True).start()
             print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)
         else:
             print('取件员未启动：缺少 Turso / Blob 配置', flush=True)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    print(f'MyAIS Studio: http://127.0.0.1:{port}/  （单次上限 ${MAX_JOB_USD}；Compass {"已配置" if TOKEN and BASE else "未配置，只能预览"}；个人 Claude 密钥 {"已配置" if CLAUDE_KEY else "未配置，不能写分镜"}）', flush=True)
+    print(f'MyAIS Studio: http://127.0.0.1:{port}/  （单次上限 ${MAX_JOB_USD}；Compass {"已配置" if TOKEN and BASE else "未配置，只能预览"}；Claude {"用订阅 " + "、".join(planner.ACCOUNTS.get(a, a) for a in CLAUDE_ACCOUNTS) if CLAUDE_ACCOUNTS else "用个人 API 密钥" if CLAUDE_KEY else "未配置，不能写分镜"}）', flush=True)
     srv.serve_forever()
