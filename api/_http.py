@@ -2,12 +2,14 @@
 import json
 
 
-def send(h, code, obj):
+def send(h, code, obj, headers=()):
     b = json.dumps(obj, ensure_ascii=False).encode()
     h.send_response(code)
     h.send_header('Content-Type', 'application/json; charset=utf-8')
     h.send_header('Cache-Control', 'no-store')
     h.send_header('Content-Length', str(len(b)))
+    for k, v in headers:
+        h.send_header(k, v)
     h.end_headers()
     h.wfile.write(b)
 

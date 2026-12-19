@@ -6,6 +6,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 os.environ.update(TURSO_DATABASE_URL='x', TURSO_AUTH_TOKEN='x', BLOB_READ_WRITE_TOKEN='vercel_blob_rw_store_x')
 import _auth, _redo, _core                       # noqa: E402
 import _library as lib                           # noqa: E402
+import _login, _mvqueue                          # noqa: E402
 from _mvqueue import LocalDB                     # noqa: E402
 from _owner import Owned, migrate                # noqa: E402
 from job import read_job                         # noqa: E402
@@ -23,6 +24,8 @@ def err(fn):
     except Exception as e:
         return f'{type(e).__name__}: {e}'
 
+
+LOGIN_DB = LocalDB(':memory:'); _mvqueue.turso_from_env = lambda *a: LOGIN_DB
 
 # 1 登录
 C = '__Secure-authjs.session-token'
@@ -80,19 +83,53 @@ try:
     class TH(_tools.handler):
         def __init__(self, cookie): self.headers = {'Cookie': cookie}
     out = []
-    real_send, real_user_of = _tools.send, _tools.user_of
-    _tools.send = lambda h, code, body: out.append((code, body))
+    real_send, real_user_of = _tools.send, _auth.user_of
+    _tools.send = lambda h, code, body, headers=(): out.append((code, body))
     try:
-        _tools.user_of = lambda c: (_ for _ in ()).throw(RuntimeError('down'))
+        _auth.user_of = lambda c, a=None: (_ for _ in ()).throw(RuntimeError('down'))
         TH(f'{C}=tok').do_GET()
         check('/api/tools 核对出错 → 503，不返回 login（页面不会跳去输密码）', out[-1][0] == 503 and out[-1][1].get('mode') != 'login')
-        _tools.user_of = lambda c: None
+        _auth.user_of = lambda c, a=None: None
         TH('').do_GET()
         check('/api/tools 真没登录 → mode=login', out[-1][0] == 200 and out[-1][1]['mode'] == 'login' and not out[-1][1]['denied'])
     finally:
-        _tools.send, _tools.user_of = real_send, real_user_of
+        _tools.send, _auth.user_of = real_send, real_user_of
 finally:
     _rq.get, _auth.time.sleep = real_get, real_sleep
+
+# 1c MyStudio 自己记住登录：fuofuo 的 cookie 丢了也不用再输密码
+UA = 'Mozilla/5.0 (Linux; Android 10; K) Chrome/159'
+ldb = LocalDB(':memory:'); SHUN, KE, DAD = (f'{C}=tok-{x}' for x in ('shun', 'ke', 'dad'))
+def op(cookie, ask=ask, db=ldb): _auth._cache.clear(); _login._cache.clear(); return _auth.open_page(cookie, db, UA, ask)
+def down(c): raise RuntimeError('fuofuo down')
+def jar(heads): return heads[0][1].split(';')[0]
+count = lambda t: ldb.q(f'SELECT COUNT(*) n FROM {t}')[0][0]['n']
+logs = lambda: [r['info'] for r in ldb.q('SELECT info FROM MyVideoLoginLog ORDER BY at')[0]]
+u, hs = op(SHUN); mine = jar(hs); attrs = hs[0][1]
+check('fuofuo 认出后发自己的登录：只给本站、脚本读不到、存 400 天', u['id'] == 'U1' and mine.startswith('__Host-mystudio-login=') and all(x in attrs for x in ('Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax', 'Max-Age=34560000')) and 'Domain' not in attrs, attrs)
+check('库里只存哈希，不存能直接用的登录', mine.split('=', 1)[1] not in str(ldb.q('SELECT * FROM MyVideoLogin')[0]) and count('MyVideoLogin') == 1)
+u, hs = op(mine)
+check('fuofuo 的 cookie 丢了：照样进，续期，并记下一笔', u['id'] == 'U1' and jar(hs) == mine and count('MyVideoLogin') == 1 and '登录丢了' in logs()[-1] and 'fuofuo cookie 没有' in logs()[-1], logs())
+check('fuofuo 说 cookie 无效 / 连不上：照样进', op(f'{C}=bad; {mine}')[0]['id'] == 'U1' and op(f'{SHUN}; {mine}', down)[0]['id'] == 'U1')
+n = []; _auth.who(mine, ldb, lambda c: n.append(c)); check('平时的接口认自己的登录，不再去问 fuofuo', _auth.who(f'{SHUN}; {mine}', ldb, lambda c: n.append(c))['id'] == 'U1' and n == [])
+u, hs = op(f'{SHUN}; {mine}'); check('两份都在：沿用同一份，不越发越多', jar(hs) == mine and count('MyVideoLogin') == 1)
+u, hs = op(f'{KE}; {mine}'); kes = jar(hs)
+check('同一台设备换人登录 fuofuo：跟着换，旧的作废', u['id'] == 'U2' and kes != mine and op(mine)[0] is None and op(kes)[0]['id'] == 'U2')
+u, hs = op(f'fuofuo_out=1; {kes}')
+check('在 fuofuo 点了退出：一起退出，清掉 cookie', u is None and 'Max-Age=0' in hs[0][1] and count('MyVideoLogin') == 0 and op(kes)[0] is None)
+mine = jar(op(SHUN)[1]); _auth._cache.clear(); _login._cache.clear()
+check('退出记号在、接口也立刻不认；重新登录 fuofuo 就又认', _auth.who(f'fuofuo_out=1; {mine}', ldb, ask) is None and _auth.who(f'fuofuo_out=1; {SHUN}; {mine}', ldb, ask)['id'] == 'U1')
+check('退出记号在、但 fuofuo 正好连不上：不误删登录', op(f'fuofuo_out=1; {SHUN}; {mine}', down)[0]['id'] == 'U1' and op(mine)[0]['id'] == 'U1')
+u, hs = op(f'{DAD}; {mine}'); check('换成不是家人的账号：不给用，旧登录作废', u['role'] == 'health' and op(mine)[0] is None)
+check('乱写、伪造的 cookie 不认', all(op(f'__Host-mystudio-login={x}')[0] is None for x in ('', 'x', 'A' * 43, "' OR 1=1 --")))
+mine = jar(op(SHUN)[1]); ldb.q('UPDATE MyVideoLogin SET seen=?', [time.time() - 399 * 86400]); a = op(mine)[0]
+fresh = float(ldb.q('SELECT seen FROM MyVideoLogin')[0][0]['seen']); ldb.q('UPDATE MyVideoLogin SET seen=?', [time.time() - 401 * 86400])
+check('399 天没用仍认得并续期；401 天才过期', a and time.time() - fresh < 5 and op(mine)[0] is None)
+class Bad:
+    def q(self, *a): raise RuntimeError('db down')
+check('库连不上：有 fuofuo 登录照常进；只有自己的登录就报错重试，不送去输密码', op(SHUN, ask, Bad())[0]['id'] == 'U1' and 'db down' in err(lambda: op(mine, ask, Bad())) and 'db down' in err(lambda: _auth.who(mine, Bad(), ask)))
+check('两份都没有 → 去登录，并记下缺了什么', op('')[0] is None and '要重新登录' in logs()[-1])
+k = len(logs()); _auth.open_page('', ldb, 'curl/8', ask); check('爬虫、脚本不记', len(logs()) == k)
 
 # 2 每人一套数据
 db = LocalDB(':memory:'); A, B = Owned(db, 'U1'), Owned(db, 'U2')

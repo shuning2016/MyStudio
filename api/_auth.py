@@ -4,6 +4,7 @@
 fuofuo.com 的登录 cookie 设在 .fuofuo.com 上，浏览器访问 myvideo.fuofuo.com 时会带过来；
 这里拿它去问 fuofuo.com 自己的 /api/auth/session（和 FamilyBalance 网关同一做法，不需要 Fuofuo 的密钥）。
 只有家人（admin / member）能用；其他角色（如只能用健康 app 的账号）拒绝。
+认出来之后另发一份 MyStudio 自己的登录（见 _login.py），fuofuo 的 cookie 丢了也不用重新输密码。
 """
 import hashlib, os, time
 
@@ -69,12 +70,69 @@ def has_full_access(role):
     return role in ('', None) or role in FULL_ACCESS   # 早期会话没有 role，那时只有家人有账号
 
 
+def who(header, db, ask=None):
+    """平时的接口用：先认自己发的登录（不用每次去问 fuofuo），没有再问 fuofuo。核对不了就抛错，不当成没登录。"""
+    import _login
+    err = None
+    if not _login.signed_out(header):
+        try:
+            own = _login.find(db, header)
+            if own:
+                return own
+        except Exception as e:
+            err = e
+    u = user_of(header, ask)
+    if not u and err:
+        raise err
+    return u
+
+
+def open_page(header, db, ua='', ask=None):
+    """打开页面时核对登录，以 fuofuo 为准，顺便发 / 续自己的登录。返回 (用户或 None, 要下发的头)。核对不了就抛错。"""
+    import _login
+    own = own_err = fu = fu_err = None
+    try:
+        own = _login.find(db, header, fresh=True)
+    except Exception as e:
+        own_err = e
+    try:
+        fu = user_of(header, ask or (lambda c: _ask(c, 1 if own else 3)))   # 自己有登录时不必反复等 fuofuo
+    except Exception as e:
+        fu_err = e
+    quiet = lambda f: _try(f)
+    if fu:
+        if has_full_access(fu['role']):
+            h = quiet(lambda: _login.keep(db, header, fu, ua))
+        else:
+            h = quiet(lambda: _login.drop(db, header)) if own else None
+        return fu, [h] if h else []
+    if own and not (_login.signed_out(header) and not fu_err):
+        if not fu_err:
+            _login.note(db, header, 'fuofuo 的登录丢了，用自己的登录进来', ua)
+        h = quiet(lambda: _login.renew(db, header, own))
+        return own, [h] if h else []
+    if fu_err or (own_err and _login.cookie_of(header, _login.COOKIE) and not _login.signed_out(header)):
+        raise fu_err or own_err
+    _login.note(db, header, '要重新登录', ua)
+    h = quiet(lambda: _login.drop(db, header)) if own else None
+    return None, [h] if h else []
+
+
+def _try(f):
+    """发登录、续期失败不影响这次使用。"""
+    try:
+        return f()
+    except Exception:
+        return None
+
+
 def require(h, send):
     """接口入口：通过返回用户，不通过已经回了错误、返回 None。"""
     if not configured():
         send(h, 403, {'error': '云端还没配置队列'}); return None
     try:
-        u = user_of(h.headers.get('Cookie', ''))
+        from _mvqueue import turso_from_env
+        u = who(h.headers.get('Cookie', ''), turso_from_env())
     except Exception:
         send(h, 503, {'error': '暂时连不上 fuofuo.com 核对登录，请稍后再试'}); return None
     if not u:

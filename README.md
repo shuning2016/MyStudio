@@ -125,6 +125,9 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - 用 fuofuo.com 的账号，不再用家庭口令。fuofuo 的登录 cookie 设在 `.fuofuo.com`，`myvideo.fuofuo.com` 收得到；
   `api/_auth.py` 拿它去问 `https://fuofuo.com/api/auth/session`（同 FamilyBalance 网关的做法，不需要 Fuofuo 的密钥），结果缓存 60 秒。
 - 只有家人（admin / member）能用；没登录的页面由 `pwa.js` 跳到 `fuofuo.com/login?callbackUrl=…`，登录完回来。
+- **MyStudio 自己记住登录**（`api/_login.py`，2026-12-19）：fuofuo 认出本人后另发一份只给本站的登录（`__Host-mystudio-login`，HttpOnly，每次打开续 400 天，库里 `MyVideoLogin` 只存哈希）。之后 fuofuo 的 cookie 丢了、或 fuofuo 连不上都照样能进。
+  打开页面（`/api/tools`）以 fuofuo 为准：换了账号就跟着换；在 fuofuo 点「退出」会留下 `fuofuo_out` 记号，这里一起退出；不是家人就拒绝。其他接口先认自己的登录，不必每次去问 fuofuo。
+  要让某人立刻退出：删掉 `MyVideoLogin` 里他的行。有人说「又要登录」时查 `MyVideoLoginLog`（缺了哪份登录、什么浏览器，留 60 天）。
 - 核对登录出错（fuofuo.com 超时 / 5xx）不算没登录：`_auth._ask` 重试 3 次，还不行 `/api/tools` 回 503，页面自己重试，不送去输密码。
   已登录的人被送到 `fuofuo.com/login` 时，fuofuo 会直接跳回来，不显示密码框。
 - 没登录时 `pwa.js` 先盖「请先登录」卡片再跳转，任何情况都不会停在空白的新视频页；每次打开顺便请求一次 fuofuo 的 session 接口，把登录续 30 天。

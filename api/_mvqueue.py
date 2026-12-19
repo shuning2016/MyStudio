@@ -1,18 +1,18 @@
 """任务队列（方案 B2）：手机提交 → Vercel 写队列 → Mac 取任务交给 Compass → 结果写回。
-- 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（素材库另有 MyVideoFolder / MyVideoAsset；只碰这四张表，全部参数化）。
+- 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（素材库另有 MyVideoFolder / MyVideoAsset，登录另有 MyVideoLogin / MyVideoLoginLog；只碰这六张表，全部参数化）。
 - 照片：Vercel Blob（随机文件名，Mac 取走后立即删除，1 天自动过期兜底）。
 - Veo 等只能内网打开的视频：Mac 转存到 Blob（随机文件名，7 天自动过期）。
 """
 import json, os, re, time
 import requests
 
-TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset')
+TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset', 'MyVideoLogin', 'MyVideoLoginLog')
 BLOB_API = 'https://vercel.com/api/blob'
 
 
 # ---------------- Turso（HTTP pipeline） ----------------
 def check_tables(sql):
-    """只允许访问 MyVideo 开头的四张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
+    """只允许访问 MyVideo 开头的六张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
     names = [n for n in re.findall(r'\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)', sql, re.I)
              if n.upper() not in ('SET', 'SELECT')]
     if not names or any(n not in TABLES for n in names):
@@ -107,7 +107,9 @@ class Blob:
 # ---------------- 本机版：同一套队列代码，存储换成本地 SQLite + 本地文件 ----------------
 SCHEMA = ["CREATE TABLE IF NOT EXISTS MyVideoJob (id TEXT PRIMARY KEY, created REAL NOT NULL, updated REAL NOT NULL, status TEXT NOT NULL, "
           "prompt TEXT NOT NULL, params TEXT NOT NULL, tasks TEXT NOT NULL, request_url TEXT, error TEXT)",
-          "CREATE TABLE IF NOT EXISTS MyVideoWorker (id TEXT PRIMARY KEY, heartbeat REAL NOT NULL, info TEXT)"]
+          "CREATE TABLE IF NOT EXISTS MyVideoWorker (id TEXT PRIMARY KEY, heartbeat REAL NOT NULL, info TEXT)",
+          "CREATE TABLE IF NOT EXISTS MyVideoLogin (id TEXT PRIMARY KEY, owner TEXT NOT NULL, username TEXT, name TEXT, role TEXT, created REAL NOT NULL, seen REAL NOT NULL, ua TEXT)",
+          "CREATE TABLE IF NOT EXISTS MyVideoLoginLog (at REAL NOT NULL, info TEXT NOT NULL, ua TEXT)"]
 
 
 class LocalDB:
