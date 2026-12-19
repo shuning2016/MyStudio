@@ -55,3 +55,33 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   addEventListener('pageshow', (e) => { if (e.persisted) recheck(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) recheck(); });
 })();
+
+// 安装到桌面：Chrome 自己弹不弹安装提示由它决定（点过一次「×」会好几个月不再弹，已装过也不弹），
+// 所以只要 Chrome 说「这台手机能装」，就在页面底部放一个自己的安装按钮。已经从桌面图标打开、或点了「以后再说」（14 天）就不显示。
+(() => {
+  const KEY = 'mv.installLater';
+  const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let later = 0; try { later = +localStorage.getItem(KEY) || 0; } catch (e) {}
+  let ask = null;
+  const bar = () => document.getElementById('installBar');
+  const hide = () => bar()?.remove();
+  addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); ask = e;
+    if (standalone() || Date.now() - later < 14 * 86400e3 || bar()) return;
+    const d = document.createElement('div');
+    d.id = 'installBar'; d.setAttribute('role', 'region'); d.setAttribute('aria-label', '安装到桌面');
+    d.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:9000;max-width:480px;margin:0 auto;box-sizing:border-box;display:flex;align-items:center;gap:10px;background:#FDFCF8;border:2px solid #DCE8DE;border-top:4px solid #E14B2A;border-radius:20px;box-shadow:0 2px 10px rgba(42,54,70,.12);padding:10px 12px;color:#2A3646;font-family:"Nunito","Noto Sans SC",sans-serif';
+    d.innerHTML = `<img src="/icons/icon-192.png" alt="" width="36" height="36" style="border-radius:10px;flex:none">
+      <div style="flex:1;min-width:0;font-size:14px;line-height:1.35"><b style="font-family:'Fredoka','Nunito','Noto Sans SC',sans-serif;font-weight:600">装到桌面</b><br><span style="color:#55647A">以后点图标直接打开</span></div>
+      <button type="button" data-i style="flex:none;min-height:40px;padding:0 16px;border:0;border-radius:999px;background:#E14B2A;color:#fff;box-shadow:0 3px 0 #B23319;font:600 15px 'Fredoka','Nunito','Noto Sans SC',sans-serif;cursor:pointer">安装</button>
+      <button type="button" data-x aria-label="以后再说" style="flex:none;width:32px;height:32px;border:0;border-radius:999px;background:transparent;color:#6E7E93;font-size:20px;cursor:pointer">×</button>`;
+    document.body.appendChild(d);
+    d.querySelector('[data-i]').onclick = async () => {
+      if (!ask) return hide();
+      ask.prompt(); const r = await ask.userChoice.catch(() => ({})); ask = null; hide();
+      if (r.outcome !== 'accepted') try { localStorage.setItem(KEY, Date.now()); } catch (e) {}
+    };
+    d.querySelector('[data-x]').onclick = () => { hide(); try { localStorage.setItem(KEY, Date.now()); } catch (e) {} };
+  });
+  addEventListener('appinstalled', hide);
+})();
