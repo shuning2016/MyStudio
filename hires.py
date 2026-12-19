@@ -7,7 +7,7 @@
 import time
 from pathlib import Path
 
-from pipeline import _run, probe, stitch
+from pipeline import _run, cut_seams, probe, stitch
 
 UP_TIMEOUT_S = 4 * 3600   # 专业放大很慢：2 秒的片子实测 3 分钟
 OPEN = ('queued', 'running')
@@ -52,7 +52,7 @@ def _one(r, job, t, h, save):
             _run(['-i', files[0], *(['-i', str(src), '-map', '0:v', '-map', '1:a'] if sound else ['-map', '0:v', '-an']),
                   '-c', 'copy', '-movflags', '+faststart', str(tmp)])
         else:
-            stitch(files, tmp, audio=t.get('audio', False))
+            stitch(files, tmp, audio=t.get('audio', False), cuts=cut_seams(t['segs']))
             if t.get('music') == 'ok':
                 r.add_music(job, t, tmp, tmp2)
         tmp.replace(out)

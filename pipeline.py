@@ -139,23 +139,35 @@ def frames_every(path, fps=4, edge=1024, most=90):
         return [(round((i + .5) / fps, 2), f.read_bytes()) for i, f in enumerate(fs) if (i + .5) / fps <= dur]
 
 
-def stitch(paths, out, audio=True, smooth=True):
+def cut_seams(segs):
+    """每个接缝是不是真的换镜头：后一段从一张照片重新开始、而前一段没有落在这张照片上（Muse 换场面）。
+    真换镜头要干净硬切：两段画面不同，溶接会叠出残影（2026-12-19 富士山渔港：叠出两座富士山）。"""
+    isk = lambda k: isinstance(k, int) and not isinstance(k, bool)
+    return [isk(b.get('first')) and a.get('last') != b['first'] for a, b in zip(segs, segs[1:])]
+
+
+def stitch(paths, out, audio=True, smooth=True, cuts=None):
     """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。
-    smooth：多段时按 seam_plan 修接缝（剪停住的帧、补亮度差、0.25 秒极短溶接）；量不出来就退回直接拼。"""
+    smooth：多段时按 seam_plan 修接缝（剪停住的帧、补亮度差、0.25 秒极短溶接）；量不出来就退回直接拼。
+    cuts：每个接缝是否真换镜头（cut_seams）；真换镜头的接缝硬切、不补亮度。"""
     if smooth and len(paths) > 1:
         try:
-            return _stitch_smooth(paths, out, audio)
+            return _stitch_smooth(paths, out, audio, cuts)
         except Exception:
             pass
     return _stitch_plain(paths, out, audio)
 
 
-def _stitch_smooth(paths, out, audio):
+def _stitch_smooth(paths, out, audio, cuts=None):
     infos = [probe(p) for p in paths]
     W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
     fps = infos[0]['fps']
     use_audio = audio and all(i['audio'] for i in infos)
     plan = seam_plan(paths, fps)
+    cuts = list(cuts or []) + [False] * len(paths)
+    for i in range(1, len(paths)):
+        if cuts[i - 1]:
+            plan[i]['gain'] = 0.0   # 两个不同的镜头，不用对齐亮度
     x = min(XFADE, *(s['dur'] * 0.3 for s in plan))
     args, fl = [], []
     for i, (p, s) in enumerate(zip(paths, plan)):
@@ -166,12 +178,19 @@ def _stitch_smooth(paths, out, audio):
                   f'setsar=1,fps={fps},format=yuv420p,trim=start={st:.4f}:end={en:.4f},setpts=PTS-STARTPTS{eq},settb=AVTB[v{i}]')
         if use_audio:
             fl.append(f'[{i}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=start={st:.4f}:end={en:.4f},asetpts=PTS-STARTPTS[a{i}]')
-    v, a, off = '[v0]', '[a0]', 0.0
+    v, a, off = '[v0]', '[a0]', plan[0]['dur']   # off：已拼好部分的长度
     for i in range(1, len(paths)):
-        off += plan[i - 1]['dur'] - x
-        fl.append(f'{v}[v{i}]xfade=transition=fade:duration={x:.4f}:offset={off:.4f}[x{i}]'); v = f'[x{i}]'
+        if cuts[i - 1]:
+            fl.append(f'{v}[v{i}]concat=n=2:v=1:a=0[x{i}]'); off += plan[i]['dur']
+            if use_audio:
+                fl.append(f'{a}[a{i}]concat=n=2:v=0:a=1[y{i}]')
+        else:
+            fl.append(f'{v}[v{i}]xfade=transition=fade:duration={x:.4f}:offset={off - x:.4f}[x{i}]'); off += plan[i]['dur'] - x
+            if use_audio:
+                fl.append(f'{a}[a{i}]acrossfade=d={x:.4f}[y{i}]')
+        v = f'[x{i}]'
         if use_audio:
-            fl.append(f'{a}[a{i}]acrossfade=d={x:.4f}[y{i}]'); a = f'[y{i}]'
+            a = f'[y{i}]'
     maps = ['-map', v] + (['-map', a, '-c:a', 'aac', '-b:a', '192k'] if use_audio else ['-an'])
     _run([*args, '-filter_complex', ';'.join(fl), *maps, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
           '-movflags', '+faststart', str(out)])
@@ -448,7 +467,7 @@ class Pipeline:
                 pass   # 上次已拼好、分段文件已清理：直接用成片
             elif len(segs) > 1:
                 t['status'] = 'stitching'
-                stitch([s['local'] for s in segs], tmp, audio=t.get('audio', True))
+                stitch([s['local'] for s in segs], tmp, audio=t.get('audio', True), cuts=cut_seams(segs))
                 tmp.replace(final)
                 # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:

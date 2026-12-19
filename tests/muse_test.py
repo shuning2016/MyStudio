@@ -1,6 +1,6 @@
 """Muse Video 2：只收首帧、只有 720p。规划、提交内容、分段生成、重做都按这个来。假服务，不花钱。
 运行：python3 tests/muse_test.py"""
-import os, sys, types
+import os, sys, types, tempfile
 from pathlib import Path
 from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -106,6 +106,18 @@ try:
 except Exception:
     pass
 check('导演提示词里写明是一个连续镜头、不切', seen2 and 'ONE CONTINUOUS TAKE covering images 1–6' in seen2[0] and 'No cut' in seen2[0])
+
+# 4c 换场面的接缝硬切，连着的接缝才溶接（溶接两个不同画面会叠出残影）
+from pipeline import cut_seams, stitch, frames_every
+check('哪些接缝是真换镜头', cut_seams([dict(first=0, last=None), dict(first=2, last=None), dict(first='prev', last=None)]) == [True, False]
+      and cut_seams([dict(first=0, last=1), dict(first=1, last=2)]) == [False])
+td = Path(tempfile.mkdtemp()); a, b = td / 'a.mp4', td / 'b.mp4'
+for f, c in ((a, 'red'), (b, 'blue')):
+    __import__('subprocess').run([pt.ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=c={c}:s=160x120:d=2:r=24', '-f', 'lavfi', '-i', 'sine=d=2', '-shortest', '-pix_fmt', 'yuv420p', str(f)], check=True)
+hard, soft = td / 'h.mp4', td / 's.mp4'
+stitch([a, b], hard, cuts=[True]); stitch([a, b], soft, cuts=[False])
+dh, ds = pt.probe(hard)['dur'], pt.probe(soft)['dur']
+check('硬切不重叠：比溶接正好多 0.25 秒', abs(dh - ds - .25) < .06, (dh, ds))
 
 # 5 分镜和提示词
 segs, keys, desc = planner.layout('kling', ['kling', 'muse'], 3, 15)

@@ -14,7 +14,7 @@ from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC, locks_end
 import _framing
 import skillbook
-from pipeline import frame_at, framed, last_frame, mix_music, probe, stitch
+from pipeline import cut_seams, frame_at, framed, last_frame, mix_music, probe, stitch
 
 SEG_TIMEOUT_S = 90 * 60
 ERROR_TIMEOUT_S = 24 * 3600
@@ -304,7 +304,7 @@ class Redo:
         jid = job['id']; final = Path(t.get('local') or self.out / f'{jid}_{t["tool"]}_{t.get("n", 1)}.mp4')
         tmp = final.with_name(final.stem + '_redo.mp4'); tmp2 = final.with_name(final.stem + '_redo2.mp4')
         try:
-            stitch([picked(s)['local'] for s in t['segs']], tmp, audio=t.get('audio', False))
+            stitch([picked(s)['local'] for s in t['segs']], tmp, audio=t.get('audio', False), cuts=cut_seams(t['segs']))
             if t.get('music') == 'ok':
                 self.add_music(job, t, tmp, tmp2)
             tmp.replace(final)
