@@ -73,7 +73,7 @@ check('没登录：告诉怎么登录', '没登录' in e and 'CLAUDE_CONFIG_DIR'
 
 r = Run(pro='badmodel'); p = Planner('b', 't', accounts=('pro', 'pro2'), run=r, log=lambda *a: None)
 p.chat([{'type': 'text', 'text': 'x'}], step='写分镜')
-check('Fable 用不了：改用 Opus，不降到 Sonnet', [x['model'] for x in r.calls] == ['claude-fable-5-2', 'claude-opus-5-5'])
+check('写分镜用 Opus 5.5（Shuning 12-19 定）', [x['model'] for x in r.calls] == ['claude-opus-5-5'])
 
 r = Run(pro='flag'); p = Planner('b', 't', accounts=('pro', 'pro2'), run=r, log=lambda *a: None)
 p.chat([{'type': 'text', 'text': 'x'}], step='导演提示词')

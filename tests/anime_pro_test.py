@@ -59,6 +59,15 @@ with tempfile.TemporaryDirectory() as td:
     vid0 = Path(td) / 'v.mp4'; vid0.write_bytes(T.sample_mp4(5, True, '640x360'))
     out = Path(td) / 'o.wav'; got = sound.mix(vid0, cues[:1], [0], 5, out, td)
     check('混出来的声音和视频一样长', got and abs(sound.probe_audio(out) - 5) < .2)
+    # 台词要明显盖过音乐（2026-12-19 样片：台词只比音乐高 2–5 LU，手机上听不清）
+    import subprocess as sp
+    bed = Path(td) / 'bed.mp4'; sp.run([T.ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=320x240:d=8', '-f', 'lavfi', '-i', 'anoisesrc=d=8:c=pink:a=0.3', '-shortest', '-c:v', 'libx264', '-c:a', 'aac', str(bed)], check=True)
+    loud = lambda f, a, b: sound.lufs(sp.run([T.ffmpeg_bin(), '-v', 'error', '-y', '-ss', str(a), '-t', str(b - a), '-i', str(f), str(Path(td) / f'cut{a}.wav')]) and Path(td) / f'cut{a}.wav')
+    q = [dict(voice=[dict(f=cues[0]['voice'][0]['f'], at=1.0, dur=1.2, text='x')], sfx=[])]
+    out2 = sound.mix(bed, q, [0], 8, Path(td) / 'm.wav', td)
+    sp_l, bg_l = loud(out2, 1.1, 2.1), loud(out2, 4, 7.5)
+    check('台词比音乐至少高 8 LU，台词在 -14 左右', sp_l - bg_l >= 8 and abs(sp_l + 14) <= 2.5, f'台词 {sp_l} / 音乐 {bg_l}')
+    check('说话时音乐让开的表达式', sound.duck_expr([]) == '1' and 'max(' in sound.duck_expr([(1, 2), (5, 6)]))
     check('合成的 9 种音效都能做出来', all(S.effect(k, td, {}).is_file() for k in sound.SYNTH))
 
 # 结束画面、动态样片、试拍（真流程）

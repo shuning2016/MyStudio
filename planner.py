@@ -24,7 +24,7 @@ from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_word
 # 每一步用哪个模型（Shuning 2026-12-18 定：只有写分镜这一步用旗舰，其他按任务难度选）
 STEP_MODELS = {
     '看图': ['claude-sonnet-5-5', 'claude-opus-5-5'],        # 感知类，Sonnet 视觉够用；失败时升到 Opus
-    '写分镜': ['claude-fable-5-2', 'claude-opus-5-5'],       # 创意核心、决定废片率，用旗舰；Fable 不可用时 Opus 顶替，不降 Sonnet
+    '写分镜': ['claude-opus-5-5'],                           # Shuning 2026-12-19 定：分镜用 Opus 5.5（原来是 Fable 5.2 优先）
     '成片复核': ['claude-opus-5-5'],                          # 看抽帧挑毛病（脸、手指、接缝），Shuning 2026-12-18 选 Opus
     '导演提示词': ['claude-opus-5-5'],                        # 按 skill 做规范转换（含修正轮），Opus 足够，不升 Fable
 }

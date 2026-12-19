@@ -150,24 +150,55 @@ def bus(items, dur, out):
     return out
 
 
+VOICE_LUFS, BED_LU, DUCK_DB, FINAL_LUFS = -16, -8, -10, -14   # 混音时台词 -16；音乐比台词低 8；说话时再让开 10；最后台词拉到 -14（手机标准）
+
+
+def lufs(path):
+    """整段的响度（LUFS）；静音返回 None。"""
+    r = _run(['-i', str(path), '-af', 'ebur128', '-f', 'null', '-'], timeout=300)
+    m = re.findall(r'I:\s+(-?[\d.]+) LUFS', r.stderr or '')
+    v = float(m[-1]) if m else None
+    return v if v is not None and v > -70 else None
+
+
+def duck_expr(wins, depth_db=DUCK_DB, up=.15, down=.35):
+    """说话的时间段 [(开始, 结束)] → 音乐音量表达式：每段前 up 秒开始降，后 down 秒回来。"""
+    g = 10 ** (depth_db / 20)
+    if not wins:
+        return '1'
+    ramp = lambda a, b: f"min(clip((t-{a - up:.3f})/{up},0,1),clip(({b + down:.3f}-t)/{down},0,1))"
+    m = ramp(*wins[0])
+    for a, b in wins[1:]:
+        m = f'max({m},{ramp(a, b)})'
+    return f'1-{1 - g:.4f}*{m}'
+
+
 def mix(program, cues, edges, dur, out, td):
-    """program：成片原来的声音（音乐 + 环境声），没有就是 None。台词响起时音乐自动让开。没有任何声音返回 None。"""
-    v = [(x['f'], a + x['at']) for q, a in zip(cues, edges) for x in q['voice'] if Path(x['f']).is_file()]
+    """program：成片原来的声音（音乐 + 环境声），没有就是 None。
+    台词统一到 -16 LUFS 并加一点清晰度；音乐压在台词下面 8 LU，说话时按台词的确切时间再让开 10 dB；最后台词定在 -14 LUFS，峰值限制在约 -2 dB。
+    2026-12-19《饼干失踪案》样片实测：原来台词只比音乐高 2–5 LU、整片 -19.5 LUFS，手机上听不清。没有任何声音返回 None。"""
+    v = [(x['f'], a + x['at'], a + x['at'] + x.get('dur', 1.5)) for q, a in zip(cues, edges) for x in q['voice'] if Path(x['f']).is_file()]
     s = [(x['f'], a + x['at']) for q, a in zip(cues, edges) for x in q['sfx'] if Path(x['f']).is_file()]
     if not v and not s:
         return None
     td = Path(td); args, fl, lay = [], [], []; n = 0
     if program:
-        args += ['-i', str(program)]; fl.append(f'[0:a]aresample={R},aformat=channel_layouts=stereo,volume=0.62[p]'); lay = ['[p]']; n = 1
+        p_l = lufs(program)
+        gain = (VOICE_LUFS + BED_LU - p_l) if p_l is not None else 0
+        args += ['-i', str(program)]
+        fl.append(f"[0:a]aresample={R},aformat=channel_layouts=stereo,volume={gain:.2f}dB,volume='{duck_expr([(a, b) for _, a, b in v])}':eval=frame[p]"); lay = ['[p]']; n = 1
     if v:
-        bus(v, dur, td / 'v.wav'); args += ['-i', str(td / 'v.wav')]
-        if program:
-            fl.append(f'[{n}:a]asplit=2[k][v];[p][k]sidechaincompress=threshold=0.015:ratio=9:attack=60:release=450[pd]'); lay = ['[pd]', '[v]']
-        else:
-            fl.append(f'[{n}:a]anull[v]'); lay = ['[v]']
-        n += 1
+        bus([(f, a) for f, a, _ in v], dur, td / 'v0.wav')   # 先做清晰度处理再量响度：压缩会让声音变小，量在前面就会偏小（2026-12-19 实测差了 5 LU）
+        _run(['-y', '-i', str(td / 'v0.wav'), '-af', 'highpass=f=90,equalizer=f=3000:t=q:w=1.2:g=3,acompressor=threshold=0.1:ratio=3:attack=5:release=120', str(td / 'v.wav')], timeout=300)
+        v_l = lufs(td / 'v.wav') or VOICE_LUFS
+        args += ['-i', str(td / 'v.wav')]
+        fl.append(f'[{n}:a]volume={VOICE_LUFS - v_l:.2f}dB[v]'); lay.append('[v]'); n += 1
     if s:
         bus(s, dur, td / 's.wav'); args += ['-i', str(td / 's.wav')]; fl.append(f'[{n}:a]anull[s]'); lay.append('[s]')
-    fl.append(''.join(lay) + f'amix=inputs={len(lay)}:normalize=0:duration=longest,alimiter=limit=0.92:level=0,apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}[o]')
-    _run(['-y', *args, '-filter_complex', ';'.join(fl), '-map', '[o]', '-ar', str(R), '-ac', '2', str(out)], timeout=600)
+    raw = td / 'raw.wav'
+    fl.append(''.join(lay) + f'amix=inputs={len(lay)}:normalize=0:duration=longest,apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}[o]')
+    _run(['-y', *args, '-filter_complex', ';'.join(fl), '-map', '[o]', '-ar', str(R), '-ac', '2', str(raw)], timeout=600)
+    # 有台词：按台词定响度（台词 -14，音乐跟着在它下面）；只有音效：按整片定。线性增益 + 峰值限制，不改变台词和音乐之间的比例
+    up = FINAL_LUFS - VOICE_LUFS if v else FINAL_LUFS - (lufs(raw) or FINAL_LUFS)
+    _run(['-y', '-i', str(raw), '-af', f'volume={up:.2f}dB,alimiter=limit=0.8:attack=3:release=60:level=0', '-ar', str(R), '-ac', '2', str(out)], timeout=600)
     return out
