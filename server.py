@@ -63,10 +63,10 @@ def _claude_key():
 
 
 CLAUDE_KEY = _claude_key()
-# 默认用 Shuning 自己的 Claude 订阅（PC_16 → PC_26 → CC，见 planner.ACCOUNTS）；.env.local 里写 MYSTUDIO_CLAUDE=api 才改回个人 API 密钥
+# 默认用 Shuning 自己的 Claude 订阅（PC_16 → CC；Shuning 12-19 说 PC_26 暂时不用。要加回来在 .env.local 写 MYSTUDIO_CLAUDE_ACCOUNTS=pro,pro2,work）；.env.local 里写 MYSTUDIO_CLAUDE=api 才改回个人 API 密钥
 # 写动作提示词和成片复核先用个人 Codex（PX）；MYSTUDIO_CODEX=off 关掉、全部走 Claude
 CODEX_HOME = '' if _ENV.get('MYSTUDIO_CODEX') == 'off' else os.path.expanduser(_ENV.get('MYSTUDIO_CODEX_HOME') or '~/.codex-personal')
-CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,pro2,work').split(',') if x.strip())
+CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,work').split(',') if x.strip())
 RELAY_ENV = _relay_env()
 if _ENV.get('INTERNAL_HOST_SUFFIXES'):
     os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])

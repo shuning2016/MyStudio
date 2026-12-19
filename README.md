@@ -126,7 +126,7 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 
 | 步骤 | 用什么 | 怎么调用 |
 |---|---|---|
-| 看图、写分镜、查分镜图 | Claude（Sonnet 5.5 / Opus 5.5）| 本机 `claude -p`，订阅账号 PC_16 → PC_26 → CC 依次用，满了换下一个 |
+| 看图、写分镜、查分镜图 | Claude（Sonnet 5.5 / Opus 5.5）| 本机 `claude -p`，订阅账号 PC_16 → CC 依次用（PC_26 暂停，`MYSTUDIO_CLAUDE_ACCOUNTS=pro,pro2,work` 可加回），满了换下一个 |
 | 写动作提示词、成片复核 | 个人 Codex（PX）的 GPT-6.3 Astra，出错或用满换 Claude Opus 5.5 | 本机 `codex exec`（`/Applications/ChatGPT.app/.../codex`，CODEX_HOME=~/.codex-personal）|
 | 画图、配音、配乐、生成视频 | Compass | — |
 
