@@ -3,11 +3,11 @@
 不含任何密钥。
 """
 
-import re
+import re, time
 
 import _framing
 
-# 支持的视频工具（2026-12-17 选定：Seedance / 可灵 / Veo，各用最好的型号）
+# 支持的视频工具，各用最好的型号。last=False：接口不收尾帧，只能锁住开头（2026-12-19 加入 Muse）
 TOOLS = {
     'seedance': dict(name='Seedance 2.5', model='dreamina-seedance-2-5-260628',
                      res=['480p', '720p', '1080p', '4k'], dur=(4, 30), ratios='all',
@@ -18,7 +18,11 @@ TOOLS = {
     'veo': dict(name='Veo 3.1', model='veo-3.1-generate-001',
                 res=['720p', '1080p', '4k'], dur=(4, 8), ratios=['16:9', '9:16'],
                 note='每段最长 8 秒，只有 16:9 / 9:16；更长的时长分段接力后拼接'),
+    'muse': dict(name='Muse Video 2', model='meta/muse-video-2/image-to-video', text_model='meta/muse-video-2/text-to-video',
+                 res=['720p'], dur=(4, 30), ratios='all', last=False,
+                 note='只有 720p；只能锁住每段开头，几张照片时每张开一段、中间直接切换'),
 }
+MUSE_FULL_PRICE_AT = 1798732800   # 五折到 2027-01-01（新加坡时间 0 点起按原价报）（fal 页面），之后恢复原价
 RATIO_VAL = {'adaptive': None, '9:16': 9 / 16, '3:4': 3 / 4, '1:1': 1, '4:3': 4 / 3, '16:9': 16 / 9, '21:9': 21 / 9}
 RESOLUTIONS = ('480p', '720p', '1080p', '4k')   # 480p = 试片：只有 Seedance 有这一档（草稿模式，之后能用同一草稿出高清）
 MAX_JOB_USD_DEFAULT = 30.0
@@ -77,12 +81,18 @@ def seg_durations(tool, total, k):
     return [max(lo, min(hi, q + (1 if i < r else 0))) for i in range(k)]
 
 
+def locks_end(tool):
+    return TOOLS[tool].get('last', True)
+
+
 def segments(tool, n_img, total):
     """关键帧接力：照片按顺序两两作首尾帧（图1→图2、图2→图3……），保证每张照片都出现在画面里；
     单段放不下的时长，再从上一段的最后一帧接着往下生成。返回每段的 {i, first, last, duration}。
     first/last 是照片下标（从 0 起），first='prev' 表示用上一段视频的最后一帧。"""
     hi = TOOLS[tool]['dur'][1]
-    if n_img >= 2:
+    if n_img >= 2 and not locks_end(tool):   # 锁不住结尾：一张照片开一段，否则最后一张永远不会出现
+        pairs = [(i, None) for i in range(n_img)]
+    elif n_img >= 2:
         pairs = [(i, i + 1) for i in range(n_img - 1)]
     elif n_img == 1:
         pairs = [(0, None)]
@@ -161,6 +171,8 @@ def per_second_usd(tool, res, audio=True):
         if audio:
             return 0.60 if res == '4k' else 0.40   # 4k、1080p 实测
         return 0.40 if res == '4k' else 0.20       # 无声按公开价（约一半）
+    if tool == 'muse':       # 2026-12-17 实际账单 10 秒 $0.40（五折）；声音不另收费
+        return 0.04 if time.time() < MUSE_FULL_PRICE_AT else 0.08
     raise ValueError(tool)
 
 
@@ -183,6 +195,10 @@ def plan(req):
             raise ValueError('清晰度只能是 480p / 720p / 1080p / 4k')
         if cap['res'] is None:
             res_eff = '模型默认'; notes.append('分辨率由可灵决定' + ('，480p 试片不会更便宜' if res == '480p' else ''))
+        elif t == 'muse':
+            res_eff = '720p'
+            if res != '720p':
+                notes.append('Muse 只有 720p' + ('，比 480p 试片还便宜' if res == '480p' else '，想更清晰可以出片后再放大'))
         elif res not in cap['res']:
             res_eff = cap['res'][0]; notes.append(f'{cap["name"]} 最低 {res_eff}（和 1080p 同价），480p 试片省钱只有 Seedance 能做到')
         else:
@@ -195,6 +211,8 @@ def plan(req):
         dur = sum(x['duration'] for x in segs)
         if len(segs) > 1:
             notes.append(f'分 {len(segs)} 段接力再拼成一条：' + ' · '.join(seg_label(x) for x in segs))
+        if not locks_end(t) and n_img > 1:
+            notes.append('Muse 不能指定结尾画面：每张照片开一段，照片之间是直接切换，不是一张变到下一张')
         if dur != want:
             why = f'每段 {lo}–{hi}s' if t != 'veo' else '每段只能 4/6/8s'
             notes.append(f'总时长 {want}s → {dur}s（{why}）')
@@ -212,12 +230,14 @@ def plan(req):
             ratio_eff = ratio
         photos = req.get('photos') or []; fixed = None
         same = len(segs) == 1 and len({round(x['w'] / x['h'], 2) for x in photos if x.get('w') and x.get('h')}) == 1   # 一段、照片画幅都一样：不用裁
-        if ratio == 'adaptive' and n_img and (t == 'veo' or (n_img > 1 and not same)):   # 首尾帧要裁成同一种画幅：选一种不切掉人的
+        if ratio == 'adaptive' and n_img and (t in ('veo', 'muse') or (n_img > 1 and not same)):   # 首尾帧要裁成同一种画幅：选一种不切掉人的
             fixed, why = _framing.choose(photos, cap['ratios'] if t == 'veo' else None)
             if fixed:
                 ratio_eff = fixed
             if why:
                 notes.append(why)
+        if t == 'muse' and not n_img and ratio == 'adaptive':
+            ratio_eff = '16:9'
         cut = _framing.cuts(photos, ratio_eff)
         if cut:
             better = None if ratio == 'adaptive' else _framing.choose(photos, cap['ratios'] if t == 'veo' else None)[0]

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from _compass import is_draft
 from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
-from _core import TOOLS, DEFAULT_MUSIC
+from _core import TOOLS, DEFAULT_MUSIC, locks_end
 import _framing
 import skillbook
 from pipeline import frame_at, framed, last_frame, mix_music, probe, stitch
@@ -97,7 +97,7 @@ class Redo:
         f = self.out / f'{self.jid}_photo{k + 1}.jpg' if isinstance(k, int) and not isinstance(k, bool) else None
         return f.read_bytes() if f and f.is_file() else None
 
-    def _anchors(self, t, i, ratio=None, photos=(), redoing=()):
+    def _anchors(self, t, i, ratio=None, photos=(), redoing=(), tool='kling'):
         """这一段重新生成时的首尾帧（锁住接缝）：返回 (首帧, 末帧或 None, 有没有上一段, 有没有下一段)。
         ratio：照片裁成的画幅（数值），按人头位置裁；redoing：同一批里还没做出来的段，和它们之间的接缝用原照片，不用旧画面。"""
         segs = t['segs']; s = segs[i]; cur = picked(s)['local']
@@ -107,12 +107,15 @@ class Redo:
             return framed(b, ratio, photos[k] if k < len(photos) else None) if b else None
         prev = picked(segs[i - 1])['local'] if i > 0 else None
         nxt = picked(segs[i + 1])['local'] if i + 1 < len(segs) else None
-        first = (photo(s['first']) if isk(s.get('first')) and (not prev or i - 1 in redoing) else None) or (last_frame(prev) if prev else frame_at(cur, 0, 1600))
+        cut = i > 0 and isk(s.get('first')) and segs[i - 1].get('last') != s['first']   # 上一段没有落在这张照片上（Muse）：本来就是切过来的，仍从照片开始
+        first = (photo(s['first']) or (frame_at(cur, 0, 1600) if cut else None) if isk(s.get('first')) and (not prev or cut or i - 1 in redoing) else None) or (last_frame(prev) if prev else frame_at(cur, 0, 1600))
         last = None
         if nxt:
             last = (photo(s['last']) if isk(s.get('last')) and i + 1 in redoing else None) or frame_at(nxt, 0, 1600)
         elif s.get('last') is not None:
             last = photo(s['last']) or last_frame(cur)
+        if not locks_end(tool):   # 这个模型不收末帧：别让提示词以为有
+            last = None
         return framed(first, ratio), framed(last, ratio), bool(prev), bool(nxt)
 
     def _frame(self, job, t, idx, tool):
@@ -185,7 +188,7 @@ class Redo:
             for x in fix['items']:
                 if not x.get('prompt'):
                     x['old'] = prompt_of(t['segs'][x['seg']])   # 页面拿它标出改了哪里
-                    self._compile(job, t, x['seg'], tool, x['dur'], x, self._anchors(t, x['seg'], self._ratio(fr), photos, idx), fr); fix['skills_used'] = self.used; save()
+                    self._compile(job, t, x['seg'], tool, x['dur'], x, self._anchors(t, x['seg'], self._ratio(fr), photos, idx, tool), fr); fix['skills_used'] = self.used; save()
             fix['status'] = 'ready'
         except Exception as e:
             fix.update(status='failed', error=f'新提示词没写成，没有提交视频：{str(e)[:200]}')
@@ -216,7 +219,7 @@ class Redo:
                 for x in (y for k in batch for y in t['segs'][k].get('takes') or [] if y['status'] in BUSY):
                     x['ratio'] = fr['ratio']      # 一批只定一次画幅，后面的段跟着用
                 photos = (job['params'].get('storyboard') or {}).get('photos') or []
-                anchors = self._anchors(t, i, self._ratio(fr), photos, left); first, last = anchors[:2]
+                anchors = self._anchors(t, i, self._ratio(fr), photos, left, tool); first, last = anchors[:2]
                 imgs = [first] + ([last] if last else [])
                 if tk.get('given'):
                     prompt = tk['given']          # 用户看过、改过的提示词原样用

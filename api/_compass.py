@@ -5,6 +5,7 @@
   kling     POST /contents/generations/tasks  {model, contents:[prompt, first_frame, last_frame], options:{duration}}
   seedance 草稿：480p 时带 draft=true；正式出片 content:[{type:draft_task, draft_task:{id}}] + resolution，其余参数不能再传（2026-12-18 实测）
   enhance   同一个提交地址 {model, video_url, tool_version: standard|professional, scene, resolution}；原片要公网可访问（2026-12-18 实测）
+  muse      POST /contents/generations/tasks  {model, prompt, image_url, duration, aspect_ratio}；字段原样转给 fal，写错的字段会被忽略但照样建任务（2026-12-17 实测）
   veo       POST /models/{m}:predictLongRunning（Vertex 格式）；查询 POST /models/{m}:fetchPredictOperation
 """
 import base64, io, json, os, re, subprocess, tempfile
@@ -116,6 +117,17 @@ def submit(base, token, task, prompt, ratio_req, images):
         body = dict(model=cap['model'], contents=contents, options={'duration': task['duration']})
         r = requests.post(base + '/contents/generations/tasks', headers=H, json=body, timeout=55)
         key = 'id'
+    elif t == 'muse':   # 只收首帧；没有照片用同一家的文生视频。比例写明并先裁好，免得它自己裁掉人
+        ratios = {k: v for k, v in RATIO_VAL.items() if v}
+        ratio = ratio_req if ratio_req in ratios else ratio if ratio in ratios else None
+        if not ratio:
+            w, h = image_size(images[0]) if images else (16, 9)
+            ratio = min(ratios, key=lambda k: abs(ratios[k] - w / h))
+        body = dict(model=cap['model'] if images else cap['text_model'], prompt=prompt, duration=int(task['duration']), aspect_ratio=ratio)
+        if images:
+            body['image_url'] = url(crop_to(images[0], ratios[ratio]))
+        r = requests.post(base + '/contents/generations/tasks', headers=H, json=body, timeout=55)
+        key = 'id'
     elif t == 'veo':
         inst = {'prompt': prompt}
         if ratio == 'auto':
@@ -168,7 +180,7 @@ def friendly_reject(tool, status, text):
         idx = sorted({int(n) for n in re.findall(r"content\[(\d+)\]", text)})
         # content[0] 是文字，content[1] 起才是照片；Seedance 的下标从照片 1 开始对应
         which = '、'.join(f'第 {i} 张' for i in idx if i >= 1) if tool == 'seedance' else ''
-        who = {'seedance': 'Seedance', 'kling': '可灵', 'veo': 'Veo', 'enhance': '画质增强'}.get(tool, tool)
+        who = {'seedance': 'Seedance', 'kling': '可灵', 'veo': 'Veo', 'muse': 'Muse', 'enhance': '画质增强'}.get(tool, tool)
         return (f'{who} 认为{which or "某张"}照片里有真人，按隐私规则拒绝了（没有扣费）。'
                 f'有人物的照片请改用可灵或 Veo，或换成没有清晰人脸的照片。')
     return f'提交被拒（HTTP {status}）：{text[:300]}'

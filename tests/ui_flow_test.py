@@ -52,7 +52,7 @@ try:
         ws.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=True)
         check(f'{width}px 模型与清晰度各一行', cdp.ev(ws, """['tools','res','count'].every(id=>{
             const buttons=[...$(id).children];
-            return buttons.length===4 && buttons.every(b=>b.offsetHeight>0 && b.offsetTop===buttons[0].offsetTop && b.scrollWidth<=b.clientWidth);
+            return buttons.length===(id==='tools'?5:4) && buttons.every(b=>b.offsetHeight>0 && b.offsetTop===buttons[0].offsetTop && b.scrollWidth<=b.clientWidth);
         }) && document.documentElement.scrollWidth<=innerWidth"""))
         if width in (390, 1280):
             shot(ws, f'empty_{width}')

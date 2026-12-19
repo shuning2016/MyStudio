@@ -98,7 +98,8 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .durrow{display:grid;grid-template-columns:repeat(4,1fr) 1.4fr;gap:8px}
 
 /* 工具 */
-#tools,#res,#count{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#res,#count{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#tools{grid-template-columns:.85fr 1.35fr 1.1fr 1.05fr .85fr;gap:6px}
 #tools button,#res button,#count button{white-space:nowrap;padding-inline:1px;min-height:44px}
 #modelHint{margin-left:auto;text-align:right}
 #modelNotes:empty{display:none}
@@ -106,7 +107,8 @@ textarea:focus{outline:none;border-color:var(--teal)}
 #modelNotes summary{cursor:pointer;color:var(--t-text)}
 #editor .checkout{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
 #editor #goAuto{display:block;margin:10px auto 0;padding:8px}
-@media(max-width:380px){#tools button,#res button{font-size:12px}#tools{gap:4px;grid-template-columns:1fr 1.35fr 1fr 1fr}}
+@media(max-width:430px){#tools{gap:4px}#tools button{font-size:13px}}
+@media(max-width:380px){#tools button,#res button{font-size:12px}}
 
 .history{display:flex;flex-direction:column;gap:6px}
 .hrow{display:flex;gap:10px;align-items:center;padding:8px 10px;border:2px solid var(--line);border-radius:14px;background:#fff;font-size:13px;text-align:left;width:100%}
@@ -391,6 +393,7 @@ const TOOLS={
   seedance:{name:'Seedance 2.5',d:'字节 · 每段 4–30 秒 · 支持 4K · 不收清晰真人照片'},
   kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物最稳定（有人物时推荐）'},
   veo:{name:'Veo 3.1',d:'Google · 每段 4/6/8 秒 · 风景空镜最有电影感（无人物时推荐）'},
+  muse:{name:'Muse Video 2',d:'Meta · 每段 4–30 秒 · 只有 720p · 最便宜 · 几张照片时直接切换'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
@@ -476,7 +479,7 @@ function renderTools(){
   $('modelHint').textContent=selected.length>1?'已选 '+selected.length+' 个模型，费用叠加':'可多选对比，分别计费';
   $('tools').innerHTML=[['',{name:'自动'}],...Object.entries(TOOLS)].map(([k,t])=>{
     const on=k?selected.includes(k):!selected.length;
-    return `<button class="opt tool ${on?'on':''}" aria-pressed="${on}" aria-label="${t.name}" data-k="${k}">${k==='seedance'?'Seedance':t.name}</button>`;
+    return `<button class="opt tool ${on?'on':''}" aria-pressed="${on}" aria-label="${t.name}" data-k="${k}">${{seedance:'Seedance',muse:'Muse'}[k]||t.name}</button>`;
   }).join('');
   const notes=$('modelNotes'),open=notes.querySelector('details')?.open;
   notes.innerHTML=selected.length?`<details ${open?'open':''}><summary>模型说明与费用</summary>${selected.map(k=>{
@@ -491,10 +494,11 @@ function renderAll(){
   opts('res',['480p','720p','1080p','4k'],'res',v=>v==='4k'?'4K':v);
   $('resHint').hidden=S.res!=='480p'; if(S.res==='480p'){const sd=S.tools.includes('seedance');
     const auto=!S.tools.length;
-    $('resHint').innerHTML=sd?'480p 试片满意后，在成片下面「变清晰」到 1080p。'
+    $('resHint').innerHTML=sd?'Seedance 的 480p 试片满意后，在成片下面「变清晰」到 1080p。'
       :auto?'自动：照片里没有真人时用 Seedance 出 480p 试片（最便宜）；有真人用可灵（不分清晰度）。'
+      :S.tools.length===1&&S.tools[0]==='muse'?'Muse 固定 720p，比 480p 试片还便宜。'
       :'只有 Seedance 支持低价 480p 试片。 <button class="pill p-teal" id="useSd">改用 Seedance 试片</button>';
-    if(!sd&&!auto)$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
+    if($('useSd'))$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
   $('sound').innerHTML=[['music','配乐'],['silent','无声']].map(([v,n])=>`<button class="opt ${S.sound===v?'on':''}" data-v="${v}">${n}</button>`).join('');
   $('sound').querySelectorAll('.opt').forEach(b=>b.onclick=()=>{S.sound=b.dataset.v;renderAll();});
@@ -785,7 +789,7 @@ function drawSb(q){
       const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${thumb(s.first)}">${thumb(s.first)?'':'图'+(s.first+1)}</div>`;
       const b=s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
       return `<div class="seg ${isNew?'new':''}"><div><div class="lab"><span>第 ${i+1} 段</span><span>${multi?x.in.map(y=>name(y.t)+' '+y.s.duration+'s').join('<br>'):s.duration+'s'}</span></div><div class="pair">${a}${b}</div></div>
-        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea>${i&&sb.seams?.[x.k]?`<div class="seam">↪ 怎么接上一段：${esc(sb.seams[x.k])}</div>`:''}</div></div>`}).join('');
+        <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':s.last==null&&SB.sb.photos?.length>1&&s.first!==null?`Muse 版：从图片${s.first+1}的画面开始，结尾不锁定`:''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea>${i&&sb.seams?.[x.k]?`<div class="seam">↪ 怎么接上一段：${esc(sb.seams[x.k])}</div>`:''}</div></div>`}).join('');
     $('sbSegs').querySelectorAll('textarea').forEach(t=>t.oninput=()=>{SB.beats[t.dataset.key]=t.value;t.closest('.seg').classList.toggle('new',!t.value.trim());refreshSb();});
   }
   // 提醒：照片变了要重新看图；想法变了可以一键重写；时长变短会少掉哪些段
@@ -967,7 +971,7 @@ function segsHtml(j,t,ti,notice){
     ${notice||''}${t.segs.some(s=>s.takes?.length>1)?'<div class="muted">选择其他版本后自动重新拼接，不另收费。</div>':''}${t.redo_error?`<div class="warn">${esc(t.redo_error)}</div>`:''}${rows}</details>`;
 }
 const MODES=[['kling','可灵 V4 重新生成','有家人出镜时用：人物最稳定'],['veo','Veo 3.1 重新生成','风景、空镜、插画；每段只能 4/6/8 秒'],
-  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
+  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['muse','Muse Video 2 重新生成','最便宜，适合多试几版；只有 720p，锁不住这一段的结尾画面'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
 const takeOf=s=>(s.takes||[])[s.pick||0], promptOf=s=>takeOf(s)?.prompt||s.prompt_en||'';
 const PICKS=new Map(); // 勾选了哪些复核问题：任务编号+第几条 → Set(问题下标)
 const picks=(j,ti)=>{const k=j.id+':'+ti;if(!PICKS.has(k))PICKS.set(k,new Set());return PICKS.get(k);};

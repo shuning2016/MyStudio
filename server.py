@@ -4,7 +4,7 @@
     COMPASS_BASE_URL   Compass API 地址（含 /v1）
     COMPASS_AUTH_TOKEN Compass 密钥
   也可以用 COMPASS_ENV_FILE 指向一个含 COMPASS_AUTH_TOKEN= 的文件。
-- 支持的视频工具：Seedance 2.5 / 可灵 V4 / Veo 3.1。
+- 支持的视频工具：Seedance 2.5 / 可灵 V4 / Veo 3.1 / Muse Video 2。
 - 本机页面提交的任务和手机任务走同一套代码（plan → 分镜确认 → worker/pipeline），存储是 jobs/local.db。
 - 防重复扣费：每段提交前落盘、拿到 id 立刻落盘；确认用条件更新只受理一次；失败不自动重试；重启接着轮询。
 """

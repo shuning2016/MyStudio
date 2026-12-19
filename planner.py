@@ -131,13 +131,15 @@ def own_skills(extra):
     return ''.join(f'\n\n<user_skill name="{n}">\n{t[:30000]}\n</user_skill>' for n, t in extra or [])
 
 
-def key_desc(k):
-    """段落键 → 给人看的说明。"""
+def key_desc(k, n=1):
+    """段落键 → 给人看的说明。n：照片张数；两张以上还出现「只有开头」的段，就是不能锁结尾的 Muse。"""
     if k.startswith('tail'):
         return '紧接上一段的最后一个画面，继续往下演'
     a, b = k.split('-')
     if a == 'None':
         return '开场（没有照片，纯文字生成）'
+    if b == 'None' and n > 1:
+        return f'Muse 版：从图片{int(a) + 1}的画面开始，结尾不锁定' + (f'，然后直接切到图片{int(a) + 2}' if int(a) + 1 < n else '')
     return f'从图片{int(a) + 1}的画面' + ('开始' if b == 'None' else f'过渡到图片{int(b) + 1}的画面')
 
 
@@ -146,7 +148,7 @@ def layout(main, chosen, n, duration):
     keys = []
     for t in [main] + [x for x in chosen if x != main]:
         keys += [k for k in seg_keys(segments(t, n, duration)) if k not in keys]
-    return segments(main, n, duration), keys, {k: key_desc(k) for k in keys}
+    return segments(main, n, duration), keys, {k: key_desc(k, n) for k in keys}
 
 
 class Planner:
@@ -284,17 +286,20 @@ class Planner:
         done = '\n'.join(f'- {k}：{v}' for k, v in (fixed or {}).items())
         done = f'\n已经定下的段落（不要改、不要重复里面的情节，只让新写的段落和它们衔接）：\n{done}\n' if done else ''
         st = '，"style": "按新想法更新后的全片画面风格一句话"' if restyle else ''
+        all_keys = [k for k, _ in keys_plan] + list(fixed or {}); muse = [k for k in all_keys if len(info['photos']) > 1 and k.endswith('-None')]
+        twin = ('标着「Muse 版」的段落是同一个故事的另一种剪法，单独成片：它们自己要从头到尾把故事讲完整，和其他照片段落不是前后关系，情节重复没关系。\n'
+                if muse and any(re.fullmatch(r'\d+-\d+', k) for k in all_keys) else '')
         ask = f'''你是家庭短视频的导演。用户的想法：
 「{idea}」
 照片内容：
 {caps}
 全片风格：{info.get("style", "")}
 
-视频按下面的段落依次生成再拼接成一条，每段的首尾画面已经由照片锁定。请为每段写一句中文分镜，给家长看、可以改。
+视频按下面的段落依次生成再拼接成一条，每段的首尾画面按下面的说明由照片锁定。请为每段写一句中文分镜，给家长看、可以改。
 按下面导演 skill 的要点写：只写看得见的（谁在哪、做什么动作、镜头怎么动），按“原因 → 结果”写动作，写清这一段最后到达什么画面（镜头和人物还在动着到达，不是停住）；
 有人物时给他们一件正在做的事（不写“开心”“感动”这类情绪词）；只用正面说法。
 要把用户想法里的情节按顺序分配到对应段落，前后衔接自然。不写秒数，不加人、不编造经历，每句 30–80 字。
-再为每个接缝写一句“怎么从上一段接过来”（seams，键是后一段的段落键，第一段不写）：按转场 skill 选一种衔接（镜头连续运动 / 动作接动作 / 形状匹配 / 前景遮挡穿过 / 甩镜头 / 光晕过渡），写清什么一直在动、往哪个方向，20–50 字。
+{twin}再为每个接缝写一句“怎么从上一段接过来”（seams，键是后一段的段落键，第一段不写）：按转场 skill 选一种衔接（镜头连续运动 / 动作接动作 / 形状匹配 / 前景遮挡穿过 / 甩镜头 / 光晕过渡），写清什么一直在动、往哪个方向，20–50 字。
 
 <导演 skill 要点（原文）>
 {skillbook.beat_guide()}
@@ -342,7 +347,7 @@ class Planner:
     def fill_beats(self, idea, sb, keys, extra=()):
         """只补写缺的段；用户已经定下的段原样不动。"""
         fixed = {k: v for k, v in (sb.get('beats') or {}).items() if v and k not in keys}
-        return self.write_beats(idea, sb, [(k, key_desc(k)) for k in keys], extra, fixed=fixed)
+        return self.write_beats(idea, sb, [(k, key_desc(k, len(sb.get('photos') or []))) for k in keys], extra, fixed=fixed)
 
     def skills_for(self, idea, photos, n_img, extra=(), chained=False):
         """compile 实际会交给模型的 skill，给页面显示用：[{name, why, chars}]。"""
