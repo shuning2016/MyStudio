@@ -84,12 +84,12 @@ check('结果记下用了哪些 skill', t.get('skills') == [skillbook.WRITER, sk
 check('不再附“整体想法仅作背景”', all('整体想法' not in c['prompt'] for c in v.calls))
 u = j['params'].get('ai_usage') or []
 check('记下每次 AI 调用的真实用量和费用', [x['step'] for x in u] == ['看图', '写分镜', '导演提示词·kling', '导演提示词修正·kling', '配乐', '成片复核']
-      and abs(sum(x['usd'] for x in u[:4]) - (0.04 + 0.16 + 0.08 + 0.08)) < 1e-6 and u[4]['usd'] in (0.06, 0.08), str([(x['step'], x['usd']) for x in u]))
-check('每步用对模型：看图 Sonnet、分镜 Fable、导演提示词和修正 Opus', [x['model'] for x in u[:4]] == ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5'],
+      and abs(sum(x['usd'] for x in u[:4]) - (0.04 + 0.08 + 0.08 + 0.08)) < 1e-6 and u[4]['usd'] in (0.06, 0.08), str([(x['step'], x['usd']) for x in u]))
+check('每步用对模型：看图 Sonnet、分镜 Opus（12-19 定）、导演提示词和修正 Opus（没配 PX 时）', [x['model'] for x in u[:4]] == ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5'],
       str([x['model'] for x in u]))
 b = [x for x in ai.bodies if x['model'] == 'claude-sonnet-5-5'][0]
 check('看图关掉长思考（between_tools，学堂同款）', b.get('thinking') == {'type': 'between_tools'})
-d = [x for x in ai.bodies if x['model'] == 'claude-opus-5-5']
+d = [x for x in ai.bodies if x['model'] == 'claude-opus-5-5' and any('<skill name=' in (c.get('text') or '') for c in x['messages'][0]['content'])]   # 导演提示词那几次（写分镜也是 Opus）
 first = [c['text'] for c in d[0]['messages'][0]['content'] if c['type'] == 'text']
 check('导演提示词：skill 原文在第一段并打缓存标记，本单内容在后面', d[0]['messages'][0]['content'][0].get('cache_control') == {'type': 'ephemeral'}
       and '<skill name=' in first[0] and 'Segments to write' not in first[0] and '我改的' not in first[0])

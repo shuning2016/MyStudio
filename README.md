@@ -122,6 +122,16 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 角色按名字认：素材库根文件夹「卡通人物」里，`角色_C_正面`（C 手绘、A 精致 3D）就是一个角色，`角色_C_校服` 是一套衣服，`…合照_C` 定身高比例，文字素材「角色说明」写固定特征。
 分镜图在 Mac 的 `outputs/anime/<任务>/`，做完 30 天后清掉；页面看的副本 7 天过期。测试：`tests/anime_test.py`、`tests/anime_ui_test.py`。
 
+## AI 账号（2026-12-19 起，不再花个人 API 的钱）
+
+| 步骤 | 用什么 | 怎么调用 |
+|---|---|---|
+| 看图、写分镜、查分镜图 | Claude（Sonnet 5.5 / Opus 5.5）| 本机 `claude -p`，订阅账号 PC_16 → PC_26 → CC 依次用，满了换下一个 |
+| 写动作提示词、成片复核 | 个人 Codex（PX）的 GPT-6.3 Astra，出错或用满换 Claude Opus 5.5 | 本机 `codex exec`（`/Applications/ChatGPT.app/.../codex`，CODEX_HOME=~/.codex-personal）|
+| 画图、配音、配乐、生成视频 | Compass | — |
+
+`.env.local`：`MYSTUDIO_CLAUDE=api` 改回个人 API 密钥；`MYSTUDIO_CODEX=off` 关掉 PX。都满了只报错，不回退付费 API。
+
 ## 素材库
 
 简单版、专业版、手机、本机共用一个素材库（`library.html`，组件 `lib.js` / `lib.css`）。

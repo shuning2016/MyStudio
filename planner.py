@@ -25,14 +25,17 @@ from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_word
 STEP_MODELS = {
     '看图': ['claude-sonnet-5-5', 'claude-opus-5-5'],        # 感知类，Sonnet 视觉够用；失败时升到 Opus
     '写分镜': ['claude-opus-5-5'],                           # Shuning 2026-12-19 定：分镜用 Opus 5.5（原来是 Fable 5.2 优先）
-    '成片复核': ['claude-opus-5-5'],                          # 看抽帧挑毛病（脸、手指、接缝），Shuning 2026-12-18 选 Opus
-    '导演提示词': ['claude-opus-5-5'],                        # 按 skill 做规范转换（含修正轮），Opus 足够，不升 Fable
+    # Shuning 2026-12-19 定：写动作提示词（含修正、按问题改）和成片复核先用个人 Codex 账号（PX）的 GPT-6.3 Astra，出错或用满再换 Opus 5.5
+    '成片复核': ['px:gpt-6.3-astra', 'claude-opus-5-5'],
+    '导演提示词': ['px:gpt-6.3-astra', 'claude-opus-5-5'],
 }
 CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
 ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 # 订阅账号：Claude Code 的配置目录 → 页面上的名字（和 MyAIS 一致）。CC 是公司 Enterprise 席位，Shuning 2026-12-19 已和公司确认可用，排在两个个人账号之后。
 ACCOUNTS = {'pro': 'PC_16', 'pro2': 'PC_26', 'work': 'CC'}
 CLAUDE_BIN = os.path.expanduser('~/.local/bin/claude')
+CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'   # /usr/local/bin/codex 那份是坏的（2026-12-19），MyAIS 用的也是这一份
+CODEX_HOME = os.path.expanduser('~/.codex-personal')                              # PX：Shuning 个人 ChatGPT 登录（MyAIS 的 codexp）
 LIMIT_WORDS = re.compile(r'hit your (session|weekly|usage|daily)? ?limit|usage limit|rate limit|limit reached|resets? ', re.I)
 SAFE_WORDS = re.compile(r'safeguards flagged|usage policy|refus', re.I)
 LOGIN_WORDS = re.compile(r'/login|not logged in|invalid api key|authentication|oauth', re.I)
@@ -136,14 +139,24 @@ BOX_RULE = ('heads 是画面里每个人的头（含头发；画中的佛菩萨�
 
 
 def parse_json(text):
-    """从模型回复里取出第一个 JSON 对象（容忍 ```json 包裹和前后说明文字）。"""
-    m = re.search(r'\{.*\}', text or '', re.S)
-    if not m:
-        raise PlanError('AI 返回的分镜格式不对，请重试')
-    try:
-        return json.loads(m.group(0))
-    except ValueError:
-        raise PlanError('AI 返回的分镜格式不对，请重试')
+    """从模型回复里取出第一个完整的 JSON 对象（容忍 ```json 包裹、前后说明文字、后面又跟一段 JSON 或文字）。
+    2026-12-19：GPT-6.3 Astra 写完提示词 JSON 后又跟了一段，原来「第一个 { 到最后一个 }」整段解析就报格式错。"""
+    text = text or ''
+    m = re.search(r'\{.*\}', text, re.S)
+    if m:
+        try:
+            return json.loads(m.group(0))
+        except ValueError:
+            pass
+    dec = json.JSONDecoder()
+    for i in (k for k, ch in enumerate(text) if ch == '{'):
+        try:
+            d, _ = dec.raw_decode(text, i)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d:
+            return d
+    raise PlanError('AI 返回的分镜格式不对，请重试')
 
 
 def own_skills(extra):
@@ -179,10 +192,10 @@ def layout(main, chosen, n, duration, scenes=None):
 
 
 class Planner:
-    def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5, accounts=(), run=subprocess.run):
+    def __init__(self, base, token, post=requests.post, log=print, claude_key='', retry_s=5, accounts=(), run=subprocess.run, codex=''):
         """accounts：按顺序试的订阅账号（配置目录名，见 ACCOUNTS）；空就用 claude_key（个人 API 密钥）。"""
         self.claude_key, self.retry_s = claude_key, retry_s   # 个人 Anthropic 密钥；base/token 只用于配乐
-        self.accounts, self.run = tuple(accounts), run
+        self.accounts, self.run, self.codex = tuple(accounts), run, codex   # codex：PX 的 CODEX_HOME；空 = 不用 PX（测试、或关掉时）
         self.base, self.token, self.post, self.log = base, token, post, log
         self.usage = []   # 每次调用的真实用量：{step, model, in, out, usd}
 
@@ -191,7 +204,7 @@ class Planner:
             pi, po, pc = PRICES.get(model, (0, 0, 0))
             usd = (tin * pi + cache_write * pi * 1.25 + cache_read * pc + tout * po) / 1e6
         row = dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4),
-                   account=self.used or 'personal' if model.startswith('claude') else 'compass')
+                   account=self.used or ('personal' if model.startswith('claude') else 'compass'))
         if cache_write or cache_read:
             row.update(cache_write=cache_write, cache_read=cache_read)
         self.usage.append(row)
@@ -206,11 +219,16 @@ class Planner:
         key = next((k for k in STEP_MODELS if step.startswith(k)), '写分镜')
         errs = []
         for model in STEP_MODELS[key]:
+            if model.startswith('px:') and not self.codex:
+                continue
             try:
+                if model.startswith('px:'):   # PX 回的不是 JSON 也算失败，换 Claude 再写（这几步都要 JSON）
+                    out = self._chat_codex(model[3:], content, step); parse_json(out)
+                    return out
                 return self._chat_once(model, content, max_tokens, step, cache_first)
             except PlanError as e:
                 errs.append(f'{model}: {e}')
-                if ACCOUNT_BAD.search(str(e)):   # 账号本身的问题，换模型也没用
+                if ACCOUNT_BAD.search(str(e)) and not model.startswith('px:'):   # Claude 账号本身的问题，换模型也没用；PX 出问题就换 Claude
                     raise
                 self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
         raise PlanError('；'.join(errs)[:300])
@@ -333,6 +351,41 @@ class Planner:
             raise PlanError(f'Claude（{name}）出错：{text}')
         self.blocked = f'个人 Claude 订阅都到了用量上限：{"；".join(full)}' if any('没登录' not in x for x in full) else f'个人 Claude 订阅没登录：{"、".join(full)}，在 Mac 上用 CLAUDE_CONFIG_DIR 登录一次（密钥无效）'
         raise PlanError(self.blocked)
+
+    def _chat_codex(self, model, content, step):
+        """用 Shuning 个人 Codex 账号（PX）：启动官方 codex exec（只读、空目录、不存会话、不请求批准）。
+        图片写成临时文件用 -i 传，文字里在原来的位置标「[图片 N]」；提示词从标准输入传（长 skill 不受命令行长度限制）。
+        2026-12-19 踩坑：标准输入不关，codex 会一直等，10 分钟超时。"""
+        with tempfile.TemporaryDirectory() as td:
+            imgs, txt = [], []
+            for c in content:
+                if c['type'] == 'text':
+                    txt.append(c['text'])
+                else:
+                    head, data = c['image_url']['url'].split(',', 1)
+                    f = Path(td) / f'img{len(imgs) + 1:03d}.{"png" if "png" in head else "jpg"}'; f.write_bytes(base64.b64decode(data)); imgs.append(str(f)); txt.append(f'[图片 {len(imgs)}]')
+            prompt = ((f'下面文字里的「[图片 N]」指按顺序附上的第 N 张图片。\n' if imgs else '')
+                      + '直接给出答案；不要运行任何命令、不要读写文件、不要上网。\n\n' + '\n'.join(txt))
+            out = Path(td) / 'answer.txt'
+            cmd = [CODEX_BIN, 'exec', '--json', '-m', model, '-s', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral',
+                   '-C', td, '-o', str(out)] + [x for f in imgs for x in ('-i', f)] + ['-']
+            env = {k: v for k, v in os.environ.items() if not k.startswith('OPENAI_')}
+            env['CODEX_HOME'] = self.codex
+            try:
+                r = self.run(cmd, input=prompt, capture_output=True, text=True, timeout=900, cwd=td, env=env)
+            except subprocess.TimeoutExpired:
+                raise PlanError('PX 15 分钟没有回答')
+            except OSError as e:
+                raise PlanError(f'这台 Mac 上启动不了 codex：{e}')
+            ev = [_jline(l) for l in r.stdout.splitlines()]
+            done = next((d for d in ev if d.get('type') == 'turn.completed'), None)
+            answer = out.read_text(encoding='utf-8').strip() if out.is_file() else ''
+            if not done or not answer:
+                why = next((str(d.get('message') or d.get('error') or d) for d in ev if d.get('type') in ('error', 'turn.failed')), '') or r.stderr.strip()[-200:]
+                raise PlanError(f'PX（{model}）没有回答：{why[:200]}')
+            u = done.get('usage') or {}
+            self.used = 'PX'; self._record(step, model, int(u.get('input_tokens') or 0), int(u.get('output_tokens') or 0), usd=0); self.used = ''
+            return answer
 
     # ---- 1 看图 ----
     def analyze(self, idea, images):
