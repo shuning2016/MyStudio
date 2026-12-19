@@ -108,6 +108,9 @@ class Redo:
         prev = picked(segs[i - 1])['local'] if i > 0 else None
         nxt = picked(segs[i + 1])['local'] if i + 1 < len(segs) else None
         cut = i > 0 and isk(s.get('first')) and segs[i - 1].get('last') != s['first']   # 上一段没有落在这张照片上（Muse）：本来就是切过来的，仍从照片开始
+        cut_next = bool(nxt) and isk(segs[i + 1].get('first')) and s.get('last') != segs[i + 1]['first']   # 下一段是切过去的新镜头：不用落在它的开头上
+        if cut_next and t.get('anime'):
+            nxt = None
         first = (photo(s['first']) or (frame_at(cur, 0, 1600) if cut else None) if isk(s.get('first')) and (not prev or cut or i - 1 in redoing) else None) or (last_frame(prev) if prev else frame_at(cur, 0, 1600))
         last = None
         if nxt:
@@ -116,7 +119,7 @@ class Redo:
             last = photo(s['last']) or last_frame(cur)
         if not locks_end(tool):   # 这个模型不收末帧：别让提示词以为有
             last = None
-        return framed(first, ratio), framed(last, ratio), bool(prev), bool(nxt)
+        return framed(first, ratio), framed(last, ratio), bool(prev) and not (cut and t.get('anime')), bool(nxt)
 
     def _frame(self, job, t, idx, tool):
         """这次用什么画幅：返回 dict(ratio, note, changed)。
@@ -309,7 +312,7 @@ class Redo:
             if t.get('music') == 'ok':
                 self.add_music(job, t, tmp, tmp2)
             from finishing import finish_inplace
-            t['cine'] = finish_inplace(tmp, t.get('scope'), self.log, ct) or t.get('cine')
+            t['cine'] = finish_inplace(tmp, t.get('scope'), self.log, ct, t) or t.get('cine')
             tmp.replace(final)
             url = self.publish(t, final, None)
             if url.startswith('/outputs/'):   # 本机链接不变，浏览器会用旧缓存

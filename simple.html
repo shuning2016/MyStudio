@@ -314,7 +314,7 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   <div class="brand">MyAIS Studio</div>
   <div class="spacer"></div>
   <span class="who" id="who"></span>
-  <div class="mode"><span class="on">简单版</span><a href="studio.html">专业版</a><a href="library.html">素材库</a></div>
+  <div class="mode"><span class="on">照片视频</span><a href="anime.html">动画故事</a><a href="library.html">素材库</a></div>
 </div></header>
 
 <main class="wrap">
@@ -651,6 +651,7 @@ async function watch(id,accepted=null){
     try{j=accepted||await api('/api/job?id='+encodeURIComponent(id));}
     catch(e){throw e;}
     if(watching!==id)return;
+    if(j.params?.mode==='anime'&&!['done','redo_queued','redoing'].includes(j.status)){location.replace('anime.html#job='+id);return;}   // 动画没出片之前都在动画页看
     const previous=CUR;
     if(previous&&previous.id!==id)saveReview();
     if(history.state?.studioJob!==id||location.hash.startsWith('#job=')){
@@ -1330,7 +1331,7 @@ async function connectNow(manual){
     try{
       // 手机上历史按最后查看时间排列，包括已完成但仍可复核的成片。
       const js=await myJobs();
-      id=js[0]?.id;
+      id=js.find(j=>j.params?.mode!=='anime')?.id;
     }catch{loadNote('没能读到你的视频，内容都还在。',true);return;}
   }
   if(!id||watching)return;

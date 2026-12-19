@@ -46,6 +46,11 @@ class Worker:
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
                              make_music=self.make_music)
+        from animator import Anime
+        self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
+
+    def _publish_image(self, f):
+        return self.blob.put(f'myvideo/out/{Path(f).name}', Path(f).read_bytes(), 'image/jpeg', ttl_days=7)
 
     def make_music(self, prompt, seconds):
         if prompt.startswith('asset:'):   # 用素材库里的音乐，不花钱
@@ -104,18 +109,18 @@ class Worker:
     # ---------- 主循环 ----------
     def resume(self):
         """接着处理重启前没做完的任务：写分镜到一半的重写（只花几分钱）；生成中的交给 pipeline（段落级防重提）。"""
-        rows, _ = self.db.q("SELECT id, status FROM MyVideoJob WHERE status IN ('claimed','running','planning','redoing')", [])
+        rows, _ = self.db.q("SELECT id, status FROM MyVideoJob WHERE status IN ('claimed','running','planning','drawing','redoing')", [])
         for r in rows:
-            self.start(r['id'], {'planning': 'plan', 'redoing': 'redo'}.get(r['status'], 'gen'))
+            self.start(r['id'], {'planning': 'plan', 'drawing': 'draw', 'redoing': 'redo'}.get(r['status'], 'gen'))
 
     def tick(self):
         self.heartbeat()
-        for st, new, kind in (('plan_queued', 'planning', 'plan'), ('queued', 'claimed', 'gen'), ('redo_queued', 'redoing', 'redo')):
+        for st, new, kind in (('plan_queued', 'planning', 'plan'), ('draw_queued', 'drawing', 'draw'), ('queued', 'claimed', 'gen'), ('redo_queued', 'redoing', 'redo')):
             rows, _ = self.db.q(f"SELECT id FROM MyVideoJob WHERE status='{st}' ORDER BY created LIMIT 3", [])
             for r in rows:
                 _, n = self.db.q(f"UPDATE MyVideoJob SET status='{new}', updated=? WHERE id=? AND status='{st}'", [time.time(), r['id']])
                 if n == 1:
-                    self.log({'plan': '取到分镜任务', 'gen': '取到生成任务', 'redo': '取到重做任务'}[kind], r['id'])
+                    self.log({'plan': '取到分镜任务', 'draw': '取到画图任务', 'gen': '取到生成任务', 'redo': '取到重做任务'}[kind], r['id'])
                     self.start(r['id'], kind)   # 读任务、取照片都在线程里做，出错会重试并写回结局
 
     def cache_dir(self, job):
@@ -185,6 +190,10 @@ class Worker:
         for f in self.out.glob('*_*'):   # 分段和配乐留 30 天，供单段重做；成片不动
             if re.search(r'_((hd\d+_)?seg\d+(_take\d+)?\.mp4|music\.(?!mp4$)\w+|photo\d+\.jpg)$', f.name) and time.time() - f.stat().st_mtime > SEG_KEEP_DAYS * 86400:
                 f.unlink(missing_ok=True)
+        def status(jid):
+            rows, _ = self.db.q('SELECT status FROM MyVideoJob WHERE id=?', [jid])
+            return rows[0]['status'] if rows else None
+        self.anime.cleanup(status)
 
     def start(self, jid, kind='gen'):
         with self.lock:
@@ -203,6 +212,8 @@ class Worker:
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
                     if kind == 'redo':
                         self.redo(job)
+                    elif kind == 'draw':
+                        self._lib(); self.anime.draw(job, self.save_all)
                     elif kind == 'plan' and not job['tasks']:
                         self.make_plan(job)
                     else:
@@ -213,6 +224,13 @@ class Worker:
                     err = f'Mac 处理出错：{type(e).__name__}: {e}'[:300]
                     if i < 2:
                         time.sleep(self.retry_s * (i + 1))
+            if kind == 'draw':   # 画好的图都还在，回到看图这一步，可以重画
+                if job is None:
+                    self._write("UPDATE MyVideoJob SET status='drawn', error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
+                for f in list(job['params'].get('frames') or []) + list((job['params'].get('plates') or {}).values()):
+                    if f['status'] in ('todo', 'drawing'):
+                        f.update(status='done' if f['v'] else 'failed', error=err)
+                job.update(status='drawn', error=err); self.save_all(job); return
             if kind == 'redo':   # 重做出错：原来的成片不能因此变成失败
                 if job is None:
                     self._write("UPDATE MyVideoJob SET status='done', error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
@@ -259,6 +277,13 @@ class Worker:
 
     def make_plan(self, job):
         p = job['params']
+        if p.get('mode') == 'anime':
+            try:
+                p['storyboard'] = self.anime.write(job); job.update(status='planned', error=None)
+            except PlanError as e:
+                job.update(status='plan_failed', error=str(e)[:300])
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage(); self.save_all(job)
+            self.log('动画分镜', job['id'], job['status']); return
         if p.get('rewrite') and p.get('storyboard'):
             return self.rewrite_plan(job)
         try:
@@ -296,6 +321,10 @@ class Worker:
     def process(self, job):
         p = job['params']
         d = self.cache_dir(job)
+        if p.get('mode') == 'anime' and not any(x.get('task_id') for t in job['tasks'] for x in t['segs']):   # 选好的分镜图就是每一镜的首帧；提交后用缓存里那份，不再变
+            d.mkdir(parents=True, exist_ok=True)
+            for i, b in enumerate(self.anime.images(job)):
+                (d / f'img{i + 1:02d}.jpg').write_bytes(b)
         images = self.fetch_images(job)   # 首次从云端取，之后（确认分镜、重启）用 Mac 本地缓存
         job['status'] = 'running'
         self.direct(job, images)
@@ -353,6 +382,16 @@ class Worker:
         from _core import attach_beats, seg_keys
         p = job['params']; sb = p.get('storyboard')
         if not sb:
+            return
+        if p.get('mode') == 'anime':
+            for t in job['tasks']:
+                if t['status'] in TASK_FINAL or any(x.get('task_id') for x in t['segs']) or all(x.get('prompt_en') for x in t['segs']):
+                    continue
+                try:
+                    self.anime.direct(job, t, images or [])
+                except Exception as e:
+                    t.update(status='failed', error=f'动作提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}'); self.log('动画提示词失败', job['id'], str(e)[:160])
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage(); self.save_all(job)
             return
         miss = p.get('beats_missing')
         if miss and not any(x.get('task_id') for t in job['tasks'] for x in t['segs']):   # 看图后改了时长 / 工具，多出来的段先补写

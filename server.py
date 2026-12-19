@@ -168,6 +168,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/library':
             from urllib.parse import parse_qs
             return self._lib(lambda: lib.handle_get(my_lib(), parse_qs(urlparse(self.path).query)))
+        if path == '/api/anime':
+            from urllib.parse import parse_qs
+            import _anime
+            return self._lib(lambda: _anime.cast_view(my_lib(), parse_qs(urlparse(self.path).query).get('style', ['C'])[0]))
         if path == '/api/library/file':
             from urllib.parse import parse_qs
             try:
@@ -248,7 +252,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             if path == '/api/estimate':
                 return self._json(200, estimate(req, MAX_JOB_USD))
-            if path in ('/api/plan', '/api/confirm', '/api/generate') and not (TOKEN and BASE):
+            if path in ('/api/plan', '/api/confirm', '/api/generate', '/api/anime') and not (TOKEN and BASE):
                 raise ValueError('本机还没配置 Compass：设置 COMPASS_BASE_URL 和 COMPASS_AUTH_TOKEN 后重启')
             if path == '/api/plan':
                 from plan import new_plan_job
@@ -257,6 +261,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 from confirm import handle
                 try:
                     return self._json(200, handle(LOCAL_DB, req, MAX_JOB_USD, my_lib()))
+                except LookupError as e:
+                    return self._json(404, {'error': str(e)})
+                except PermissionError as e:
+                    return self._json(409, {'error': str(e)})
+            if path == '/api/anime':
+                import _anime
+                try:
+                    return self._json(200, _anime.handle_post(req, LOCAL_DB, my_lib(), MAX_JOB_USD))
                 except LookupError as e:
                     return self._json(404, {'error': str(e)})
                 except PermissionError as e:

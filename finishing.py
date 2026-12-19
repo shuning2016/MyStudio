@@ -84,6 +84,51 @@ def _colour(path, t0, t1):
     return [x / n for x in acc]
 
 
+ASS_HEAD = '''[Script Info]
+ScriptType: v4.00+
+PlayResX: {W}
+PlayResY: {H}
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: S,Hiragino Sans GB,{size},&H00F8FCFD,&H00F8FCFD,&H0046362A,&H64000000,-1,0,0,0,100,100,1,0,1,{line},0,2,{side},{side},{up},1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+'''
+
+
+def subtitles(lines, edges, W, H):
+    """每镜一句字幕 → ASS 文本；时间比镜头两头各缩一点，切镜头时字幕不会跨过去。没有字幕返回 ''。"""
+    ts = lambda x: f'{int(x // 3600)}:{int(x % 3600 // 60):02d}:{x % 60:05.2f}'
+    ev = []
+    for s, a, b in zip(lines, edges, edges[1:]):
+        s = re.sub(r'[{}\\\\\n\r]', ' ', str(s or '')).strip()
+        if s and b - a > .6:
+            ev.append(f'Dialogue: 0,{ts(a + .25)},{ts(b - .15)},S,,0,0,0,,{s}')
+    k = min(W, H)
+    return ASS_HEAD.format(W=W, H=H, size=round(k * .062), line=round(k * .005, 1), side=round(W * .06), up=round(H * .06)) + '\n'.join(ev) + '\n' if ev else ''
+
+
+def finish_plain(src, out, cuts=None, subs=()):
+    """动画用的后期：颜色和画风一点不动，只放大到长边 1920、烧字幕、高码率。"""
+    info = probe(src); w, h, dur = info['w'], info['h'], info['dur']
+    if not (w and h and dur):
+        raise ValueError('读不出视频尺寸')
+    k = max(1, LONG_EDGE / max(w, h)); W, H = round(w * k / 2) * 2, round(h * k / 2) * 2
+    edges = [0.0] + sorted(cuts or []) + [dur]
+    f = [f'scale={W}:{H}:flags=lanczos', 'setsar=1']
+    with tempfile.TemporaryDirectory() as td:
+        text = subtitles(subs, edges, W, H) if len(subs or ()) == len(edges) - 1 else ''   # 切点数和镜头数对不上就不烧，免得字幕错位
+        if text:
+            a = Path(td) / 's.ass'; a.write_text(text, encoding='utf-8')
+            f.append(f'ass={a}:fontsdir=/System/Library/Fonts')
+        _run(['-v', 'error', '-i', str(src), '-vf', ','.join(f + ['format=yuv420p']), '-map', '0:v', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'slow', '-crf', '17',
+              '-maxrate', '16M', '-bufsize', '32M', '-c:a', 'copy', '-movflags', '+faststart', str(out)], timeout=1800)
+    return dict(scope=False, size=f'{W}×{H}', shots=len(edges) - 1, plain=True, subs=bool(text))
+
+
 def finish(src, out, scope=False, cuts=None):
     """src → out（不能同名）。按切点分镜头：每个镜头自己的宽银幕构图（不跨切点平滑）、颜色先对齐到整片平均，再统一调色。
     返回说明 dict(scope=是否裁了宽银幕, size='宽×高', shots=镜头数)。"""
@@ -123,11 +168,13 @@ def finish(src, out, scope=False, cuts=None):
     return dict(scope=bool(cut), size=f'{W}×{H}', shots=len(shots))
 
 
-def finish_inplace(path, scope=False, log=print, cuts=None):
+def finish_inplace(path, scope=False, log=print, cuts=None, task=None):
     """就地做后期；出错就保留原片（成片已经付过钱，后期失败不能让它丢掉）。返回说明或 None。"""
     path = Path(path); tmp = path.with_name(path.stem + '_cine.mp4')
     try:
-        r = finish(path, tmp, scope, cuts)
+        r = finish_plain(path, tmp, cuts, task.get('subs')) if (task or {}).get('anime') else finish(path, tmp, scope, cuts)
+        if r.get('subs') is False and any((task or {}).get('subs') or []):
+            task['warn'] = '字幕没能加上（镜头数和切点对不上），画面是完整的'
         if not probe(tmp)['dur']:
             raise RuntimeError('后期输出不是视频')
         tmp.replace(path)

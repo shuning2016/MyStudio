@@ -58,6 +58,9 @@ def friendly_claude(status, text):
     low = text.lower()
     if 'credit balance' in low or status == 402:
         return '个人 Anthropic 账号余额不足，请到 console.anthropic.com 充值（没有改用 Compass）'
+    if 'usage limits' in low:   # 用户自己在 Console 设的每月上限
+        m = re.search(r'on (\d{4}-\d\d-\d\d)', text)
+        return '个人 Anthropic 账号到了每月用量上限' + (f'，{m.group(1)} 自动恢复' if m else '') + '；要现在用，请到 console.anthropic.com 的 Limits 调高'
     if status in (401, 403):
         return f'个人 Anthropic 密钥无效或没有权限（HTTP {status}）'
     if status in (429, 529):
@@ -188,7 +191,7 @@ class Planner:
                 return self._chat_once(model, content, max_tokens, step, cache_first)
             except PlanError as e:
                 errs.append(f'{model}: {e}')
-                if re.search('余额不足|密钥', str(e)):   # 账号本身的问题，换模型也没用
+                if re.search('余额不足|密钥|用量上限', str(e)):   # 账号本身的问题，换模型也没用
                     raise
                 self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
         raise PlanError('；'.join(errs)[:300])
@@ -211,7 +214,7 @@ class Planner:
             body['thinking'] = {'type': 'between_tools'}   # 看图不需要长思考（学堂同样做法）
         for i in range(3):
             try:
-                r = self.post(ANTHROPIC_URL, headers={'x-api-key': self.claude_key, 'anthropic-version': '2023-06-01'}, timeout=300, json=body)
+                r = self.post(ANTHROPIC_URL, headers={'x-api-key': self.claude_key, 'anthropic-version': '2023-06-01'}, timeout=600 if max_tokens > 20000 else 300, json=body)
             except requests.RequestException as e:
                 if i < 2 and isinstance(e, requests.ConnectionError) and not isinstance(e, requests.Timeout):
                     time.sleep(self.retry_s * (i + 1)); continue   # 抽帧请求有几 MB，家里网络偶尔会断

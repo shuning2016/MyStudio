@@ -22,6 +22,7 @@ from _compass import crop_to, image_size, is_draft, is_internal
 TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
 SEG_BAD = ('failed', 'unknown')
 SEG_TIMEOUT_S = 90 * 60
+ANIME_PARALLEL = 4        # 动画镜头多：同时最多生成几镜
 ERROR_TIMEOUT_S = 24 * 3600   # 查询/下载一直出错（断网、Compass 余额不足）时最多等这么久：视频已付费，不轻易放弃
 
 
@@ -364,15 +365,21 @@ class Pipeline:
     # ---- 单个工具的一轮推进 ----
     def _step(self, job_id, t, prompt, ratio_req, images, save, photos=()):
         segs = t['segs']; changed = False
-        bad = [s for s in segs if s['status'] in SEG_BAD]
+        free = bool(t.get('anime'))   # 动画每镜各自独立：一镜失败不影响别的镜继续生成
+        bad = [] if free else [s for s in segs if s['status'] in SEG_BAD]
         for s in segs:
             if s['status'] == 'running':
                 changed |= self._poll(job_id, t, s)
             elif s['status'] == 'queued' and not bad and self._ready(t, s):
                 self._submit(t, s, prompt, ratio_req, images, save, photos); changed = True
-                if s['status'] in SEG_BAD:
+                if s['status'] in SEG_BAD and not free:
                     bad.append(s)
         bad = [s for s in segs if s['status'] in SEG_BAD]
+        if free and bad:
+            if any(s['status'] in ('queued', 'running', 'submitting') for s in segs):
+                bad = []
+            elif any(s['status'] == 'done' for s in segs):
+                bad = [s for s in bad if not self._still(job_id, t, s, images)]; changed = True
         if bad:
             for s in segs:
                 if s['status'] == 'queued':
@@ -390,7 +397,26 @@ class Pipeline:
         self._sum(t)
         return changed
 
+    def _still(self, job_id, t, s, images):
+        """这一镜没生成出来：先用分镜图静止代替，片子照样拼出来，用户再单独重做这一镜。"""
+        if not images or not isinstance(s.get('first'), int):
+            return False
+        local = self.out / f'{job_id}_{t["tool"]}_{t["n"]}_seg{s["i"] + 1}.mp4'
+        try:
+            ref = next(probe(x['local']) for x in t['segs'] if x['status'] == 'done' and x.get('local')); W, H, fps = ref['w'], ref['h'], ref['fps']
+            with tempfile.TemporaryDirectory() as td:
+                f = Path(td) / 'f.jpg'; f.write_bytes(images[s['first']])
+                _run(['-v', 'error', '-loop', '1', '-i', str(f), '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', str(s['duration']), '-vf',
+                      f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={fps}', '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(local)])
+        except Exception as e:
+            self.log('静止画面代替也没做成', job_id, s['i'] + 1, str(e)[:120]); return False
+        s.update(status='done', still=True, still_why=s.get('error'), local=str(local), finished_at=time.time(), error=None)
+        t['warn'] = f'第 {"、".join(str(x["i"] + 1) for x in t["segs"] if x.get("still"))} 镜没生成成功，先用分镜图代替，可以单独重做这一镜'
+        return True
+
     def _ready(self, t, s):
+        if t.get('anime') and sum(x['status'] in ('running', 'submitting') for x in t['segs']) >= ANIME_PARALLEL:
+            return False
         if s['first'] != 'prev':
             return True
         prev = t['segs'][s['i'] - 1]
@@ -521,7 +547,7 @@ class Pipeline:
                 if s.get('local') and Path(s['local']) == Path(final) and Path(final).is_file():
                     keep = Path(final).with_name(Path(final).stem + '_seg1.mp4'); part = keep.with_suffix('.part')
                     shutil.copyfile(final, part); part.replace(keep); s['local'] = str(keep)
-            r = finish_inplace(final, t.get('scope'), self.log, t.get('cut_times', [] if len(t.get('segs') or []) <= 1 else None))
+            r = finish_inplace(final, t.get('scope'), self.log, t.get('cut_times', [] if len(t.get('segs') or []) <= 1 else None), t)
             if r:
                 t['cine'] = r; src = None   # 成片变了，不能再用厂商的原始链接
         try:

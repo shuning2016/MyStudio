@@ -12,7 +12,7 @@
       "permanent": false
     },
     {
-      "source": "/:page(simple|studio|library).html",
+      "source": "/:page(simple|studio|library|anime).html",
       "has": [
         {
           "type": "host",
@@ -79,6 +79,9 @@
       "maxDuration": 30
     },
     "api/redo.py": {
+      "maxDuration": 30
+    },
+    "api/anime.py": {
       "maxDuration": 30
     }
   },

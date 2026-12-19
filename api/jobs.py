@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from _http import send, body  # noqa: E402
 from _auth import require  # noqa: E402
 
-BUSY = ('plan_queued', 'planning', 'queued', 'claimed', 'running', 'redo_queued', 'redoing')
+BUSY = ('plan_queued', 'planning', 'draw_queued', 'drawing', 'queued', 'claimed', 'running', 'redo_queued', 'redoing')
 
 
 def list_jobs(db, n=40):

@@ -1,0 +1,96 @@
+"""真浏览器走一遍动画故事页面：写故事 → 改分镜 → 看画面、标记重画 → 选模型生成 → 成片 → 换模型再做。
+本机服务 + 内存数据库，Mac 那边的结果直接写进数据库，不连外部服务。截图 /tmp/mv_anime_*.png。运行：python3 tests/anime_ui_test.py"""
+import base64, importlib.util, json, os, sys, tempfile, threading, time
+from pathlib import Path
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
+os.environ['MYVIDEO_WORKER'] = '0'
+import http.server                      # noqa: E402
+import server                           # noqa: E402
+import _library as lib                  # noqa: E402
+from _mvqueue import LocalDB, LocalBlob  # noqa: E402
+from media_fixture import sample_mp4    # noqa: E402
+spec = importlib.util.spec_from_file_location('cdp', os.path.expanduser('~/My Projects/Python projects/MyReader/tests/cdp.py'))
+cdp = importlib.util.module_from_spec(spec); spec.loader.exec_module(cdp)
+ok = True
+def check(name, cond, extra=''):
+    global ok; ok &= bool(cond); print(('✅' if cond else '❌'), name, extra)
+
+
+server.TOKEN, server.BASE = server.TOKEN or 'x', server.BASE or 'https://compass.test'
+tmp = Path(tempfile.mkdtemp()); db = server.LOCAL_DB = server.LIB_DB = LocalDB(':memory:'); server.LOCAL_BLOB = LocalBlob(tmp / 'req', tmp / 'out')
+me = server.my_lib(); root = lib.add_folder(me, '卡通人物')['id']
+for n in ('小明_C_正面', '小明_C_校服', '小红_C_正面', '阿花_C_正面', '小明_A_正面'):
+    lib._insert(me, 'image', n, root, 'ready', ext='jpg')
+PORT = 8797
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), server.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
+shot = lambda ws, n: Path(f'/tmp/mv_anime_{n}.png').write_bytes(base64.b64decode(ws.call('Page.captureScreenshot', format='png')['data']))
+PIX = 'data:image/svg+xml;base64,' + base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#4FB3A9"/></svg>').decode()
+job = lambda: json.loads(db.q("SELECT params FROM MyVideoJob ORDER BY created DESC LIMIT 1")[0][0]['params'])
+status = lambda: db.q("SELECT status FROM MyVideoJob ORDER BY created DESC LIMIT 1")[0][0]['status']
+
+
+def mac(st, fn=lambda p: None, tasks=None, err=None):
+    r = db.q("SELECT id, params FROM MyVideoJob ORDER BY created DESC LIMIT 1")[0][0]; p = json.loads(r['params']); fn(p)
+    db.q('UPDATE MyVideoJob SET status=?, params=?, updated=?, error=? WHERE id=?', [st, json.dumps(p), time.time(), err, r['id']])
+    if tasks is not None: db.q('UPDATE MyVideoJob SET tasks=? WHERE id=?', [json.dumps(tasks), r['id']])
+
+
+def wide(ws): return cdp.ev(ws, 'document.documentElement.scrollWidth>innerWidth')
+
+
+p_, ws = cdp.launch(375, 812, 2)
+try:
+    ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/anime.html'); cdp.wait(ws, "document.readyState==='complete'", 20)
+    cdp.ev(ws, "window.alert=m=>{window.LAST=m};window.confirm=()=>true;1")
+    check('角色自动从素材库读出来', cdp.wait(ws, "document.querySelectorAll('.who').length===3", 10))
+    check('375px 故事页不溢出', not wide(ws)); shot(ws, '1')
+    cdp.ev(ws, "$('go').click();1"); check('没写故事有提示', cdp.wait(ws, "(window.LAST||'').includes('故事')", 5))
+    cdp.ev(ws, "$('oStyle').children[1].click();1"); check('换画风，角色跟着换', cdp.wait(ws, "document.querySelectorAll('.who').length===1", 10))
+    cdp.ev(ws, "$('oStyle').children[0].click();1"); cdp.wait(ws, "document.querySelectorAll('.who').length===3", 10)
+    cdp.ev(ws, "document.querySelector('.who').click();$('story').value='阿花偷吃饼干';$('go').click();1")
+    check('提交后显示进度', cdp.wait(ws, "!$('wait').hidden&&$('c1').hidden", 10) and status() == 'plan_queued' and len(job()['who']) == 1)
+
+    sb = dict(title='找<b>饼干</b>', style='暖', music_zh='轻快', music='x', props='六块饼干', cast=[dict(name='小明', outfit='校服')], locs=[dict(id='L1', name='客厅', desc='有沙发的客厅，窗在左边')],
+              shots=[dict(sec=5, loc='L1', who=['小明'], frame='站着', action='抬头', cam='中景', line='小明：饼干呢？'), dict(sec=4, loc='L1', who=['小红', '阿花'], frame='坐着', action='摇尾巴', cam='近景', line=''),
+                     dict(sec=4, loc='L1', who=[], frame='空盘', action='碎屑滚落', cam='特写', line='')])
+    mac('planned', lambda p: p.update(storyboard=sb))
+    check('分镜自动出来', cdp.wait(ws, "document.querySelectorAll('.shot').length===3", 15))
+    check('标题里的标签不会被执行', cdp.ev(ws, "!document.querySelector('#c2 h2 b')")); check('375px 分镜页不溢出', not wide(ws)); shot(ws, '2')
+    cdp.ev(ws, "const x=document.querySelector('[data-s=\"0\"][data-k=line]');x.value='小明：谁吃的？';x.oninput();document.querySelector('[data-w=\"2\"][data-n=阿花]').click();document.querySelector('[data-del=\"1\"]').click();1")
+    check('改字幕、加人、删镜头都留着', cdp.ev(ws, "SB.shots.length===2&&SB.shots[0].line==='小明：谁吃的？'&&SB.shots[1].who[0]==='阿花'"))
+    check('价格跟着镜头数变', '0.26' in cdp.ev(ws, "$('dr').textContent"), cdp.ev(ws, "$('dr').textContent"))
+    cdp.ev(ws, "$('dr').click();1"); check('提交画图', cdp.wait(ws, "J.status==='draw_queued'", 10) and len(job()['frames']) == 2 and job()['storyboard']['shots'][0]['line'] == '小明：谁吃的？')
+
+    v = lambda **k: dict(url=PIX, local='x', problems=[], **k)
+    def half(p): p['plates']['L1'].update(v=[v()], status='done'); p['frames'][0].update(v=[v()], status='done'); p['frames'][1]['status'] = 'drawing'
+    mac('drawing', half); check('画一张出来一张', cdp.wait(ws, "$('c3').textContent.includes('已画好 1/2')", 15)); shot(ws, '3')
+    def full(p): p['frames'][1].update(v=[dict(v(), problems=['阿花画小了']), v()], pick=1, status='done')
+    mac('drawn', full); check('画完后报价四个模型', cdp.wait(ws, "[...document.querySelectorAll('.tool')].filter(x=>x.textContent.includes('$')).length===4&&!$('mk').disabled", 15), cdp.ev(ws, "$('c3')?.innerText.slice(-200)"))
+    check('375px 画面页不溢出', not wide(ws)); shot(ws, '4')
+    cdp.ev(ws, "document.querySelector('#c3 [data-open=\"1\"]').click();1"); cdp.wait(ws, "$('dl').open", 5)
+    cdp.ev(ws, "document.querySelector('#dl [data-k=\"0\"]').click();document.querySelector('#dl [data-take]').click();1")
+    check('大图里能把 AI 的意见填进去', cdp.ev(ws, "$('nt').value") == '阿花画小了'); shot(ws, '5')
+    cdp.ev(ws, "document.querySelector('#dl [data-use]').click();1"); check('换回旧版本', cdp.wait(ws, "!$('dl').open&&J.params.frames[1].pick===0", 10))
+    cdp.ev(ws, "document.querySelector('#c3 [data-open=\"0\"]').click();$('nt').value='眼镜没画';document.querySelector('#dl [data-mark]').click();1")
+    check('标记后按钮变成重画', cdp.wait(ws, "$('rd')?.textContent.includes('重画 1 张')", 5), cdp.ev(ws, "$('rd')?.textContent||''"))
+    cdp.ev(ws, "$('rd').click();1"); check('重画提交，带着意见', cdp.wait(ws, "J.status==='draw_queued'", 10) and job()['frames'][0]['note'] == '眼镜没画' and job()['frames'][1]['status'] == 'done')
+    mac('drawn', lambda p: p['frames'][0].update(v=[v(), v()], pick=1, status='done', note='')); cdp.wait(ws, "$('mk')&&!$('mk').disabled", 15)
+    cdp.ev(ws, "document.querySelector('[data-t=kling]').click();$('mk').click();1"); cdp.wait(ws, "$('cf').open", 5)
+    check('生成前确认价格，提醒有问题的图', '可灵' in cdp.ev(ws, "$('cfP').textContent") and '1 张图' in cdp.ev(ws, "$('cfP').textContent"), cdp.ev(ws, "$('cfP').textContent"))
+    cdp.ev(ws, "$('cfY').click();1"); check('生成任务排队', cdp.wait(ws, "J.status==='queued'", 10) and job()['tools'] == ['kling'] and job()['subs'] is True)
+
+    t = json.loads(db.q("SELECT tasks FROM MyVideoJob")[0][0]['tasks'])
+    t[0]['status'] = 'running'; t[0]['segs'][0].update(status='done', task_id='a'); t[0]['segs'][1].update(status='running', task_id='b'); mac('running', tasks=t)
+    check('看得到每镜进度', cdp.wait(ws, "$('c4').textContent.includes('已完成 1/2 镜')", 15)); shot(ws, '6')
+    f = tmp / 'out' / 'v.mp4'; f.parent.mkdir(exist_ok=True); f.write_bytes(sample_mp4(2))
+    t[0].update(status='done', video='/nope.mp4', actual_duration=9, review=dict(summary='整体流畅')); mac('done', tasks=t)
+    check('成片、AI 检查、三个去处', cdp.wait(ws, "!!document.querySelector('#c4 video')&&$('c4').textContent.includes('整体流畅')&&!!document.querySelector('#c4 [data-back]')", 15)); check('375px 成片页不溢出', not wide(ws)); shot(ws, '7')
+    old = cdp.ev(ws, 'J.id'); cdp.ev(ws, "document.querySelector('#c4 [data-back]').click();1")
+    check('换模型再做：复制一份回到画面', cdp.wait(ws, f"J.id!=='{old}'&&J.status==='drawn'&&!$('c3').hidden&&$('c4').hidden", 10))
+    cdp.ev(ws, "document.querySelector('[data-new]').click();1"); check('开始新动画，旧的在列表里', cdp.wait(ws, "!$('c1').hidden&&document.querySelectorAll('[data-j]').length===2", 10), cdp.ev(ws, "$('hist').innerText"))
+    ws.call('Emulation.setDeviceMetricsOverride', width=1200, height=900, deviceScaleFactor=1, mobile=False); time.sleep(.4); shot(ws, '8'); check('电脑宽度不溢出', not wide(ws))
+    ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/simple.html#job={old}'); check('做完的动画能在照片视频页继续重做', cdp.wait(ws, "location.pathname.includes('simple')&&document.readyState==='complete'&&!!document.querySelector('video')", 15)); shot(ws, '9')
+finally:
+    p_.kill()
+print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)

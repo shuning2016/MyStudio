@@ -1,0 +1,292 @@
+"""动画故事的 Mac 端：写故事分镜 → 画场景和每一镜的分镜图 → 写英文动作提示词。由 worker.py 调用，状态和规则见 api/_anime.py。
+
+- 角色长什么样，全靠素材库的定稿图当参考，不靠文字描述：每一镜都带上出场角色（穿这次衣服）的正面图、脸部特写、全家合照（定身高）、这个场景的空镜。
+- 每张图画完让 AI 对着定稿图检查一次（少人 / 多人 / 衣服不对 / 眼镜 / 大小比例 / 手脚），有硬伤自动重画一次；还有问题就写在卡片上，由用户决定。
+- 画图走 Compass（Nano Banana 2.1），同步返回，失败不扣费；写故事和检查走个人 Claude。
+"""
+import base64, json, re, shutil, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import requests
+import skillbook
+from _anime import STYLES, chosen, clean
+from maclib import to_jpeg
+from planner import PlanError, _shrink, friendly_http, parse_json
+
+IMAGE_MODEL = 'gemini-nano-banana-2.1'
+LOOK = {'C': 'hand-drawn 2D Japanese animated film look: clean thin warm-brown line art, flat watercolour-like shading, painted background',
+        'A': 'refined 3D animated feature film rendering: soft global illumination, gentle subsurface skin, detailed but uncluttered sets'}
+PARALLEL = 4
+
+
+class Anime:
+    def __init__(self, planner, library, base, token, out, publish, post=requests.post, log=print, retry_s=5):
+        """publish(路径)->给页面看的链接（7 天）。"""
+        self.planner, self.library, self.base, self.token = planner, library, base, token
+        self.out, self.publish, self.post, self.log, self.retry_s = Path(out), publish, post, log, retry_s
+        self.lock = threading.RLock()
+
+    def dir(self, jid):
+        d = self.out / 'anime' / jid; d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    # ---------- 1 写故事 ----------
+    def write(self, job):
+        p = job['params']; ros = p['roster']; n = max(3, min(15, round(p['duration'] / 4.6)))
+        cast = '\n'.join(f'- {k}：可选衣服 {("、".join(c["outfits"]) or "（只有平常衣服）")}' for k, c in ros['chars'].items())
+        ask = f'''你是动画短片的编剧兼分镜师。把下面的故事写成一条约 {p["duration"]} 秒的动画短片分镜，{n} 个镜头左右（最多 15 个），{p["ratio"]}，{STYLES[p["style_key"]]}画风。
+
+故事：「{job["prompt"]}」
+{("用户对上一版的意见：" + p["plan_note"]) if p.get("plan_note") else ""}
+
+素材库里的角色（名字必须照抄；故事里的其他叫法要对应到这些名字，例如带姓、昵称、「全家」「女儿」「狗」）：
+{cast}
+{("只让这些角色出场：" + "、".join(p["who"])) if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
+{("角色固定特征：" + chr(10) + ros["notes"]) if ros.get("notes") else ""}
+
+写法：
+- 先想清楚起因、误会或升级、转折、结尾一个小反转。每个出场角色都要有自己的作用，不能只是站着。笑点要看得见，不靠台词解释。
+- 每镜只有一个主要动作，{4}–8 秒；相邻两镜的景别要不同（远、中、近、特写交替）。同框 4 个以上角色的镜头不超过三分之一。
+- frame 写这一镜**开始那一刻**的静止画面：景别、每个出场角色在哪、朝哪边、什么姿势和表情、关键道具的位置和数量。action 写接下来几秒发生什么，必须能从 frame 那个画面自然动起来。
+- 角色只能做身体做得到的事；动物不说话、不像人一样用手。
+- line 是字幕，最多 14 个字，写成「谁：说什么」；大约一半的镜头不需要，留空。
+- locs 是场景，尽量只用 1–2 个。desc 写清楚空场景里有什么家具、颜色、窗户和光从哪边来，不写人物。
+- props 写贯穿全片的道具长什么样（形状、颜色、数量），每一镜都会照着画。给动物吃的东西要安全（狗不能吃巧克力、葡萄、洋葱）。
+- cast 给每个出场角色挑衣服：按故事的地点和季节从可选衣服里照抄一个名字；在学校就穿校服；没有合适的填空字符串（平常衣服）。
+- 适合全家看，不出现受伤、危险模仿、品牌或现有动漫角色。
+
+景别和镜头参考：
+{skillbook.section(skillbook.load(skillbook.CINEMA), "1. Shot sizes tell the story")}
+
+只输出 JSON：
+{{"title": "片名", "style": "一句中文：画面色调和光线", "music_zh": "配乐一句中文", "music": "配乐英文描述，纯音乐", "props": "道具说明",
+ "cast": [{{"name": "角色名", "outfit": "衣服名或空"}}], "locs": [{{"id": "L1", "name": "客厅", "desc": "空场景描述"}}],
+ "shots": [{{"sec": 5, "loc": "L1", "who": ["角色名"], "frame": "开始那一刻的画面", "action": "接下来的动作", "cam": "景别；镜头怎么动", "line": "谁：台词，或空"}}]}}'''
+        err = None
+        for k in range(2):
+            try:
+                d = parse_json(self.planner.chat([{'type': 'text', 'text': ask + (f'\n\n上次的回答有问题：{err}。请重写完整 JSON。' if err else '')}], max_tokens=26000, step='写分镜·动画'))
+                return clean(d, ros)
+            except (ValueError, TypeError, AttributeError) as e:   # 格式或内容不合规：带着原因再写一次
+                err = str(e)[:200]
+        raise PlanError(f'分镜没写成：{err}')
+
+    # ---------- 2 画图 ----------
+    def _image(self, parts, ratio):
+        """返回 (图片字节, 花费)。连接出错、限流、5xx 重试；403 多半是没连公司网络，不重试。"""
+        body = {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': ratio, 'imageSize': '2K'}}}
+        err = ''
+        for i in range(3):
+            if i:
+                time.sleep(self.retry_s * i)
+            try:
+                r = self.post(f'{self.base}/models/{IMAGE_MODEL}:generateContent', headers={'Authorization': 'Bearer ' + self.token}, json=body, timeout=280)
+            except requests.RequestException as e:
+                err = f'连不上 Compass：{type(e).__name__}'; continue
+            if r.status_code != 200:
+                err = friendly_http(r.status_code, r.text)
+                if r.status_code == 429 or r.status_code >= 500:
+                    continue
+                raise PlanError(err)
+            d = r.json(); usd = float((d.get('usageMetadata') or {}).get('priceCostUsd') or 0)
+            with self.lock:
+                self.planner._record('画分镜图', IMAGE_MODEL, 0, 0, usd)
+            for x in ((d.get('candidates') or [{}])[0].get('content') or {}).get('parts') or []:
+                if x.get('inlineData') and not x.get('thought'):
+                    return base64.b64decode(x['inlineData']['data']), usd
+            err = '模型没有返回图片（' + str((d.get('candidates') or [{}])[0].get('finishReason') or '原因不明') + '）'
+        raise PlanError(err)
+
+    def _ref(self, aid):
+        return {'inlineData': {'mimeType': 'image/jpeg', 'data': base64.b64encode(self.library.photo(aid)).decode()}}
+
+    @staticmethod
+    def _inline(b):
+        return {'inlineData': {'mimeType': 'image/jpeg', 'data': base64.b64encode(b).decode()}}
+
+    def _keep(self, job, name, f, data, usd, note=''):
+        """存一版：原图转成 1920 的 JPEG 留在 Mac 上，另发一份给页面看。"""
+        d = self.dir(job['id']); raw = d / f'{name}.tmp'; raw.write_bytes(data)
+        try:
+            jpg = d / f'{job["id"]}_{name}_v{len(f["v"]) + 1}.jpg'; jpg.write_bytes(to_jpeg(raw, 1920, 2))
+        finally:
+            raw.unlink(missing_ok=True)
+        f['v'].append(dict(local=str(jpg), url=self.publish(jpg), at=time.time(), usd=round(usd, 4), **({'note': note} if note else {})))
+        f['pick'] = len(f['v']) - 1
+
+    def _plate(self, job, loc, f):
+        p = job['params']
+        old = chosen(f); fix = f.get('note')
+        parts = [{'text': f'''BACKGROUND PLATE for an animated family film, {LOOK[p["style_key"]]}. An EMPTY set: no people, no animals.
+Place: {loc["desc"]}
+Overall light and colour: {p["storyboard"]["style"]}
+Wide establishing view at adult eye level, clear floor space in the middle for five characters to act, believable furniture scale for a 175 cm adult. Plain, uncluttered, no readable text, no logos, no split panels.'''
+                  + (f'\nThe user asks for this change compared with the image below: {fix}. Keep everything else the same.' if fix and old else '')}]
+        if fix and old:
+            parts.append(self._inline(Path(old['local']).read_bytes()))
+        b, usd = self._image(parts, p['ratio']); self._keep(job, f'plate_{loc["id"]}', f, b, usd, fix or '')
+
+    def _shot_parts(self, job, i, fixes, base=None):
+        """base：在这张上一版上改（不再给场景图，免得又把它整张贴进去）。"""
+        p = job['params']; sb = p['storyboard']; s = sb['shots'][i]; ros = p['roster']; wear = {c['name']: c['outfit'] for c in sb['cast']}
+        who = s['who']; plate = chosen(p['plates'][s['loc']])
+        n = len(who)
+        head = f'''One single film frame (not a sheet, not a comic page) for an animated family film, {LOOK[p["style_key"]]}.
+It is the OPENING FRAME of shot {i + 1}; the next seconds will be animated from it.
+
+FRAME (Chinese): {s["frame"]}
+WHAT HAPPENS NEXT, for pose readiness only: {s["action"]}
+SHOT SIZE AND CAMERA: {s["cam"]}. Compose for exactly this shot size.
+PROPS used through the whole film: {sb["props"]}
+LIGHT AND COLOUR: {sb["style"]}
+
+CHARACTERS: exactly {n} in the frame, each appearing ONCE: {", ".join(who) if who else "none - no people and no animals"}. Nobody else, no reflections or pictures of extra people.
+The reference images below are the approved final designs. Copy each character EXACTLY: face shape, eyes, glasses or no glasses, hairstyle and length, age, body build, clothes and shoes as in the reference. Only pose, expression and viewing angle change. Expressions stay natural and charming.
+{("FIXED FEATURES (Chinese):" + chr(10) + chr(10).join(l for l in ros["notes"].splitlines() if any(w in l for w in who) or "身高" in l)) if ros.get("notes") and who else ""}
+RELATIVE SIZE: follow the line-up reference: everybody keeps the same relative height as in it when standing on the same ground.
+SET: the empty background plate shows this room from far away. Build the frame from a NEW camera position inside the same room, as close as the shot size asks; do not paste the plate behind the characters. Each piece of furniture in the plate exists ONCE in the world: the sofa, table or toy a character uses IS the one from the plate, so it never appears a second time in the background. Keep furniture design, colours, window side and light. For medium and close shots the characters fill most of the frame height and only part of the room is visible.
+COUNT props exactly as written.
+Correct anatomy, five fingers, paws on animals. No text, letters, captions, watermarks, borders or split panels.'''
+        if base:
+            head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is this same frame. Keep its composition, camera, people, poses, colours and line work as they are, and change only this:\n' + '\n'.join('- ' + x for x in fixes)
+        elif fixes:
+            head += '\n\nTHE PREVIOUS ATTEMPT HAD THESE PROBLEMS, fix them:\n' + '\n'.join('- ' + x for x in fixes)
+        parts = [{'text': head}]
+        if base:
+            parts += [{'text': 'PREVIOUS VERSION, edit this image:'}, self._inline(base)]
+        elif plate:
+            parts += [{'text': 'SET (empty background plate):'}, self._inline(Path(plate['local']).read_bytes())]
+        for w in who:
+            c = ros['chars'][w]; o = wear.get(w)
+            parts += [{'text': f'CHARACTER {w}, full body in the clothes for this film:'}, self._ref(c['outfits'].get(o) or c['front'])]
+            if c.get('face') and n <= 3:
+                parts += [{'text': f'CHARACTER {w}, face from the front, three-quarter and side:'}, self._ref(c['face'])]
+            elif c.get('side') and n <= 3:
+                parts += [{'text': f'CHARACTER {w}, side view:'}, self._ref(c['side'])]
+        if n >= 2 and ros.get('lineup'):
+            parts += [{'text': 'LINE-UP, for relative height and size only (ignore the clothes and poses here):'}, self._ref(ros['lineup'])]
+        return parts
+
+    def _check(self, job, i, data):
+        """对着定稿图看这一镜有没有硬伤。返回 [问题]；检查本身没做成返回 None，不影响出图。"""
+        p = job['params']; s = p['storyboard']['shots'][i]; ros = p['roster']; wear = {c['name']: c['outfit'] for c in p['storyboard']['cast']}
+        img = lambda b, e: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, e)).decode()}}
+        c = [{'type': 'text', 'text': f'''核对一张动画分镜图。应该出场的角色：{"、".join(s["who"]) or "没有人和动物"}（每个只出现一次）。画面要求：{s["frame"]}
+先看每个角色的定稿图，再看【分镜图】。只报明显的硬伤：少了或多了角色、同一角色出现两次、认不出是谁（脸、发型、眼镜和定稿不符）、衣服明显不对、身高比例明显不对、手脚或身体畸形、同一件家具或道具重复出现（例如两张沙发、两张茶几）、道具数量不对、景别明显不对（要求中景近景却画成很小的人）、画成了多格或拼图、有乱码文字、关键动作和要求相反。镜头里只露出一部分身体是正常的。'''}]
+        for w in s['who']:
+            x = ros['chars'][w]
+            c += [{'type': 'text', 'text': f'【{w} 定稿】'}, img(self.library.photo(x['outfits'].get(wear.get(w)) or x['front']), 640)]
+        if len(s['who']) >= 2 and ros.get('lineup'):
+            c += [{'type': 'text', 'text': '【身高对比】'}, img(self.library.photo(ros['lineup']), 768)]
+        c += [{'type': 'text', 'text': '【分镜图】'}, img(data, 1280), {'type': 'text', 'text': '只输出 JSON：{"problems": ["一句话写清楚哪个角色、哪里不对、应该怎样"]}，没有硬伤就给空数组，最多 4 条。'}]
+        try:
+            d = parse_json(self.planner.chat(c, max_tokens=1500, step='看图·分镜图'))
+            return [str(x).strip()[:160] for x in d.get('problems') or [] if str(x).strip()][:4]
+        except Exception as e:
+            self.log('分镜图检查没做成', job['id'], i + 1, str(e)[:120]); return None
+
+    def _shot(self, job, i, f, save):
+        fixes = [f['note']] if f.get('note') else []; first = len(f['v']); base = Path(chosen(f)['local']).read_bytes() if f.get('touch') and chosen(f) else None; tmp = self.dir(job['id']) / f'check_{i + 1}.tmp'
+        for k in range(2):
+            b, usd = self._image(self._shot_parts(job, i, fixes, base), job['params']['ratio'])
+            tmp.write_bytes(b)
+            try:
+                bad = self._check(job, i, to_jpeg(tmp, 1280, 3))
+            finally:
+                tmp.unlink(missing_ok=True)
+            with self.lock:
+                self._keep(job, f'shot_{i + 1:02d}', f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad or [], **({'unchecked': True} if bad is None else {}))
+                save()
+            if not bad or k or len(f['v']) >= 6:
+                break
+            fixes = fixes + bad
+            base = Path(f['v'][-1]['local']).read_bytes() if base else None
+        f['pick'] = min(range(first, len(f['v'])), key=lambda n: (len(f['v'][n].get('problems') or []), -n))   # 这次画的两版里用问题少的那张
+
+    def draw(self, job, save_all):
+        """画所有 status=todo 的场景和镜头。每画好一张就存一次，页面能看到进度；重启后接着画没画完的。"""
+        p = job['params']; sb = p['storyboard']
+        def save():
+            with self.lock:
+                p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage(); save_all(job)
+        def run(what, f, fn):
+            with self.lock:
+                f.update(status='drawing', error=None); save()
+            try:
+                fn(); st = dict(status='done', error=None, note='')
+            except Exception as e:
+                st = dict(status='done' if chosen(f) else 'failed', error=str(e)[:200]); self.log('分镜图没画成', job['id'], what, str(e)[:160])
+            with self.lock:
+                f.update(st); save()
+        for loc in sb['locs']:
+            f = p['plates'].setdefault(loc['id'], dict(v=[], pick=0, status='todo'))
+            if f['status'] in ('todo', 'drawing'):
+                run(loc['name'], f, lambda: self._plate(job, loc, f))
+        bad = [x['id'] for x in sb['locs'] if not chosen(p['plates'][x['id']])]
+        todo = [i for i, f in enumerate(p['frames']) if f['status'] in ('todo', 'drawing')]
+        for i in [i for i in todo if sb['shots'][i]['loc'] in bad]:   # 场景都没画出来（多半是没连公司网络），不再一张张去试
+            f = p['frames'][i]; f.update(status='done' if chosen(f) else 'failed', error='场景没画出来：' + str(p['plates'][sb['shots'][i]['loc']].get('error'))); todo.remove(i)
+        with ThreadPoolExecutor(PARALLEL) as ex:
+            list(ex.map(lambda i: run(f'第 {i + 1} 镜', p['frames'][i], lambda: self._shot(job, i, p['frames'][i], save)), todo))
+        left = [i + 1 for i, f in enumerate(p['frames']) if not chosen(f)]
+        job.update(status='drawn', error=f'第 {"、".join(map(str, left))} 镜没画出来，没有扣这几张的钱；点「重画」再试' if left else None); save()
+
+    # ---------- 3 生成视频前 ----------
+    def images(self, job):
+        out = []
+        for i, f in enumerate(job['params']['frames']):
+            v = chosen(f); q = Path(v['local']) if v else None
+            if not q or not q.is_file():
+                raise ValueError(f'第 {i + 1} 镜的分镜图不在这台 Mac 上了，请重画')
+            out.append(q.read_bytes())
+        return out
+
+    def direct(self, job, t, images):
+        """把每镜的中文动作写成英文提示词（看着真正的首帧写），存进 prompt_en。"""
+        p = job['params']; sb = p['storyboard']; tool = t['tool']; top = skillbook.BUDGET.get(tool, 3000); top = min(top, 2200)
+        ask = f'''Write one image-to-video prompt per shot for an animated family film ({LOOK[p["style_key"]]}). The target model receives ONLY the first-frame image shown for that shot plus your text. Every shot is cut straight to the next one.
+
+Film idea (Chinese): {job["prompt"]}
+Light and colour (Chinese): {sb["style"]}
+Props (Chinese): {sb["props"]}
+
+Rules for every prompt:
+- English, plain sentences, at most {top} characters, positive phrasing only (say what is there; skip words like no, not, never, without).
+- Blocks with these headings on their own lines: SCENE, FIRST FRAME, CAMERA, ACTION, PERFORMANCE, STYLE LOCK.
+- FIRST FRAME: say the first-frame image defines the characters, their faces, clothes, the room and the drawing style, then name who stands where, described by looks (for example "the girl with round glasses and long hair"), since the model does not know names.
+- CAMERA: one behaviour only, usually locked-off or a very slow dolly; one focal length in mm, "the lens stays at NN mm for the whole shot".
+- ACTION: one clear main action in order, timed in seconds inside the shot length, ending on a readable pose. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them. Characters who are waiting still breathe, blink and react a little.
+- PERFORMANCE: what the faces show. If the shot has a spoken line, the speaker's mouth moves briefly and naturally while the others keep their mouths closed and listen. The dog behaves like a real dog with expressive ears, eyes and tail.
+- STYLE LOCK: the same drawing style, line quality, colours, faces, clothes and character count from the first frame to the last; a clean picture free of text.
+
+Look at each first frame carefully: when it differs from the Chinese description, start from what the image really shows.
+Return JSON only: {{"prompts": {{"0": "...", "1": "..."}}}} with every shot number.'''
+        content = [{'type': 'text', 'text': ask}]
+        for s, x, b in zip(t['segs'], sb['shots'], images):
+            content += [{'type': 'text', 'text': f'Shot {s["i"]}: {s["duration"]} seconds. Characters: {", ".join(x["who"]) or "none"}. Opening frame: {x["frame"]} Action: {x["action"]} Camera: {x["cam"]} Spoken line shown as a subtitle: {x["line"] or "none"}'},
+                        {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}}]
+        keys = [str(s['i']) for s in t['segs']]; turn = content; best = None
+        for k in range(2):
+            got = self.planner._prompts(self.planner.chat(turn, max_tokens=16000, step='导演提示词·动画'), keys)
+            bad = {i: [x for x in ([f'too long: {len(v)} characters, limit {top}'] if len(v) > top else []) + (['write it in English'] if len(re.findall(r'[\u4e00-\u9fff]', v)) > 4 else [])
+                       + (['too short'] if len(v) < 120 else [])] for i, v in got.items() if i in keys}
+            bad = {i: x for i, x in bad.items() if x}
+            if best is None or len(bad) < len(best[1]):
+                best = (got, bad)
+            if not bad:
+                break
+            turn = content + [{'type': 'text', 'text': 'Your previous answer:\n' + json.dumps({'prompts': got}, ensure_ascii=False) + '\n\nFix ONLY these problems and return the full JSON again:\n' + '\n'.join(f'- shot {i}: {"; ".join(x)}' for i, x in bad.items())}]
+        got, bad = best
+        hard = [i for i, v in got.items() if i in keys and (len(v) < 120 or len(v) > skillbook.REVISE_MAX.get(tool, 4000))]
+        if hard:
+            raise PlanError(f'第 {"、".join(str(int(i) + 1) for i in hard)} 镜的动作提示词不合格')
+        for s in t['segs']:
+            s['prompt_en'] = got[str(s['i'])]
+
+    def cleanup(self, status, days=30):
+        """status(任务编号)->状态，不在自己队列里返回 None。30 天没动过、而且已经做完或删掉的动画，清掉分镜图。"""
+        root = self.out / 'anime'
+        for d in root.iterdir() if root.exists() else []:
+            if d.is_dir() and time.time() - d.stat().st_mtime > days * 86400 and status(d.name) in ('deleted', 'done', 'failed', 'plan_failed'):
+                shutil.rmtree(d, ignore_errors=True)
