@@ -1,7 +1,9 @@
 """任务队列（方案 B2）：手机提交 → Vercel 写队列 → Mac 取任务交给 Compass → 结果写回。
 - 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（素材库另有 MyVideoFolder / MyVideoAsset，登录另有 MyVideoLogin / MyVideoLoginLog；只碰这六张表，全部参数化）。
-- 照片：Vercel Blob（随机文件名，Mac 取走后立即删除，1 天自动过期兜底）。
-- Veo 等只能内网打开的视频：Mac 转存到 Blob（随机文件名，7 天自动过期）。
+- 云端文件一律放 Cloudflare R2 的 mystudio 桶（不放 Vercel）。随机文件名的公开链接，目录：
+    out/<任务号>/…   成片、分镜图（长期保留）
+    lib/<用户>/…     素材库原件（长期保留，链接带密钥派生的指纹，猜不到）
+    req/ parts/ ref/ 照片请求、上传分块、参考视频（Mac 用完立即删；R2 规则 1 天自动删兜底）
 """
 import json, os, re, time
 import requests
@@ -75,7 +77,7 @@ def worker_note(db):
     except (ValueError, TypeError, IndexError):
         return ''
     if d.get('blob'):
-        return f'{d["blob"]}。视频和分镜图照样能做，都留在家里的 Mac 上，但手机暂时看不到；要到 Vercel 后台处理（升级或等额度重置）。'
+        return f'{d["blob"]}。视频和分镜图照样能做，都留在家里的 Mac 上，但手机暂时看不到。'
     if d.get('ai'):
         return f'AI 写分镜暂时用不了：{d["ai"]}。现在提交会失败，先别提交。'
     if d.get('net') is False:
@@ -83,44 +85,86 @@ def worker_note(db):
     return ''
 
 
-# ---------------- Vercel Blob（HTTP） ----------------
-class Blob:
-    def __init__(self, token):
-        self.token = token
-        self.h = {'authorization': 'Bearer ' + token, 'x-api-version': '13', 'x-vercel-blob-store-id': token.split('_')[3]}
+# ---------------- Cloudflare R2（S3 接口，requests 手工签名，不加依赖） ----------------
+R2_ENV = ('R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'R2_PUBLIC_URL')
+JOB_ID = re.compile(r'(\d{8}-\d{6}-[0-9a-f]{6})')
+
+
+class R2:
+    """接口与原来的 Blob 相同：put(路径, 字节, 类型, ttl_days) -> 公开链接；delete(链接列表)。
+    路径沿用 myvideo/<类>/<名>，在这里换成桶里的结构化目录。ttl_days 不再用：临时目录由桶的生命周期规则清理。"""
+    def __init__(self, account, key_id, secret, bucket, public_url):
+        self.host = f'{account}.r2.cloudflarestorage.com'
+        self.key_id, self.secret, self.bucket = key_id, secret, bucket
+        self.public = public_url.rstrip('/')
+
+    def key_for(self, pathname):
+        import hmac, hashlib, secrets
+        rest = pathname.split('/', 1)[1] if pathname.startswith('myvideo/') else pathname
+        kind, _, name = rest.partition('/')
+        stem, dot, ext = name.rpartition('.')
+        if not dot:
+            stem, ext = name, 'bin'
+        rnd = secrets.token_hex(6)
+        if kind == 'out':
+            m = JOB_ID.search(name)
+            return f'out/{m.group(1) if m else "misc"}/{stem}-{rnd}.{ext}'
+        if kind == 'lib' and ext == 'part':
+            return f'parts/{rnd}{secrets.token_hex(6)}.part'
+        if kind == 'lib':   # 素材原件：同一素材每次是同一个地址（覆盖不堆积），指纹由密钥派生，外人猜不到
+            fp = hmac.new(self.secret.encode(), rest.encode(), hashlib.sha256).hexdigest()[:16]
+            return f'lib/{stem}-{fp}.{ext}'
+        if kind in ('req', 'ref'):
+            return f'{kind}/{stem}-{rnd}.{ext}'
+        return f'misc/{stem}-{rnd}.{ext}'
+
+    def _sign(self, method, key, headers):
+        import hmac, hashlib, datetime
+        from urllib.parse import quote
+        now = datetime.datetime.now(datetime.timezone.utc)
+        amz, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
+        path = '/' + self.bucket + '/' + quote(key, safe='/-_.~')
+        h = {k.lower(): str(v).strip() for k, v in headers.items()}
+        h.update({'host': self.host, 'x-amz-date': amz, 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD'})
+        names = sorted(h)
+        canon = '\n'.join([method, path, '', ''.join(f'{k}:{h[k]}\n' for k in names), ';'.join(names), 'UNSIGNED-PAYLOAD'])
+        scope = f'{day}/auto/s3/aws4_request'
+        sts = '\n'.join(['AWS4-HMAC-SHA256', amz, scope, hashlib.sha256(canon.encode()).hexdigest()])
+        k = ('AWS4' + self.secret).encode()
+        for part in (day, 'auto', 's3', 'aws4_request'):
+            k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+        sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+        h['authorization'] = f'AWS4-HMAC-SHA256 Credential={self.key_id}/{scope}, SignedHeaders={";".join(names)}, Signature={sig}'
+        return f'https://{self.host}{path}', h
 
     def put(self, pathname, data, content_type, ttl_days=None):
-        h = dict(self.h, **{'x-vercel-blob-access': 'public', 'x-content-type': content_type, 'x-add-random-suffix': '1'})
-        if ttl_days:
-            h['x-ttl-days'] = str(ttl_days)
-        if len(data) <= 50 * 1024 * 1024:
-            r = requests.put(f'{BLOB_API}/', params={'pathname': pathname}, headers=h, data=data, timeout=600)
-            r.raise_for_status()
-            return r.json()['url']
-        return self._multipart(pathname, data, h)
-
-    def _multipart(self, pathname, data, h, part=8 * 1024 * 1024):
+        key = self.key_for(pathname)
+        url, h = self._sign('PUT', key, {'content-type': content_type})
+        r = requests.put(url, headers=h, data=data, timeout=900)
+        r.raise_for_status()
         from urllib.parse import quote
-        r = requests.post(f'{BLOB_API}/mpu', params={'pathname': pathname}, headers=dict(h, **{'x-mpu-action': 'create'}), timeout=60)
-        r.raise_for_status()
-        up = r.json(); key = quote(up['key'], safe=''); parts = []
-        for i in range(0, len(data), part):
-            n = i // part + 1
-            r = requests.post(f'{BLOB_API}/mpu', params={'pathname': pathname}, data=data[i:i + part], timeout=600,
-                              headers=dict(self.h, **{'x-mpu-action': 'upload', 'x-mpu-key': key,
-                                                      'x-mpu-upload-id': up['uploadId'], 'x-mpu-part-number': str(n)}))
-            r.raise_for_status()
-            parts.append({'partNumber': n, 'etag': r.json()['etag']})
-        r = requests.post(f'{BLOB_API}/mpu', params={'pathname': pathname}, json=parts, timeout=120,
-                          headers=dict(h, **{'x-mpu-action': 'complete', 'x-mpu-key': key, 'x-mpu-upload-id': up['uploadId'],
-                                             'content-type': 'application/json'}))
-        r.raise_for_status()
-        return r.json()['url']
+        return f'{self.public}/{quote(key, safe="/-_.~")}'
+
+    def key_of(self, url):
+        """自己桶里的链接 -> 键；别处的链接（旧 Vercel 链接、local:）返回 None。"""
+        from urllib.parse import unquote
+        u = str(url or '')
+        return unquote(u[len(self.public) + 1:]) if u.startswith(self.public + '/') and '..' not in u else None
 
     def delete(self, urls):
-        if urls:
-            requests.post(f'{BLOB_API}/delete', headers=dict(self.h, **{'content-type': 'application/json'}),
-                          json={'urls': list(urls)}, timeout=30)
+        for u in urls or ():
+            key = self.key_of(u)
+            if key:
+                url, h = self._sign('DELETE', key, {})
+                try:
+                    requests.delete(url, headers=h, timeout=30)
+                except requests.RequestException:
+                    pass   # 临时目录 1 天后桶规则会自动删
+
+
+def store_from_env(env=os.environ):
+    vals = [env.get(k, '') for k in R2_ENV]
+    return R2(*vals) if all(vals) else None
 
 
 # ---------------- 本机版：同一套队列代码，存储换成本地 SQLite + 本地文件 ----------------
@@ -152,7 +196,7 @@ class LocalDB:
 
 
 class LocalBlob:
-    """接口与 Blob 相同：照片请求存 req_dir（返回 local: 链接），成片放 out_dir（返回 /outputs/ 链接，本机服务直接播放）。"""
+    """接口与 R2 相同：照片请求存 req_dir（返回 local: 链接），成片放 out_dir（返回 /outputs/ 链接，本机服务直接播放）。"""
     def __init__(self, req_dir, out_dir):
         from pathlib import Path
         self.req, self.out = Path(req_dir), Path(out_dir)

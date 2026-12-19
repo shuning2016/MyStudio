@@ -41,8 +41,9 @@ def _load_env():
 _ENV = _load_env()
 
 def _relay_env():
-    """方案 B2 取件员要的配置：Blob 凭据在 .env.local；Turso 只从 Fuofuo 的配置文件取这两项。"""
-    env = {k: _ENV[k] for k in ('BLOB_READ_WRITE_TOKEN',) if _ENV.get(k)}
+    """方案 B2 取件员要的配置：R2 凭据在 .env.local；Turso 只从 Fuofuo 的配置文件取这两项。"""
+    from _mvqueue import R2_ENV
+    env = {k: _ENV[k] for k in R2_ENV if _ENV.get(k)}
     f = _ENV.get('FUOFUO_ENV_FILE')
     if f and Path(f).exists():
         for l in Path(f).read_text().splitlines():
@@ -118,9 +119,9 @@ def local_jobs(n=20):
 import _library as lib  # noqa: E402
 from maclib import MacLibrary, mime  # noqa: E402
 from segredo import share_with  # noqa: E402
-from _mvqueue import turso_from_env, Blob  # noqa: E402
+from _mvqueue import turso_from_env, store_from_env  # noqa: E402
 RELAY_DB = turso_from_env(RELAY_ENV)
-RELAY_BLOB = Blob(RELAY_ENV['BLOB_READ_WRITE_TOKEN']) if RELAY_ENV.get('BLOB_READ_WRITE_TOKEN') else None
+RELAY_BLOB = store_from_env(RELAY_ENV)   # Cloudflare R2（mystudio 桶）
 LIB_DB = RELAY_DB or LOCAL_DB
 # 素材库按人分开（fuofuo.com 账号）。本机页面只有 Mac 主人自己用：LOCAL_OWNER 写在 .env.local（Shuning 的 fuofuo 用户 id）
 LOCAL_OWNER = _ENV.get('LOCAL_OWNER') or 'local'
@@ -324,7 +325,7 @@ if __name__ == '__main__':
             threading.Thread(target=w.loop, daemon=True).start()
             print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)
         else:
-            print('取件员未启动：缺少 Turso / Blob 配置', flush=True)
+            print('取件员未启动：缺少 Turso / R2 配置', flush=True)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
     print(f'MyAIS Studio: http://127.0.0.1:{port}/  （单次上限 ${MAX_JOB_USD}；Compass {"已配置" if TOKEN and BASE else "未配置，只能预览"}；Claude {"用订阅 " + "、".join(planner.ACCOUNTS.get(a, a) for a in CLAUDE_ACCOUNTS) if CLAUDE_ACCOUNTS else "用个人 API 密钥" if CLAUDE_KEY else "未配置，不能写分镜"}；提示词和复核 {"先用 PX" if CODEX_HOME else "只用 Claude"}）', flush=True)
     srv.serve_forever()

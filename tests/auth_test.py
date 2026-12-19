@@ -3,7 +3,7 @@
 import json, os, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
-os.environ.update(TURSO_DATABASE_URL='x', TURSO_AUTH_TOKEN='x', BLOB_READ_WRITE_TOKEN='vercel_blob_rw_store_x')
+os.environ.update(TURSO_DATABASE_URL='x', TURSO_AUTH_TOKEN='x', R2_ACCOUNT_ID='a', R2_ACCESS_KEY_ID='k', R2_SECRET_ACCESS_KEY='s', R2_BUCKET='b', R2_PUBLIC_URL='https://pub-x.r2.dev')
 import _auth, _redo, _core                       # noqa: E402
 import _library as lib                           # noqa: E402
 import _login, _mvqueue                          # noqa: E402

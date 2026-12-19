@@ -1,5 +1,5 @@
 """Mac 端取件员（方案 B2）：从 Turso 队列取手机提交的任务，用本机能访问的 Compass 提交、查询，结果写回队列。
-由 server.py 自动启动（配置了 TURSO_* 与 BLOB_READ_WRITE_TOKEN 时），也可单独运行：python3 worker.py
+由 server.py 自动启动（配置了 TURSO_* 与 R2_* 时），也可单独运行：python3 worker.py
 
 防扣费规则（与本机版一致）：
 - 抢任务用条件更新（status 仍为 queued 才改成 claimed），同一任务只会被处理一次。
@@ -53,7 +53,7 @@ class Worker:
         self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
 
     def _publish_image(self, f):
-        """分镜图传一份给手机看。传不上去（例如 Vercel Blob 被停用）不能让已经画好、付过钱的图算失败：图留在 Mac 上，返回 ''。"""
+        """分镜图传一份给手机看。传不上去（例如云端存储出问题）不能让已经画好、付过钱的图算失败：图留在 Mac 上，返回 ''。"""
         try:
             u = self.blob.put(f'myvideo/out/{Path(f).name}', Path(f).read_bytes(), 'image/jpeg', ttl_days=7)
             self.blob_err = ''
@@ -489,29 +489,29 @@ class Worker:
 
 
 def blob_problem(e):
-    """把 Vercel Blob 的报错翻成人话。"""
-    body = str(getattr(getattr(e, 'response', None), 'text', '') or '') + str(e)
-    if 'store_suspended' in body or 'suspended' in body.lower():
-        return '手机用的存储（Vercel Blob）被停用了，多半是超了免费额度'
-    if '403' in body or '401' in body:
-        return '手机用的存储（Vercel Blob）拒绝上传（权限问题）'
-    return f'手机用的存储（Vercel Blob）上传失败：{type(e).__name__}'
+    """把云端存储（Cloudflare R2）的报错翻成人话。"""
+    code = getattr(getattr(e, 'response', None), 'status_code', None)
+    if code in (401, 403):
+        return '手机用的存储（Cloudflare R2）拒绝上传（密钥失效或没权限）'
+    if code == 507 or 'quota' in str(e).lower():
+        return '手机用的存储（Cloudflare R2）满了'
+    return f'手机用的存储（Cloudflare R2）上传失败：{type(e).__name__}'
 
 
 def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=(), codex=''):
     """server.py 用：配置齐全才返回 Worker。"""
-    from _mvqueue import turso_from_env, Blob
+    from _mvqueue import turso_from_env, store_from_env
     db = turso_from_env(env)
-    bt = env.get('BLOB_READ_WRITE_TOKEN')
-    if not (db and bt and base and token):
+    store = store_from_env(env)
+    if not (db and store and base and token):
         return None
-    return Worker(db, Blob(bt), base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts, codex=codex)
+    return Worker(db, store, base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts, codex=codex)
 
 
 if __name__ == '__main__':
     import server   # 复用 server.py 读配置的逻辑
     w = from_env(server.RELAY_ENV, server.BASE, server.TOKEN, server.OUTS, claude_key=server.CLAUDE_KEY)
     if not w:
-        sys.exit('缺少 TURSO_* / BLOB_READ_WRITE_TOKEN / Compass 配置')
+        sys.exit('缺少 TURSO_* / R2_* / Compass 配置')
     print('取件员已启动，每 5 秒检查一次队列')
     w.loop()

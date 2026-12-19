@@ -123,6 +123,7 @@ class MacLibrary:
                    [ext, new.stat().st_size, info['w'], info['h'], info['dur'], info['thumb']])
         if old != new:
             old.unlink(missing_ok=True)
+        self._unpublish(a)   # 原件换了：云端旧副本作废
 
     def inspect(self, kind, f):
         """读尺寸、时长，做一张小缩略图；打不开就报错，不收坏文件。"""
@@ -143,14 +144,22 @@ class MacLibrary:
     def _op_publish(self, a, td, raw):
         if not self.blob:
             raise ValueError('没有配置云端临时存储')
-        url = self.blob.put(f'myvideo/lib/{a["id"]}.{a["ext"]}', self.path(a).read_bytes(), mime(a['ext']), ttl_days=1)
+        url = self.blob.put(f'myvideo/lib/{a.get("owner") or "shared"}/{a["id"]}.{a["ext"]}', self.path(a).read_bytes(), mime(a['ext']))
         self._done(a['id'], raw, 'url=?, url_exp=?, error=NULL', [url, time.time() + lib.OPEN_TTL_S])
 
     def _op_purge(self, a, td, raw):
         if a.get('deleted') is None:   # 等待期间被恢复了：不删
             return self._done(a['id'], raw, 'error=error', [])
         self.path(a).unlink(missing_ok=True)
+        self._unpublish(a)
         self.db.q('DELETE FROM MyVideoAsset WHERE id=?', [a['id']])
+
+    def _unpublish(self, a):
+        if a.get('url') and self.blob:
+            try:
+                self.blob.delete([a['url']])
+            except Exception as e:
+                self.log('云端旧副本没删掉', a['id'], type(e).__name__)
 
     def cleanup(self):
         """回收站满 30 天的彻底删除。"""

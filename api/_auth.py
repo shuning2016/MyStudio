@@ -19,7 +19,8 @@ _cache = {}
 
 
 def configured():
-    return all(os.environ.get(k) for k in ('TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'BLOB_READ_WRITE_TOKEN'))
+    from _mvqueue import R2_ENV
+    return all(os.environ.get(k) for k in ('TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN') + R2_ENV)
 
 
 def session_cookies(header):

@@ -1,4 +1,4 @@
-"""POST /api/plan — 第一步（约 $0.05）：照片存 Blob → 排队等 Mac 看图、选工具、写分镜（status=plan_queued）。
+"""POST /api/plan — 第一步（约 $0.05）：照片存 R2 → 排队等 Mac 看图、选工具、写分镜（status=plan_queued）。
 auto=true 时 Mac 写完分镜直接开始生成（“跳过分镜”），所以这里先按推荐范围的最高价做预算检查。"""
 import base64, json, os, re, sys, time, uuid
 from http.server import BaseHTTPRequestHandler
@@ -79,11 +79,11 @@ class handler(BaseHTTPRequestHandler):
             req = body(self, LIMIT)
         except ValueError:
             return send(self, 413, {'error': '照片总大小超过 4MB，请减少张数'})
-        from _mvqueue import turso_from_env, Blob
+        from _mvqueue import turso_from_env, store_from_env
         try:
             from _owner import Owned
             db = Owned(turso_from_env(), u['id'])
-            job = new_plan_job(req, db, Blob(os.environ['BLOB_READ_WRITE_TOKEN']), lib_db=db)
+            job = new_plan_job(req, db, store_from_env(), lib_db=db)
         except (ValueError, KeyError, TypeError, LookupError) as e:
             return send(self, 400, {'error': str(e)})
         send(self, 200, job)

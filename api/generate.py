@@ -1,4 +1,4 @@
-"""POST /api/generate — 校验口令与预算 → 照片存 Blob → 写进队列（status=queued）。真正提交由 Mac 完成。"""
+"""POST /api/generate — 校验口令与预算 → 照片存 R2 → 写进队列（status=queued）。真正提交由 Mac 完成。"""
 import base64, json, os, sys, time, uuid
 from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
@@ -50,10 +50,10 @@ class handler(BaseHTTPRequestHandler):
             req = body(self, LIMIT)
         except ValueError:
             return send(self, 413, {'error': '照片总大小超过 4MB，请减少张数'})
-        from _mvqueue import turso_from_env, Blob
+        from _mvqueue import turso_from_env, store_from_env
         try:
             from _owner import Owned
-            job = enqueue(req, Owned(turso_from_env(), u['id']), Blob(os.environ['BLOB_READ_WRITE_TOKEN']))
+            job = enqueue(req, Owned(turso_from_env(), u['id']), store_from_env())
         except (ValueError, KeyError, TypeError) as e:
             return send(self, 400, {'error': str(e)})
         send(self, 200, job)

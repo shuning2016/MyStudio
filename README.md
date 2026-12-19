@@ -30,18 +30,18 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 | 环节 | 在哪里 | 做什么 |
 |---|---|---|
 | 手机 | myvideo.fuofuo.com | 选照片、写提示词、确认费用；输入家庭口令后提交 |
-| Vercel | `api/generate.py` / `job.py` | 校验口令与预算 → 照片存 Vercel Blob → 写进队列表 `MyVideoJob` |
-| Mac | `server.py` 自带的取件员 `worker.py` | 每 5 秒取一次队列 → 用本机 Compass 提交、查询 → 结果写回；Veo 等内网链接转存到 Blob（7 天自动删除） |
+| Vercel | `api/generate.py` / `job.py` | 校验口令与预算 → 照片存 Cloudflare R2 → 写进队列表 `MyVideoJob` |
+| Mac | `server.py` 自带的取件员 `worker.py` | 每 5 秒取一次队列 → 用本机 Compass 提交、查询 → 结果写回；成片、分镜图转存到 R2 的 `out/<任务号>/`（长期保留） |
 
 - 队列表 `MyVideoJob` / `MyVideoWorker` 放在 Fuofuo 的 Turso 库里，代码只允许访问这两张表（`api/_mvqueue.py: check_tables`）。
-- Vercel 环境变量：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、`BLOB_READ_WRITE_TOKEN`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。**不放 Compass 密钥。**
-- Mac 的 `.env.local`：`COMPASS_BASE_URL`、`COMPASS_ENV_FILE`、`BLOB_READ_WRITE_TOKEN`、`FUOFUO_ENV_FILE`（只读其中的 TURSO_* 两项）。
+- Vercel 环境变量：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、`R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`、`R2_PUBLIC_URL`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。**不放 Compass 密钥。**
+- Mac 的 `.env.local`：`COMPASS_BASE_URL`、`COMPASS_ENV_FILE`、`R2_*`（同上五项）、`FUOFUO_ENV_FILE`（只读其中的 TURSO_* 两项）。
 - Mac 不在线时，手机仍可提交，任务排队；页面会提示。
-- 测试：`python3 tests/relay_test.py`（真 SQLite + 假 Blob + 假 Compass，不连外部服务）；`python3 tests/pwa_check.py <网址>`。
+- 测试：`python3 tests/relay_test.py`（真 SQLite + 假存储 + 假 Compass；R2 签名与目录结构见 `tests/r2_test.py`，不连外部服务）；`python3 tests/pwa_check.py <网址>`。
 
 ## 简单版流程（2026-12-18：看图 → 分镜确认 → 生成 → 配乐）
 
-1. 手机 `POST /api/plan`：照片进 Blob，状态 `plan_queued`（这一步约 $0.05）。
+1. 手机 `POST /api/plan`：照片进 R2 的 `req/`，状态 `plan_queued`（这一步约 $0.05）。
 2. Mac `worker.py` → `planner.py`：Claude 看图（描述、有无人物、横竖）→ 推荐工具（有人物=可灵，风景=Veo）→ 按分段写每段分镜。状态 `planned`。
 
    每步的模型（`planner.STEP_MODELS`，2026-12-18 定）：
@@ -122,6 +122,18 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 角色按名字认：素材库根文件夹「卡通人物」里，`角色_C_正面`（C 手绘、A 精致 3D）就是一个角色，`角色_C_校服` 是一套衣服，`…合照_C` 定身高比例，文字素材「角色说明」写固定特征。
 分镜图在 Mac 的 `outputs/anime/<任务>/`，做完 30 天后清掉；页面看的副本 7 天过期。测试：`tests/anime_test.py`、`tests/anime_ui_test.py`。
 
+## 云端存储：Cloudflare R2（2026-12-19 起，不再用 Vercel Blob）
+
+Vercel Blob 免费额度 1 GB，成片一多就被停用（上传、下载都 403）。现在所有云端文件放 Cloudflare R2 的 `mystudio` 桶（只给这个桶开的密钥），公开链接带随机后缀：
+
+| 目录 | 放什么 | 保留 |
+|---|---|---|
+| `out/<任务号>/` | 成片、分镜图 | 长期 |
+| `lib/<用户>/` | 素材库原件副本（地址带密钥派生指纹） | 长期；原件换了或彻底删除时一起删 |
+| `req/` `parts/` `ref/` | 照片请求、上传分块、参考视频 | Mac 用完即删；桶规则 1 天自动删兜底 |
+
+R2 免费 10 GB 存储、下载流量不收钱；超出 $0.015/GB/月。
+
 ## AI 账号（2026-12-19 起，不再花个人 API 的钱）
 
 | 步骤 | 用什么 | 怎么调用 |
@@ -140,7 +152,7 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 |---|---|
 | Turso `MyVideoFolder` / `MyVideoAsset` | 文件夹、名字、备注、提示词和 skill 的文字、小缩略图 |
 | Mac `library/<id>.<ext>`（不进仓库） | 图片、视频、音频原文件 |
-| Vercel Blob | 上传分块（Mac 取走即删）、手机看原文件时的临时副本（1 天过期） |
+| Cloudflare R2 | 上传分块 `parts/`（Mac 取走即删）、素材原件副本 `lib/<用户>/`（长期保留） |
 
 - 支持文件夹增删改（可嵌套、可移动）、文件增删改（改名、备注、换文件、移动）、搜索、回收站（30 天）。
 - 上传的照片在浏览器里重新存一遍，去掉拍摄地点等信息。
@@ -205,7 +217,7 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 | 步骤 | 做法 | 2026-12-18 经 Compass 实测 |
 |---|---|---|
 | 试片 | Seedance 480p，一律带 `draft: true`（和普通 480p 同价） | 4 秒 $0.416 |
-| 放大到 1080p | `byteplus-video-quality-enhancement`，`tool_version` standard / professional，原片经 Blob 临时给链接、用完删 | 标准 4 秒 $0.028，专业 2 秒 $0.138（约 3 分钟） |
+| 放大到 1080p | `byteplus-video-quality-enhancement`，`tool_version` standard / professional，原片经 R2 `ref/` 临时给链接、用完删 | 标准 4 秒 $0.028，专业 2 秒 $0.138（约 3 分钟） |
 | 正式出 1080p / 4K | `content:[{type: draft_task}]` + `resolution`，其余参数不能再传 | 1080p 4 秒 $2.298；4K 未实测 |
 
 - 草稿编号 14 天有效；成片里有一段不是草稿（换了别的模型）就只能放大。正式版和草稿构图、动作基本一致，但不是逐帧相同，多段时接缝可能轻微跳动。

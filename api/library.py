@@ -34,13 +34,13 @@ class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._guard():
             return
-        from _mvqueue import turso_from_env, Blob
+        from _mvqueue import turso_from_env, store_from_env
         if self.headers.get('Content-Type', '').startswith('application/octet-stream'):
             n = int(self.headers.get('Content-Length') or 0)
             if n > lib.PART_MAX:
                 return send(self, 413, {'error': '单块超过 4MB'})
             data = self.rfile.read(n)
-            return self._run(lambda: lib.put_part(Blob(os.environ['BLOB_READ_WRITE_TOKEN']), data))
+            return self._run(lambda: lib.put_part(store_from_env(), data))
         from job import read_job
         db = self._db()
         self._run(lambda: lib.handle_post(db, body(self, 1 << 20), find_job=lambda j: read_job(db, j)))

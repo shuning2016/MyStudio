@@ -107,7 +107,7 @@ w.watch_health = False
 
 # 手机用的存储被停用（2026-12-19 真实发生：Vercel Blob store_suspended）：图照样画完、留在 Mac 上，提示说清楚
 class Dead(Exception):
-    response = type('R', (), {'text': '{"error":{"code":"store_suspended","message":"Store is suspended"}}'})()
+    response = type('R', (), {'status_code': 403, 'text': '<Error><Code>AccessDenied</Code></Error>'})()
 real_put = blob.put
 def bad_put(name, data, ct, ttl_days=None):
     if name.endswith('.jpg'):
@@ -118,7 +118,7 @@ j = T.A(me, op='new', story='y', duration=15); T.drain(w); T.A(me, op='draw', id
 check('存储停用：场景和每一镜照样画完，不算失败', j['status'] == 'drawn' and all(f['status'] == 'done' and f['v'] and f['v'][0]['url'] == '' and Path(f['v'][0]['local']).is_file() for f in p['frames']) and ai.img_calls > n0 + 1, str(j.get('error')))
 check('存储停用：提示说图在 Mac 上、手机看不到，不说「没扣钱」', '传不到手机' in (j['error'] or '') and '没有扣' not in (j['error'] or ''), str(j.get('error')))
 w.watch_health = True; w.health_at = time.time()
-check('存储停用：手机顶部提示是存储问题', 'Vercel Blob' in w.health().get('blob', '') and 'store_suspended' not in w.health()['blob'])
+check('存储停用：手机顶部提示是存储问题', 'R2' in w.health().get('blob', '') and 'AccessDenied' not in w.health()['blob'])
 w.watch_health = False; blob.put = real_put; w.blob_err = ''
 
 # 页面顶部提示分得清三种情况

@@ -600,7 +600,7 @@ class Pipeline:
 
 
 def blob_publisher(blob, log=print):
-    """取件员用：成片一律转存 Blob（7 天自动删除）。原链接可公网访问时，转存失败退回原链接。"""
+    """取件员用：成片一律转存 R2 的 out/<任务号>/（长期保留）。原链接可公网访问时，转存失败退回原链接。"""
     def publish(t, local, src):
         try:
             url = blob.put(f'myvideo/out/{Path(local).name}', Path(local).read_bytes(), 'video/mp4', ttl_days=7)

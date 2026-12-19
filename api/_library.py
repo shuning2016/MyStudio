@@ -1,15 +1,15 @@
 """素材库（简单版、专业版、手机、本机共用一份）。
 - 目录和说明存 Turso 的 MyVideoFolder / MyVideoAsset 两张表；文字类（提示词、skill）的内容也在表里。
-- 图片 / 视频 / 音频原文件只放在 Mac 的 library/ 目录（不进仓库、不长期放云端）。表里只有一张小缩略图，要家庭口令才读得到。
-- 手机要看原文件时，由 Mac 临时传一份到 Blob，1 天后自动删除。
+- 图片 / 视频 / 音频原文件在 Mac 的 library/ 目录（不进仓库），另有一份在 R2（随机指纹链接）。表里只有一张小缩略图，要家庭口令才读得到。
+- 手机要看原文件时，由 Mac 传一份到 R2（lib/ 目录长期保留；原件换了或彻底删除时一起删）。
 - 需要 Mac 动手的事写在 todo 列里，由 maclib.py 处理。
 """
-import json, re, time, uuid
+import json, os, re, time, uuid
 
 KINDS = ('prompt', 'skill', 'image', 'video', 'audio', 'other')
 TEXT_KINDS = ('prompt', 'skill')
 TRASH_DAYS = 30
-OPEN_TTL_S = 23 * 3600        # Blob 1 天自动删除，留 1 小时余量
+OPEN_TTL_S = 3650 * 86400     # R2 里的素材长期保留（以前 Vercel Blob 1 天过期）
 PART_MAX = 4 * 1024 * 1024    # Vercel 单次请求上限约 4.5MB，大文件分块传
 MAX_PARTS = 100               # 单个文件最大约 400MB
 TEXT_MAX = 200_000
@@ -188,10 +188,11 @@ def _note(v):
 
 
 def part_url_ok(u, local=False):
-    """分块只认自己 Blob 里的 myvideo/lib/ 路径（Mac 会去下载它，不能让外面塞任意网址）。"""
+    """分块只认自己 R2 桶里的 parts/ 路径（Mac 会去下载它，不能让外面塞任意网址）。"""
     if local:
         return bool(re.fullmatch(r'local:[\w.-]+', str(u)))
-    return bool(re.fullmatch(r'https://[a-z0-9]+\.public\.blob\.vercel-storage\.com/myvideo/lib/[\w./-]+', str(u))) and '..' not in str(u)
+    base = os.environ.get('R2_PUBLIC_URL', '').rstrip('/')
+    return bool(base) and str(u).startswith(base + '/parts/') and bool(re.fullmatch(r'[0-9a-f]+\.part', str(u)[len(base) + 7:]))
 
 
 def put_part(blob, data):
