@@ -47,6 +47,7 @@ class Anime:
 {cast}
 {("只让这些角色出场：" + "、".join(p["who"])) if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
 {("角色固定特征：" + chr(10) + ros["notes"]) if ros.get("notes") else ""}
+{("用户选好的场景（素材库里现成的图，locs 的 id 照抄 S1、S2…，name 照抄，desc 写这个场景里有什么；故事发生在这些地方，只有故事明显需要别的地方才另加 L1 等）：" + chr(10) + chr(10).join(f"- {s['loc']}：{s['name']}" + (f"（{s['note'][:200]}）" if s.get('note') else "") for s in ros["scenes"])) if ros.get("scenes") else ""}
 
 写法：
 - 先想清楚起因、误会或升级、转折、结尾一个小反转。每个出场角色都要有自己的作用，不能只是站着。笑点要看得见，不靠台词解释。
@@ -123,6 +124,10 @@ class Anime:
             raw.unlink(missing_ok=True)
         f['v'].append(dict(local=str(jpg), url=self.publish(jpg), at=time.time(), usd=round(usd, 4), **({'note': note} if note else {})))
         f['pick'] = len(f['v']) - 1
+
+    def _lib_plate(self, job, loc, f):
+        """素材库「场景」里选好的图直接当空镜头，不花钱。"""
+        self._keep(job, f'plate_{loc["id"]}', f, self.library.photo(loc['asset']), 0.0, '素材库场景')
 
     def _plate(self, job, loc, f):
         p = job['params']
@@ -291,7 +296,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         for loc in sb['locs']:
             f = p['plates'].setdefault(loc['id'], dict(v=[], pick=0, status='todo'))
             if f['status'] in ('todo', 'drawing'):
-                run(loc['name'], f, lambda: self._plate(job, loc, f))
+                run(loc['name'], f, (lambda: self._lib_plate(job, loc, f)) if loc.get('asset') and not f['v'] else (lambda: self._plate(job, loc, f)))
         bad = [x['id'] for x in sb['locs'] if not chosen(p['plates'][x['id']])]
         todo = [i for i, f in enumerate(p['frames']) if f['status'] in ('todo', 'drawing')]
         for i in [i for i in todo if sb['shots'][i]['loc'] in bad]:   # 场景都没画出来（多半是没连公司网络），不再一张张去试

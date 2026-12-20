@@ -4,14 +4,15 @@ Vercel 和本机共用：这里只核对、报价、改任务记录、排队；�
 和照片视频共用 MyVideoJob（params.mode='anime'），状态：
 plan_queued → planning → planned（看分镜）→ draw_queued → drawing → drawn（看分镜图）→ queued → … → done（之后的单镜重做、变清晰沿用原来的）
 
-素材库约定（按名字认，不写死是谁）：根文件夹「卡通人物」；图片叫「角色_画风_说明」，例如「小明_C_正面」「小明_C_校服」（「小明 C 手绘 正面」也认）。
+素材库约定（按名字认，不写死是谁）：固定分区「角色」（以前叫「卡通人物」，打开时自动改名）；图片叫「角色_画风_说明」，例如「小明_C_正面」「小明_C_校服」（「小明 C 手绘 正面」也认）。
 有「角色_画风_正面」的就是一个角色；「…合照_画风」用来定身高比例；文字素材「角色说明」是每个人的固定特征。
 """
 import json, math, re, time, uuid
 from _core import TOOLS, MUSIC_USD, locks_end, per_second_usd, review_usd
 from _redo import take_dur
 
-ROOT_NAME, NOTES_NAME = '卡通人物', '角色说明'
+ROOT_NAME, NOTES_NAME = '角色', '角色说明'   # 素材库固定分区「角色」（2026-12-20 前叫「卡通人物」）
+SCENE_ROOT = '场景'
 STYLES = {'C': '手绘', 'A': '精致 3D'}
 SHEETS = r'(\d*(转面图|表情图|脸部特写|动作图|细节图|耳朵尾巴情绪|和家人互动|细节与道具)|正面|侧面|透明底|.*总览)'
 MAX_SHOTS, SEC = 15, (4, 10)
@@ -25,6 +26,7 @@ VOICES = {'girl_small': ('Leda', 'a bright, lively nine-year-old girl', '小女�
           'boy': ('Zephyr', 'an energetic ten-year-old boy', '小男孩'), 'grandma': ('Gacrux', 'a kind grandmother', '奶奶'), 'grandpa': ('Algieba', 'a slow, kind grandfather', '爷爷')}
 SFX = ('叮', '啵', '嗖', '咚', '弹簧', '咔嚓', '快门', '踮脚', '悬疑')   # 本机合成，见 ../sound.py；素材库「音效」文件夹里同名音频会代替它
 SFX_ROOT = '音效'
+MAX_SCENES = 3
 SIZES = ('大特写', '特写', '近景', '中景', '全景', '远景')
 BUSY = ('plan_queued', 'planning', 'draw_queued', 'drawing', 'queued', 'claimed', 'running', 'redo_queued', 'redoing')
 
@@ -34,8 +36,8 @@ def roster(lib, style, thumbs=False):
     """{chars: {名字: {front, side, turn, face, outfits: {衣服: 素材编号}}}, lineup, notes}。素材库里没有角色就报错。"""
     if style not in STYLES:
         raise ValueError('画风只能选手绘或精致 3D')
-    from _library import folders, _tree
-    fs = folders(lib); root = next((f['id'] for f in fs if f['name'] == ROOT_NAME and not f['parent']), None)
+    from _library import ensure_sections, _tree
+    fs = ensure_sections(lib); root = next((f['id'] for f in fs if f['name'] == ROOT_NAME and not f['parent']), None)
     if not root:
         raise ValueError(f'素材库里还没有「{ROOT_NAME}」文件夹')
     inside = set(_tree(fs, root))
@@ -77,6 +79,16 @@ def roster(lib, style, thumbs=False):
     return dict(chars=chars, lineup=best['id'] if best else None, notes=notes[:4000], sfx=sfx)
 
 
+def scenes(lib, thumbs=False):
+    """素材库「场景」分区（含子文件夹）里的图片：做动画时可以直接选，不用 AI 再画。"""
+    from _library import ensure_sections, _tree
+    fs = ensure_sections(lib); root = next((f['id'] for f in fs if f['name'] == SCENE_ROOT and not f['parent']), None)
+    inside = set(_tree(fs, root)) if root else set()
+    rows, _ = lib.q("SELECT id, folder, name, note, " + ('thumb, ' if thumbs else '') + "created FROM MyVideoAsset WHERE deleted IS NULL AND status='ready' "
+                    "AND kind='image' ORDER BY created", [])
+    return [dict(id=r['id'], name=r['name'], note=r.get('note') or '', **({'thumb': r['thumb']} if thumbs else {})) for r in rows if r['folder'] in inside]
+
+
 def choices(r):
     return dict(voices={k: v[2] for k, v in VOICES.items()}, sfx=list(SFX) + [k for k in r.get('sfx') or {} if k not in SFX])
 
@@ -85,7 +97,7 @@ def cast_view(lib, style):
     """给页面看的角色表。"""
     r = roster(lib, style, thumbs=True)
     return dict(style=style, chars=[dict(name=k, thumb=v.get('thumb'), outfits=sorted(v['outfits'])) for k, v in r['chars'].items()],
-                **choices(r))
+                scenes=scenes(lib, thumbs=True), **choices(r))
 
 
 # ---------------- 新建 ----------------
@@ -100,6 +112,12 @@ def new_job(req, db, lib):
     story = _story(req); style = req.get('style') or 'C'
     ros = roster(lib, style)
     want = [x for x in req.get('who') or [] if x in ros['chars']]
+    pick = [str(x) for x in req.get('scenes') or []][:MAX_SCENES]
+    if pick:
+        have = {s['id']: s for s in scenes(lib)}
+        if any(x not in have for x in pick):
+            raise ValueError('选的场景不在素材库「场景」里了，请刷新再选')
+        ros['scenes'] = [dict(have[x], loc=f'S{i + 1}') for i, x in enumerate(pick)]
     dur = max(8, min(60, int(req.get('duration') or 30)))
     ratio = req.get('ratio') if req.get('ratio') in ('16:9', '9:16') else '16:9'
     params = dict(mode='anime', style_key=style, duration=dur, ratio=ratio, who=want, roster=ros, n_images=0, sound='music', audio=False, resolution='720p', count=1, tools=[])
@@ -173,10 +191,13 @@ def clean(sb, ros):
     """AI 写的、页面改过的分镜都过这里：角色、衣服、场景必须真的存在；镜头数和秒数在范围内。"""
     chars = ros['chars']; out = dict(title=_t(sb.get('title'), 40), style=_t(sb.get('style'), 300), props=_t(sb.get('props'), 600),
                                      music=_t(sb.get('music'), 300), music_zh=_t(sb.get('music_zh'), 200), photos=[])
-    locs = {}
+    locs = {}; lib_scenes = {s['loc']: s for s in ros.get('scenes') or []}
     for x in (sb.get('locs') or [])[:4]:
         k = _t(x.get('id'), 8)
-        if k and _t(x.get('desc'), 10):
+        s = lib_scenes.get(k)
+        if s:   # 素材库里选好的场景：直接用那张图，不再画
+            locs[k] = dict(id=k, name=s['name'][:30], desc=_t(x.get('desc'), 600) or _t(s.get('note'), 600) or s['name'], asset=s['id'])
+        elif k and _t(x.get('desc'), 10):
             locs[k] = dict(id=k, name=_t(x.get('name'), 30) or k, desc=_t(x.get('desc'), 600))
     if not locs:
         raise ValueError('分镜里没有写场景')
@@ -303,7 +324,7 @@ def act(db, req, max_usd):
         if st == 'drawn':
             raise ValueError('已经画过了，请用「重画」')
         p['storyboard'] = sb = clean(req.get('storyboard') or p['storyboard'], p['roster'])
-        _expect(req, draw_usd(len(sb['shots']) + n_ends(sb), len(sb['locs'])))
+        _expect(req, draw_usd(len(sb['shots']) + n_ends(sb), sum(1 for x in sb['locs'] if not x.get('asset'))))
         p['frames'] = [dict(v=[], pick=0, status='todo') for _ in sb['shots']]; p['plates'] = {x['id']: dict(v=[], pick=0, status='todo') for x in sb['locs']}
         p['ends'] = {str(i): dict(v=[], pick=0, status='todo') for i, s in enumerate(sb['shots']) if s['end']}; p.pop('animatic', None)
         p['duration'] = sum(s['sec'] for s in sb['shots']); new = 'draw_queued'

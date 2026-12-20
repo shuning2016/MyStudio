@@ -56,10 +56,65 @@ def _asset(r):
     return r
 
 
+# ---------------- 固定分区 ----------------
+# 每个人的素材库最外层固定有这几个文件夹（做视频、动画时从这里挑角色和场景；做好的成品存这里）。
+# 分区本身不能改名、移动、删除（程序靠名字找它们），里面的子文件夹和文件随便增删改。
+SECTIONS = (('角色', ''), ('场景', ''), ('成品', ''), ('照片视频', '成品'), ('动画', '成品'))
+LEGACY = {'角色': '卡通人物'}   # 2026-12-20 以前角色放在「卡通人物」，第一次打开时改名过来
+
+
+def _sys_path(fs, f):
+    """系统分区返回 '角色' / '成品/动画' 这样的路径，普通文件夹返回 None。"""
+    by = {x['id']: x for x in fs}
+    path = [f['name']]; p = f.get('parent')
+    while p:
+        if p not in by:
+            return None
+        path.insert(0, by[p]['name']); p = by[p].get('parent')
+    s = '/'.join(path)
+    return s if any(s == (f'{par}/{n}' if par else n) for n, par in SECTIONS) else None
+
+
+def ensure_sections(db, fs=None):
+    """缺哪个分区就补哪个；旧的「卡通人物」改名成「角色」。返回最新的文件夹列表。"""
+    fs = fs if fs is not None else _folders(db)
+    top = lambda n, par=None: next((f for f in fs if f['name'] == n and (f.get('parent') or None) == par), None)
+    for name, par in SECTIONS:
+        pid = top(par)['id'] if par else None
+        if top(name, pid):
+            continue
+        old = not par and LEGACY.get(name) and top(LEGACY[name])
+        if old:
+            db.q('UPDATE MyVideoFolder SET name=?, updated=? WHERE id=?', [name, time.time(), old['id']])
+        else:
+            db.q('INSERT INTO MyVideoFolder (id, parent, name, created, updated) VALUES (?,?,?,?,?)', [uuid.uuid4().hex[:12], pid, name, time.time(), time.time()])
+        fs = _folders(db)
+    return fs
+
+
+def section(db, path, fs=None):
+    """'场景'、'成品/动画' → 文件夹编号（没有就先建）。"""
+    fs = ensure_sections(db, fs)
+    want = path.split('/'); pid = None
+    for n in want:
+        pid = next(f['id'] for f in fs if f['name'] == n and (f.get('parent') or None) == pid)
+    return pid
+
+
 # ---------------- 文件夹 ----------------
-def folders(db):
+def _folders(db):
     rows, _ = db.q('SELECT id, parent, name, created, updated FROM MyVideoFolder ORDER BY name', [])
     return rows
+
+
+def folders(db, fs=None):
+    """带 sys 字段：系统分区是 '角色' / '成品/动画' 这样的路径，普通文件夹没有这个字段。"""
+    fs = [dict(f) for f in (fs if fs is not None else _folders(db))]
+    for f in fs:
+        s = _sys_path(fs, f)
+        if s:
+            f['sys'] = s
+    return fs
 
 
 def _folder(db, fid):
@@ -100,6 +155,8 @@ def edit_folder(db, fid, name=None, parent='='):
     if not _folder(db, fid):
         raise ValueError('最外层不能修改')
     fs = folders(db); cur = next(f for f in fs if f['id'] == fid)
+    if cur.get('sys') and ((name is not None and _name(name, '文件夹名') != cur['name']) or (parent != '=' and (_folder(db, parent) or None) != (cur['parent'] or None))):
+        raise ValueError(f'「{cur["sys"]}」是固定分区，不能改名或移动；里面的文件夹和文件可以随便改')
     name = cur['name'] if name is None else _name(name, '文件夹名')
     if parent == '=':
         parent = cur['parent']
@@ -116,7 +173,10 @@ def delete_folder(db, fid):
     """连同子文件夹一起删；里面的文件进回收站（30 天内可恢复）。先移文件再删文件夹，中途断了也不会丢文件。"""
     if not _folder(db, fid):
         raise ValueError('最外层不能删除')
-    ids = _tree(folders(db), fid); n = 0; now = time.time()
+    fs = folders(db)
+    if any(f.get('sys') for f in fs if f['id'] in _tree(fs, fid)):
+        raise ValueError('固定分区（角色、场景、成品）不能删除；可以删里面的文件夹和文件')
+    ids = _tree(fs, fid); n = 0; now = time.time()
     for x in ids:
         n += db.q('UPDATE MyVideoAsset SET deleted=?, updated=? WHERE folder=? AND deleted IS NULL', [now, now, x])[1]
     for x in reversed(ids):
@@ -245,8 +305,22 @@ def save_from_job(db, job, n, seg=None, name=None, folder=None, where='relay', h
         raise ValueError('这条视频还没生成好')
     title = ((job['params'].get('storyboard') or {}).get('title') or job['prompt'][:20]) + (f' 第{int(seg) + 1}段' if s else '') + (f' {h["name"]}' if h else '')
     src = f'生成 {job["id"]} · {t["name"]}'
+    if not folder:   # 没指定就放进「成品」：动画放动画，其他放照片视频
+        folder = section(db, '成品/动画' if (job.get('params') or {}).get('mode') == 'anime' else '成品/照片视频')
     return _insert(db, 'video', _name((name or title)[:80]), _folder(db, folder), 'pending', ext='mp4', source=src, note=_note(job['prompt'][:300]),
                    todo={'op': 'job', 'job': job['id'], 'n': int(n), 'seg': None if seg is None else int(seg), 'hd': None if hd is None else int(hd), 'where': where})
+
+
+def save_plate(db, job, loc, name=None, folder=None, where='relay'):
+    """把动画里画好的场景（空镜头）存进「场景」，下次做动画可以直接选。图在 Mac 上，由 Mac 复制过去。"""
+    p = job.get('params') or {}
+    f = (p.get('plates') or {}).get(str(loc))
+    v = f and f.get('v') and f['v'][min(int(f.get('pick') or 0), len(f['v']) - 1)]
+    if not v:
+        raise LookupError('这个场景还没画好')
+    l = next((x for x in (p.get('storyboard') or {}).get('locs') or [] if x.get('id') == loc), {})
+    return _insert(db, 'image', _name((name or l.get('name') or '场景')[:80]), _folder(db, folder or section(db, '场景')), 'pending', ext='jpg',
+                   note=_note(l.get('desc')), source=f'动画 {job["id"]} · 场景 {loc}', todo={'op': 'plate', 'job': job['id'], 'loc': str(loc), 'where': where})
 
 
 def edit_asset(db, aid, name=None, note=None, text=None, folder='='):
@@ -331,8 +405,9 @@ def handle_get(db, qs):
     g = lambda k, d='': qs.get(k, [d])[0]
     if g('id'):
         return public(get_asset(db, g('id'), alive=False))
+    fs = ensure_sections(db)
     out = list_assets(db, g('folder'), g('q'), g('kind'), g('trash') == '1', int(g('offset', '0') or 0))
-    out['folders'] = folders(db)
+    out['folders'] = folders(db, fs)
     return out
 
 
@@ -355,6 +430,11 @@ def handle_post(db, req, local=False, find_job=None):
         if not job:
             raise LookupError('找不到这个任务')
         return save_from_job(db, job, req.get('n'), req.get('seg'), req.get('name'), fid, 'local' if local else 'relay', req.get('hd'))
+    if op == 'from_plate':
+        job = find_job(str(req.get('job') or ''))
+        if not job:
+            raise LookupError('找不到这个任务')
+        return save_plate(db, job, str(req.get('loc') or ''), req.get('name'), fid, 'local' if local else 'relay')
     if op == 'edit':
         return edit_asset(db, aid, req.get('name'), req.get('note'), req.get('text'), req.get('folder', '='))
     fn = {'delete': trash_asset, 'restore': restore_asset, 'purge': purge_asset, 'open': open_asset}.get(op)

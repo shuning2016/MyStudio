@@ -115,6 +115,19 @@ class MacLibrary:
         finally:
             tmp.unlink(missing_ok=True)
 
+    def _op_plate(self, a, td, raw):
+        job = self.find_job(td['where'], td['job'])
+        f = job and (job['params'].get('plates') or {}).get(td['loc'])
+        v = f and f.get('v') and f['v'][min(int(f.get('pick') or 0), len(f['v']) - 1)]
+        src = Path((v or {}).get('local') or '')
+        if not src.is_file():
+            raise ValueError('这张场景图已经不在 Mac 上了')
+        tmp = self.root / f'{a["id"]}.jpg.part'
+        try:
+            shutil.copyfile(src, tmp); self._install(a, 'jpg', tmp, raw)
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def _install(self, a, ext, tmp, raw):
         info = self.inspect(a['kind'], tmp)
         old, new = self.path(a), self.path(dict(a, ext=ext))

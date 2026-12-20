@@ -418,8 +418,8 @@ function renderPhotos(){
   $('photos').innerHTML=S.photos.map((u,i)=>`<div class="ph" draggable="true" data-i="${i}" style="background-image:url('${u}')">
      <button class="x" data-del="${i}" title="删除">×</button>
      <div class="lab"><button class="mv" data-mv="${i},-1" ${i?'':'disabled'}>‹</button>图片${i+1}<button class="mv" data-mv="${i},1" ${i<S.photos.length-1?'':'disabled'}>›</button></div></div>`).join('')
-   +`<button class="add" id="addBtn" title="加照片"><span aria-hidden="true">＋</span>添加照片</button><button class="add lib" id="libBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-5 5 6"/></svg>从素材库选</button>`;
-  $('addBtn').onclick=()=>$('file').click(); $('libBtn').onclick=pickPhotos;
+   +`<button class="add" id="addBtn" title="加照片"><span aria-hidden="true">＋</span>添加照片</button><button class="add lib" id="libBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-5 5 6"/></svg>从素材库选</button><button class="add lib" id="charBtn" title="从素材库「角色」选人物"><span aria-hidden="true">🧑</span>选角色</button><button class="add lib" id="sceneBtn" title="从素材库「场景」选地点"><span aria-hidden="true">🏞️</span>选场景</button>`;
+  $('addBtn').onclick=()=>$('file').click(); $('libBtn').onclick=()=>pickPhotos(); $('charBtn').onclick=()=>pickPhotos('角色'); $('sceneBtn').onclick=()=>pickPhotos('场景');
   document.querySelectorAll('[data-del]').forEach(b=>b.onclick=e=>{e.stopPropagation();S.photos.splice(+b.dataset.del,1);renderPhotos();update();});
   document.querySelectorAll('[data-mv]').forEach(b=>b.onclick=e=>{e.stopPropagation();const[i,d]=b.dataset.mv.split(',').map(Number);
     [S.photos[i],S.photos[i+d]]=[S.photos[i+d],S.photos[i]];renderPhotos();update();});
@@ -438,8 +438,9 @@ const REFS=new Map(); // 缩略图地址 → 素材库引用；生成时 Mac 直
 function addRef(a,frame){
   if(S.photos.length>=9){alert('最多 9 张照片');return;}
   const u=(a.thumb||'data:,')+'#'+a.id+(frame==='last'?'-last':'');REFS.set(u,{asset:a.id,frame:frame==='last'?'last':'first'});S.photos.push(u);renderPhotos();update();}
-async function pickPhotos(){const left=9-S.photos.length;if(left<1){alert('最多 9 张照片');return;}
-  for(const x of await MyLib.pick({kinds:['image','video'],max:left,frames:true,title:'选照片，或取视频的开头 / 结尾画面'}))addRef(x.asset,x.frame);}
+async function pickPhotos(start){const left=9-S.photos.length;if(left<1){alert('最多 9 张照片');return;}
+  const title={'角色':'选角色（人物定稿图）','场景':'选场景'}[start]||'选照片，或取视频的开头 / 结尾画面';
+  for(const x of await MyLib.pick({kinds:['image','video'],max:left,frames:true,title,start:start||''}))addRef(x.asset,x.frame);}
 function setPrompt(t){const p=$('prompt');p.value=p.value.trim()?p.value.trim()+'\n'+t:t;p.dispatchEvent(new Event('input'));}
 async function useAsset(id){try{const a=await MyLib.asset(id);
   if(a.kind==='prompt')setPrompt(a.text);else if(a.kind==='audio'){S.music=a;S.sound='music';}else if(a.kind==='skill')addSkill(a);else addRef(a);renderAll();}catch(e){alert(e.message);}}
@@ -951,7 +952,7 @@ function renderJob(j,previous=CUR){
   $('results').querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{const[ti,i,k]=b.dataset.pick.split(',').map(Number);
     if(!confirm(`第 ${i+1} 段改用版本 ${k+1}？\n不花钱，Mac 会重新拼成片（约半分钟）。`))return;
     try{const accepted=await api('/api/redo',{op:'pick',id:j.id,n:ti,seg:i,take:k});watch(j.id,accepted);}catch(e){alert(e.message);}});
-  $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{const ti=+b.dataset.save,hd=shown(j,j.tasks[ti],ti).hd?.i;if(await MyLib.saveJob(j.id,ti,p.storyboard?.title||j.prompt.slice(0,20),hd)){b.textContent='✓ 已存进素材库';b.disabled=true;if(j.status==='done')api('/api/redo',{op:'saved',id:j.id,n:ti,hd:hd??null}).then(r=>{CUR=r;renderJob(r,j);}).catch(()=>{});}}catch(e){alert(e.message);}});
+  $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{const ti=+b.dataset.save,hd=shown(j,j.tasks[ti],ti).hd?.i;if(await MyLib.saveJob(j.id,ti,p.storyboard?.title||j.prompt.slice(0,20),hd,p.mode==='anime')){b.textContent='✓ 已存进素材库';b.disabled=true;if(j.status==='done')api('/api/redo',{op:'saved',id:j.id,n:ti,hd:hd??null}).then(r=>{CUR=r;renderJob(r,j);}).catch(()=>{});}}catch(e){alert(e.message);}});
 }
 /* ---------- 单段重做 + 多版本 ---------- */
 const TKS={queued:'排队中',submitting:'提交中',running:'生成中',failed:'失败',unknown:'状态未知'};

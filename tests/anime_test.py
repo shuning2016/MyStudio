@@ -123,7 +123,7 @@ check('只认「卡通人物」里的角色，两种命名都行', set(r['chars'
 check('衣服不包括设定图和总览', list(r['chars']['小明']['outfits']) == ['校服'] and not r['chars']['阿花']['outfits'])
 check('合照、脸部特写、角色说明都找到', r['lineup'] and r['chars']['小明'].get('face') and '圆眼镜' in r['notes'])
 check('页面角色表', [c['name'] for c in cast_view(me, 'C')['chars']] == list(r['chars']))
-check('别的用户看不到我的角色', raises(lambda: roster(Owned(db, 'u2'), 'C'), ValueError, '卡通人物'))
+check('别的用户看不到我的角色', raises(lambda: roster(Owned(db, 'u2'), 'C'), ValueError, '「角色」里还没有'))
 check('空故事不收', raises(lambda: A(me, op='new', story=' '), ValueError))
 
 # 2 写分镜

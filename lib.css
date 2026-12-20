@@ -27,6 +27,7 @@
 .xl-folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
 .xl-folder{display:flex;align-items:center;border:2px solid var(--line);border-radius:14px;background:#fff}
 .xl-folder:hover{border-color:var(--g4)}
+.xl-folder.sys{background:#FBEAE4;border-color:#F6D3C7}.xl-folder.sys .open{font-weight:800}
 .xl-folder .open{flex:1;min-width:0;text-align:left;padding:10px 4px 10px 12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .xl-folder .more{padding:10px 12px;color:var(--g6);font-weight:600}
 .xl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}

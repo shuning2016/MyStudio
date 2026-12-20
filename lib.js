@@ -71,7 +71,11 @@ function ask(title, text, yes) {
     d.addEventListener('close', () => ok(r));
   });
 }
-const sortName = (a, b) => a.name.localeCompare(b.name, 'zh');
+// 固定分区（角色、场景、成品）排在最前面，按这个顺序；其余按名字
+const SYS_ORDER = ['角色', '场景', '成品', '成品/照片视频', '成品/动画'];
+const sortName = (a, b) => (a.sys ? SYS_ORDER.indexOf(a.sys) : 99) - (b.sys ? SYS_ORDER.indexOf(b.sys) : 99) || a.name.localeCompare(b.name, 'zh');
+const SYS_TIP = {'角色': '做视频、动画时从这里挑人物', '场景': '做动画时可以直接选这里的场景', '成品': '做好的视频和动画'};
+const sysId = (fs, path) => (fs.find(f => f.sys === path) || {}).id || '';
 function folderOptions(fs, sel, skip) {   // skip：移动文件夹时，自己和下级不能选
   const out = [`<option value="">素材库（最外层）</option>`];
   const walk = (p, n) => fs.filter(f => (f.parent || '') === p && f.id !== skip).sort(sortName).forEach(f => {
@@ -158,7 +162,7 @@ function choose(accept, multiple) {
 /* ---------- 浏览界面 ---------- */
 function mount(el, opt = {}) {   // opt.pick={kinds,max,frames,onChange}：选择模式；opt.use：详情里显示「用来做视频」
   const P = opt.pick, kinds = P?.kinds || Object.keys(KIND);
-  const S = {folder: '', q: '', kind: '', trash: false, assets: [], folders: [], more: false, sel: [], ups: [], seq: 0};
+  const S = {folder: '', start: P?.start || '', q: '', kind: '', trash: false, assets: [], folders: [], more: false, sel: [], ups: [], seq: 0};
   el.classList.add('xl');
   el.innerHTML = `<div class="xl-row"><input type="search" class="search" placeholder="搜名字、备注、提示词内容" aria-label="搜索素材">
       ${kinds.some(k => ['image', 'video', 'audio', 'other'].includes(k)) ? '<button class="xl-btn main" data-a="up">上传文件</button>' : ''}
@@ -174,6 +178,7 @@ function mount(el, opt = {}) {   // opt.pick={kinds,max,frames,onChange}：选�
       const d = await get({folder: S.folder, q: S.q, kind: S.kind || (P ? kinds.join(',') : ''), trash: S.trash ? 1 : 0, offset: more ? S.assets.length : 0});
       if (n !== S.seq) return;   // 后发的请求先回来时，丢掉旧结果
       S.assets = more ? [...S.assets, ...d.assets] : d.assets; S.folders = d.folders; S.more = d.more; errText = '';
+      if (S.start) { const id = sysId(S.folders, S.start); S.start = ''; if (id) { S.folder = id; return load(); } }   // 打开时直接进某个分区
       if (S.folder && !S.folders.some(f => f.id === S.folder)) { S.folder = ''; return load(); }
     } catch (e) { if (n !== S.seq) return; errText = e.message; }
     draw();
@@ -205,7 +210,7 @@ function mount(el, opt = {}) {   // opt.pick={kinds,max,frames,onChange}：选�
       : (path.length ? '<button data-go="">素材库</button>' : '<b>素材库</b>') + path.map((f, i) => ' › ' + (i === path.length - 1 ? `<b>${esc(f.name)}</b>` : `<button data-go="${f.id}">${esc(f.name)}</button>`)).join('');
     el.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { S.folder = b.dataset.go; S.trash = false; load(); });
     const sub = S.trash || S.q ? [] : S.folders.filter(f => (f.parent || '') === S.folder).sort(sortName);
-    $('.xl-folders').innerHTML = sub.map(f => `<div class="xl-folder"><button class="open" data-f="${f.id}" title="${esc(f.name)}">📁 ${esc(f.name)}</button><button class="more" data-fm="${f.id}" aria-label="管理文件夹 ${esc(f.name)}">⋯</button></div>`).join('');
+    $('.xl-folders').innerHTML = sub.map(f => `<div class="xl-folder ${f.sys ? 'sys' : ''}"><button class="open" data-f="${f.id}" title="${esc(SYS_TIP[f.sys] || f.name)}">${f.sys ? {'角色': '🧑', '场景': '🏞️', '成品': '🎬', '成品/照片视频': '📷', '成品/动画': '🎨'}[f.sys] : '📁'} ${esc(f.name)}</button>${f.sys ? '' : `<button class="more" data-fm="${f.id}" aria-label="管理文件夹 ${esc(f.name)}">⋯</button>`}</div>`).join('');
     $('.xl-folders').hidden = !sub.length;
     el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { S.folder = b.dataset.f; load(); });
     el.querySelectorAll('[data-fm]').forEach(b => b.onclick = () => editFolder(S.folders.find(f => f.id === b.dataset.fm)));
@@ -270,19 +275,23 @@ const textForm = (kind, text, fs, folder) => form(kind === 'skill' ? '写 skill'
   {k: 'name', label: '名字', v: text ? text.slice(0, 20) : ''}, {k: 'text', label: '内容', area: 1, big: 1, v: text, ph: kind === 'skill' ? '写给 AI 导演的规则，例如：镜头怎么动、什么画风、什么不能出现' : '下次还想用的想法或提示词'},
   {k: 'folder', label: '放在哪个文件夹', options: folderOptions(fs, folder)}], '保存', v => post({op: 'add_text', kind, ...v}));
 
-function pick({kinds, max = 1, frames = false, title = '从素材库选'}) {
+function pick({kinds, max = 1, frames = false, title = '从素材库选', start = ''}) {
   return new Promise(ok => {
     const d = dialog(`<h2>${esc(title)}</h2><div data-b></div><div class="xl-pickbar"><button class="xl-btn" data-n>取消</button><button class="xl-btn main" data-y disabled>选好了</button></div>`, true);
     let sel = [], res = [];
-    mount(d.$('[data-b]'), {pick: {kinds, max, frames, onChange: s => { sel = s; d.$('[data-y]').disabled = !s.length; d.$('[data-y]').textContent = s.length > 1 ? `选好了（${s.length}）` : '选好了'; }}});
+    mount(d.$('[data-b]'), {pick: {kinds, max, frames, start, onChange: s => { sel = s; d.$('[data-y]').disabled = !s.length; d.$('[data-y]').textContent = s.length > 1 ? `选好了（${s.length}）` : '选好了'; }}});
     d.$('[data-n]').onclick = () => d.close(); d.$('[data-y]').onclick = () => { res = sel; d.close(); };
     d.addEventListener('close', () => ok(res));
   });
 }
 async function saveText(kind, text) { const d = await get({folder: '-'}); return textForm(kind, text, d.folders, ''); }
-async function saveJob(job, n, name, hd) {
+async function saveJob(job, n, name, hd, anime) {   // 默认放进「成品」：动画放动画，其他放照片视频
   const d = await get({folder: '-'});
-  return form('存入素材库', [{k: 'name', label: '名字', v: name}, {k: 'folder', label: '放在哪个文件夹', options: folderOptions(d.folders, '')}], '存入', v => post({op: 'from_job', job, n, hd, ...v}));
+  return form('存入素材库', [{k: 'name', label: '名字', v: name}, {k: 'folder', label: '放在哪个文件夹', options: folderOptions(d.folders, sysId(d.folders, anime ? '成品/动画' : '成品/照片视频'))}], '存入', v => post({op: 'from_job', job, n, hd, ...v}));
 }
-window.MyLib = {mount, pick, saveText, saveJob, asset: id => get({id}), KIND, LOCAL};
+async function savePlate(job, loc, name) {   // 动画里画好的场景存进「场景」，下次做动画直接选
+  const d = await get({folder: '-'});
+  return form('存为场景', [{k: 'name', label: '名字', v: name}, {k: 'folder', label: '放在哪个文件夹', options: folderOptions(d.folders, sysId(d.folders, '场景'))}], '存入', v => post({op: 'from_plate', job, loc, ...v}));
+}
+window.MyLib = {mount, pick, saveText, saveJob, savePlate, asset: id => get({id}), KIND, LOCAL};
 })();
