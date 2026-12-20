@@ -360,7 +360,7 @@ def resolve_plan(params, choice=None):
             sb2['music_zh'] = edited
     total, music_usd = job_total(p)
     fill = FILL_USD if missing else 0
-    newp = dict(params, endcard=choice['endcard'] if isinstance(choice.get('endcard'), bool) else params.get('endcard', True), tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'], duration=req['duration'],
+    newp = dict(params, endcard=choice['endcard'] if isinstance(choice.get('endcard'), bool) else params.get('endcard', False), tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'], duration=req['duration'],
                 count=p[0]['count'], est_usd=round(total + fill, 2), storyboard=sb2, music=music, music_asset=own, beats_missing=missing)
     if 'skill_assets' in choice:
         newp['skill_assets'] = choice['skill_assets'] or []
@@ -383,8 +383,8 @@ def date_line(dates):
 
 
 def endcard_of(params, sb, choice):
-    """片尾字卡：默认开；片名用分镜标题（页面上能改），第二行是拍摄日期。关掉返回 None。"""
-    on = choice['endcard'] if isinstance(choice.get('endcard'), bool) else params.get('endcard', True)
+    """片尾字卡：默认关（用户 2026-12-20 定），分镜卡上勾了才打；片名用分镜标题（页面上能改），第二行是拍摄日期。没开返回 None。"""
+    on = choice['endcard'] if isinstance(choice.get('endcard'), bool) else params.get('endcard', False)
     if not on:
         return None
     title = choice['endcard_title'] if isinstance(choice.get('endcard_title'), str) else (sb.get('endcard') or {}).get('title', sb.get('title'))

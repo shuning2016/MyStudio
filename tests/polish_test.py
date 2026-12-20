@@ -27,14 +27,19 @@ td = Path(tempfile.mkdtemp())
 check('日期：同一天', _core.date_line(['2026-04-03', '2026-04-03']) == '2026年4月3日')
 check('日期：同一月 / 跨月 / 跨年 / 没有', (_core.date_line(['2026-04-03', '2026-04-20']), _core.date_line(['2026-03-30', '2026-04-02']),
                                    _core.date_line(['2025-12-30', '2026-01-02']), _core.date_line(['', None])) == ('2026年4月', '2026年3–4月', '2025–2026', ''))
-check('默认开、片名用分镜标题、第二行是日期', _core.endcard_of({'photo_dates': ['2026-04-03']}, {'title': '海边'}, {}) == {'title': '海边', 'line': '2026年4月3日'})
-check('页面上能改片名、能关掉', _core.endcard_of({}, {'title': 'x'}, {'endcard_title': ' 我的 片 '})['title'] == '我的 片'
+ON = {'endcard': True}
+check('默认关', _core.endcard_of({'photo_dates': ['2026-04-03']}, {'title': '海边'}, {}) is None)
+check('打开后片名用分镜标题、第二行是日期', _core.endcard_of({'photo_dates': ['2026-04-03']}, {'title': '海边'}, ON) == {'title': '海边', 'line': '2026年4月3日'})
+check('页面上能改片名、能关掉', _core.endcard_of({}, {'title': 'x'}, dict(ON, endcard_title=' 我的 片 '))['title'] == '我的 片'
       and _core.endcard_of({}, {'title': 'x'}, {'endcard': False}) is None and _core.endcard_of({'endcard': False}, {'title': 'x'}, {}) is None)
-check('没有片名就不打', _core.endcard_of({}, {'title': ''}, {}) is None)
+check('没有片名就不打', _core.endcard_of({}, {'title': ''}, ON) is None)
 params = dict(mode='storyboard', duration=20, tools=['kling'], n_images=3, resolution='1080p', ratio='adaptive', sound='silent', count=1,
               photo_dates=['2026-04-03', '', '2026-04-05'],
               storyboard=dict(title='冰激凌', tool='kling', photos=[{'i': k + 1} for k in range(3)], beats={'0-1': 'a', '1-2': 'b'}))
-newp, tasks, _ = _core.confirm_plan(params, {})
+newp0, tasks0, _ = _core.confirm_plan(params, {})
+check('没勾就确认：任务上没有字卡，参数记为关', 'endcard' not in tasks0[0] and newp0['endcard'] is False)
+newp, tasks, _ = _core.confirm_plan(params, ON)
+check('打开后再报价也记得是开的', _core.confirm_plan(newp, {})[1][0].get('endcard') == tasks[0].get('endcard') and bool(tasks[0].get('endcard')))
 check('确认分镜：字卡跟到每条任务上，开关记在参数里', tasks[0].get('endcard') == {'title': '冰激凌', 'line': '2026年4月'} and newp['endcard'] is True, str(tasks[0].get('endcard')))
 newp2, tasks2, _ = _core.confirm_plan(params, {'endcard': False})
 check('关掉后任务上没有字卡，再报价也记得是关的', 'endcard' not in tasks2[0] and newp2['endcard'] is False and _core.confirm_plan(newp2, {})[1][0].get('endcard') is None)
@@ -59,7 +64,7 @@ a = endcard({'title': '海{边}\\n的', 'line': '2026年4月'}, 8, 1920, 1080)
 check('字卡：特殊符号不破坏格式、放在下三分之一（不挡脸）', '{边}' not in a and '\\pos(960,842)' in a, a[-200:])
 check('太短的片（<5 秒）不打字卡', endcard({'title': 'x'}, 4, 640, 360) == '')
 src = (ROOT / 'simple.html').read_text(encoding='utf-8')
-check('分镜卡上有开关和片名框，拍摄日期在缩图前读出来', all(w in src for w in ['id="sbEnd"', 'id="sbEndT"', 'c.endcard=', 'MyLib.exifDate(f)', "dates:S.photos.map"]))
+check('分镜卡上有开关和片名框，拍摄日期在缩图前读出来', all(w in src for w in ['id="sbEnd"', 'id="sbEndT"', 'c.endcard=', "p.endcard===true?'checked':''", 'MyLib.exifDate(f)', "dates:S.photos.map"]))
 
 # ======================= ③ 经验库 =======================
 ldb = LocalDB(':memory:')

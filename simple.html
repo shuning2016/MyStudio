@@ -724,7 +724,7 @@ function renderStoryboard(j){
     <div class="tiny muted" id="sbSkills" style="margin-top:6px"></div>
     <div class="segs" id="sbSegs"></div>
     <div class="sec music" id="sbMusicBox"><h3>配乐</h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>
-    <div class="sec music"><h3><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="sbEnd" ${p.endcard===false?'':'checked'}> 片尾字卡</label></h3>
+    <div class="sec music"><h3><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="sbEnd" ${p.endcard===true?'checked':''}> 片尾字卡</label></h3>
       <input type="text" id="sbEndT" maxlength="30" value="${esc((sb.endcard||{}).title??sb.title??'')}" placeholder="片名" aria-label="片尾字卡的片名">
       <div class="tiny muted" style="margin-top:4px">结尾最后两秒打上片名${(sb.endcard||{}).line?'和「'+esc(sb.endcard.line)+'」':'（照片带拍摄日期时会加上日期）'}，画面压暗、淡出。不花钱。</div></div>
     <div class="tiny muted" id="sbOwnMusic" style="margin-top:10px"></div>
