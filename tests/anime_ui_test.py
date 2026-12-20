@@ -51,7 +51,7 @@ try:
     cdp.ev(ws, "document.querySelector('.who').click();$('story').value='阿花偷吃饼干';$('go').click();1")
     check('提交后显示进度', cdp.wait(ws, "!$('wait').hidden&&$('c1').hidden", 10) and status() == 'plan_queued' and len(job()['who']) == 1)
 
-    sb = dict(title='找<b>饼干</b>', style='暖', music_zh='轻快', music='x', props='六块饼干', cast=[dict(name='小明', outfit='校服')], locs=[dict(id='L1', name='客厅', desc='有沙发的客厅，窗在左边')],
+    sb = dict(title='找<b>饼干</b>', style='暖', music_zh='轻快', music='x', props='六块饼干', cast=[dict(name='小明', outfit='校服')], locs=[dict(id='L1', name='客厅', desc='有沙发的客厅，窗在左边')], items=[dict(id='P1', name='彩<b>钻', desc='七彩'), dict(id='P2', name='盘子', desc='白色')],
               shots=[dict(sec=5, loc='L1', who=['小明'], frame='站着', action='抬头', cam='中景', line='小明：饼干呢？'), dict(sec=4, loc='L1', who=['小红', '阿花'], frame='坐着', action='摇尾巴', cam='近景', line=''),
                      dict(sec=4, loc='L1', who=[], frame='空盘', action='碎屑滚落', cam='特写', line='')])
     mac('planned', lambda p: p.update(storyboard=sb))
@@ -59,15 +59,20 @@ try:
     check('标题里的标签不会被执行', cdp.ev(ws, "!document.querySelector('#c2 h2 b')")); check('375px 分镜页不溢出', not wide(ws)); shot(ws, '2')
     cdp.ev(ws, "const x=document.querySelector('[data-s=\"0\"][data-k=line]');x.value='小明：谁吃的？';x.oninput();document.querySelector('[data-w=\"2\"][data-n=阿花]').click();document.querySelector('[data-del=\"1\"]').click();1")
     check('改字幕、加人、删镜头都留着', cdp.ev(ws, "SB.shots.length===2&&SB.shots[0].line==='小明：谁吃的？'&&SB.shots[1].who[0]==='阿花'"))
-    check('价格跟着镜头数变', '0.26' in cdp.ev(ws, "$('dr').textContent"), cdp.ev(ws, "$('dr').textContent"))
+    check('关键道具列出来，名字里的标签不执行', cdp.ev(ws, "document.querySelectorAll('[data-item]').length===2&&document.querySelector('#c2').textContent.includes('关键道具：彩<b>钻')"))
+    cdp.ev(ws, "SB.shots[0].end_who=['小明'];const y=document.querySelector('[data-s=\"0\"][data-k=action]');y.value='小明走开';y.oninput();document.querySelector('[data-noitem=\"1\"]').click();1")
+    check('改了动作，旧的「最后谁还在」作废；不要的道具能去掉', cdp.ev(ws, "!('end_who' in SB.shots[0])&&SB.items.length===1"))
+    check('价格跟着镜头数和道具数变', '0.35' in cdp.ev(ws, "$('dr').textContent"), cdp.ev(ws, "$('dr').textContent"))
     cdp.ev(ws, "$('dr').click();1"); check('提交画图', cdp.wait(ws, "J.status==='draw_queued'", 10) and len(job()['frames']) == 2 and job()['storyboard']['shots'][0]['line'] == '小明：谁吃的？')
 
     v = lambda **k: dict(url=PIX, local='x', problems=[], **k)
-    def half(p): p['plates']['L1'].update(v=[v()], status='done'); p['frames'][0].update(v=[v()], status='done'); p['frames'][1]['status'] = 'drawing'
+    def half(p): p['plates']['P1'].update(v=[v()], status='done'); p['plates']['L1'].update(v=[v()], status='done'); p['frames'][0].update(v=[v()], status='done'); p['frames'][1]['status'] = 'drawing'
     mac('drawing', half); check('画一张出来一张', cdp.wait(ws, "$('c3').textContent.includes('已画好 1/2')", 15)); shot(ws, '3')
     def full(p): p['frames'][1].update(v=[dict(v(), problems=['阿花画小了']), v()], pick=1, status='done')
     mac('drawn', full); check('画完后报价四个模型', cdp.wait(ws, "[...document.querySelectorAll('.tool')].filter(x=>x.textContent.includes('$')).length===4&&!$('mk').disabled", 15), cdp.ev(ws, "$('c3')?.innerText.slice(-200)"))
     check('375px 画面页不溢出', not wide(ws)); shot(ws, '4')
+    cdp.ev(ws, "document.querySelector('#c3 [data-open=P1]').click();1"); cdp.wait(ws, "$('dl').open", 5)
+    check('道具定稿图能点开、能重画，没有「存为场景」', cdp.ev(ws, "$('dl').querySelector('h2').textContent==='彩<b>钻'&&!$('dl').querySelector('[data-plate]')&&!!$('dl').querySelector('[data-mark]')")); cdp.ev(ws, "$('dl').close();1")
     cdp.ev(ws, "document.querySelector('#c3 [data-open=\"1\"]').click();1"); cdp.wait(ws, "$('dl').open", 5)
     cdp.ev(ws, "document.querySelector('#dl [data-k=\"0\"]').click();document.querySelector('#dl [data-take]').click();1")
     check('大图里能把 AI 的意见填进去', cdp.ev(ws, "$('nt').value") == '阿花画小了'); shot(ws, '5')

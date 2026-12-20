@@ -168,7 +168,7 @@ function waitCard(j){const w=$('wait');const msg={plan_queued:'排队中，马�
 
 /* ---------- ② 分镜 ---------- */
 function board(j){const c=$('c2');if(!j||j.status!=='planned'){c.hidden=true;return;}SB=structuredClone(j.params.storyboard);c.hidden=false;drawBoard();}
-const need=()=>SB.shots.length+SB.locs.filter(l=>!l.asset).length+SB.shots.filter(s=>(s.end||'').trim()).length;
+const need=()=>SB.shots.length+SB.locs.filter(l=>!l.asset).length+(SB.items||[]).length+SB.shots.filter(s=>(s.end||'').trim()).length;
 function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),tot=SB.shots.reduce((a,s)=>a+ +s.sec,0);
   const wear=n=>SB.cast.find(x=>x.name===n)?.outfit||'';const used=all.filter(n=>SB.shots.some(s=>s.who.includes(n)));
   c.innerHTML=`<div class="row sb"><h2>${esc(SB.title||'分镜')}</h2><span class="mut">${SB.shots.length} 镜 · 约 ${tot} 秒</span></div>
@@ -176,6 +176,7 @@ function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),
   <div class="sec"><h3>角色和衣服</h3><div class="row">${used.map(n=>`<label class="pill" style="gap:6px">${esc(n)}${Object.keys(R[n].outfits).length?`<select data-wear="${esc(n)}" aria-label="${esc(n)}的衣服" style="width:auto;border:0;padding:4px;font-size:14px"><option value="">平常衣服</option>${Object.keys(R[n].outfits).map(o=>`<option ${o===wear(n)?'selected':''}>${esc(o)}</option>`).join('')}</select>`:''}</label>`).join('')}</div></div>
   <details class="sec" id="bv"><summary style="cursor:pointer;font-weight:700">角色的声音</summary>${voicesHtml(SB)}</details>
   <details class="sec"><summary style="cursor:pointer;font-weight:700">场景、道具和配乐</summary>${SB.locs.map((l,i)=>`<label class="mut">场景：${esc(l.name)}${l.asset?'（用素材库里的图，不用画）':''}<textarea data-loc="${i}" rows="3">${esc(l.desc)}</textarea></label>`).join('')}
+    ${(SB.items||[]).map((x,i)=>`<label class="mut">关键道具：${esc(x.name)}（先画一张定稿图，每一镜照着画）<textarea data-item="${i}" rows="2">${esc(x.desc)}</textarea></label><button class="link" data-noitem="${i}">${esc(x.name)}不用画定稿图</button>`).join('')}
     <label class="mut">道具<textarea data-f="props" rows="2">${esc(SB.props)}</textarea></label><label class="mut">色调和光线<textarea data-f="style" rows="2">${esc(SB.style)}</textarea></label><p class="mut">配乐：${esc(SB.music_zh)}</p></details>
   ${SB.shots.map((s,i)=>`<div class="shot"><div class="hd"><span class="num">第 ${i+1} 镜</span><select data-sec="${i}" aria-label="秒数">${[4,5,6,7,8,9,10].map(v=>`<option value="${v}" ${v===+s.sec?'selected':''}>${v} 秒</option>`).join('')}</select>
     <span class="sp"></span><button class="link" data-up="${i}" ${i?'':'disabled'}>上移</button><button class="link" data-del="${i}" ${SB.shots.length>1?'':'disabled'}>删掉</button></div>
@@ -188,10 +189,11 @@ function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),
   const q=s=>c.querySelectorAll(s);
   q('[data-wear]').forEach(x=>x.onchange=()=>{const c=SB.cast.find(y=>y.name===x.dataset.wear);if(c)c.outfit=x.value;else SB.cast.push({name:x.dataset.wear,outfit:x.value});});
   q('[data-loc]').forEach(x=>x.oninput=()=>SB.locs[x.dataset.loc].desc=x.value);q('[data-f]').forEach(x=>x.oninput=()=>SB[x.dataset.f]=x.value);
-  q('[data-s]').forEach(x=>x.oninput=()=>{SB.shots[x.dataset.s][x.dataset.k]=x.value;if(x.dataset.k==='end')$('dr').textContent=`画分镜图 · 约 ${money(need()*IMG)}`;});
+  q('[data-item]').forEach(x=>x.oninput=()=>SB.items[x.dataset.item].desc=x.value);q('[data-noitem]').forEach(x=>x.onclick=()=>{SB.items.splice(+x.dataset.noitem,1);drawBoard();});
+  q('[data-s]').forEach(x=>x.oninput=()=>{const s=SB.shots[x.dataset.s];s[x.dataset.k]=x.value;if(['action','end'].includes(x.dataset.k))delete s.end_who;if(x.dataset.k==='end')$('dr').textContent=`画分镜图 · 约 ${money(need()*IMG)}`;});
   q('[data-more]').forEach(d=>d.querySelectorAll('[data-sx] select,[data-sx] input').forEach(x=>x.onchange=()=>SB.shots[d.dataset.more].sfx=readSfx(d)));q('[data-fade]').forEach(x=>x.onchange=()=>SB.shots[x.dataset.fade].fade=x.checked);
   q('#bv select,#bv input').forEach(x=>x.onchange=()=>{const v=readVoices($('bv'));SB.cast=SB.cast.map(c=>({...c,...v.find(y=>y.name===c.name)}));});q('[data-sec]').forEach(x=>x.onchange=()=>{SB.shots[x.dataset.sec].sec=+x.value;drawBoard();});
-  q('[data-w]').forEach(x=>x.onclick=()=>{const s=SB.shots[x.dataset.w],n=x.dataset.n;s.who=s.who.includes(n)?s.who.filter(y=>y!==n):[...s.who,n];drawBoard();});
+  q('[data-w]').forEach(x=>x.onclick=()=>{const s=SB.shots[x.dataset.w],n=x.dataset.n;s.who=s.who.includes(n)?s.who.filter(y=>y!==n):[...s.who,n];delete s.end_who;drawBoard();});
   q('[data-up]').forEach(x=>x.onclick=()=>{const i=+x.dataset.up;[SB.shots[i-1],SB.shots[i]]=[SB.shots[i],SB.shots[i-1]];drawBoard();});
   q('[data-del]').forEach(x=>x.onclick=()=>{if(confirm(`删掉第 ${+x.dataset.del+1} 镜？`)){SB.shots.splice(+x.dataset.del,1);drawBoard();}});
   $('rw').onclick=()=>doit(async()=>show(await act('replan',{note:$('rn').value})));
@@ -210,7 +212,7 @@ function frames(j){const c=$('c3');if(!j||!['draw_queued','drawing','drawn'].inc
   c.innerHTML=`<div class="row sb"><h2>${esc(sb.title||'分镜图')}</h2><span class="mut">${live?`<span class="spin"></span>${ani?'正在做动态样片':`已画好 ${done}/${all.length}`}`:`${p.frames.length} 镜 · 约 ${sb.shots.reduce((a,s)=>a+s.sec,0)} 秒`}</span></div>
   ${j.error?`<div class="note bad">${esc(j.error)}</div>`:''}${live?`<p class="mut">${ani?'配音、配乐、拼接，大约 1–2 分钟。':'可以先离开，画好了回来看。'}</p>`:'<p class="mut">逐张看一下像不像。不满意的点开写一句哪里不对，可以几张一起重画。</p>'}
   <div class="grid">${sb.shots.map((s,i)=>cell(String(i),p.frames[i],`第 ${i+1} 镜 · ${s.sec} 秒`,s.line?`${s.action}（${s.line}）`:s.action)+(ends[i]?cell('e'+i,ends[i],`第 ${i+1} 镜 · 结束画面`,s.end):'')).join('')}</div>
-  <details class="sec"><summary style="cursor:pointer;font-weight:700">场景（空镜头）</summary><div class="grid">${sb.locs.map(l=>cell(l.id,p.plates[l.id],l.name,l.desc)).join('')}</div><p class="mut" style="margin-top:8px">改了场景以后，要把用到它的镜头也重画一遍才会跟着变。</p></details>
+  <details class="sec"><summary style="cursor:pointer;font-weight:700">场景（空镜头）${(sb.items||[]).length?'和关键道具':''}</summary><div class="grid">${[...sb.locs,...(sb.items||[]).filter(x=>p.plates[x.id])].map(l=>cell(l.id,p.plates[l.id],l.name,l.desc)).join('')}</div><p class="mut" style="margin-top:8px">改了场景或道具以后，要把用到它的镜头也重画一遍才会跟着变。</p></details>
   ${live?'':`<details class="sec" id="fv"><summary style="cursor:pointer;font-weight:700">角色的声音</summary>${voicesHtml(sb)}<button class="btn sub" id="fvs" style="margin-top:10px">保存声音</button></details>
   <div class="sec" id="ani"><h3>动态样片</h3><p class="mut">分镜图按时间排好，配上台词、音效和音乐。先看节奏，再花视频的钱。</p>${a?`<video src="${esc(a.url)}" controls playsinline preload="metadata"></video>${a.stale?'<div class="note bad">做完样片后你又改过分镜，这条还是旧的。</div>':''}${a.warn?`<div class="note bad">${esc(a.warn)}</div>`:''}`:''}<button class="btn sub" id="am" style="margin-top:10px">${a?'重新做样片':'做动态样片'} · 约 $0.08</button></div><div id="vid"></div><div class="bar">${newBtn}${n?`<button class="btn main" id="rd">重画 ${n} 张 · 约 ${money(n*IMG)}</button>`:`<button class="btn main" id="mk" disabled>算一下价格…</button>`}</div>`}`;
   c.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>big(b.dataset.open));
@@ -219,9 +221,9 @@ function frames(j){const c=$('c3');if(!j||!['draw_queued','drawing','drawn'].inc
   if(n)$('rd').onclick=()=>doit(async()=>{const items=Object.entries(MARK).map(([k,m])=>p.plates[k]?{loc:k,note:m.note}:k[0]==='e'?{end:+k.slice(1),note:m.note,text:m.text}:{i:+k,note:m.note,shot:m.shot});const r=await act('redraw',{items});MARK={};show(r);scrollTo({top:0,behavior:'smooth'});});
   else videoBox();}
 function big(key){const p=J.params,loc=p.plates[key],en=!loc&&key[0]==='e'?+key.slice(1):null,f=loc||(en!==null?p.ends?.[en]||{v:[],pick:0}:p.frames[+key]),s=loc||en!==null?null:p.storyboard.shots[+key],d=$('dl'),m=MARK[key]||{},live=J.status!=='drawn',all=Object.keys(p.roster.chars);let who=[...(m.shot?.who||s?.who||[])];let k=f.pick||0;
-  const draw=()=>{const v=f.v[k];d.innerHTML=`<div class="row sb"><h2>${loc?esc(p.storyboard.locs.find(x=>x.id===key).name):en!==null?`第 ${en+1} 镜的结束画面`:`第 ${+key+1} 镜`}</h2><button class="link" data-x>关闭</button></div>
+  const draw=()=>{const v=f.v[k];d.innerHTML=`<div class="row sb"><h2>${loc?esc([...p.storyboard.locs,...(p.storyboard.items||[])].find(x=>x.id===key)?.name||''):en!==null?`第 ${en+1} 镜的结束画面`:`第 ${+key+1} 镜`}</h2><button class="link" data-x>关闭</button></div>
    ${v?`<img src="${esc(v.url)}" alt="">`:`<div class="note bad">${esc(f.error||'还没有图')}</div>`}
-   ${loc&&v&&k===(f.pick||0)?`<div class="row" style="margin-top:10px"><button class="btn sub" data-plate>存为场景</button><span class="mut">存进素材库「场景」，下次做动画可以直接选</span></div>`:''}
+   ${loc&&v&&k===(f.pick||0)&&p.storyboard.locs.some(x=>x.id===key)?`<div class="row" style="margin-top:10px"><button class="btn sub" data-plate>存为场景</button><span class="mut">存进素材库「场景」，下次做动画可以直接选</span></div>`:''}
    ${f.v.length>1?`<div class="row" style="margin-top:10px">${f.v.map((x,i)=>`<button class="pill ${i===k?'on':''}" data-k="${i}">第 ${i+1} 版${i===(f.pick||0)?'（在用）':''}</button>`).join('')}${!live&&k!==(f.pick||0)?'<button class="btn sub" data-use>用这一版</button>':''}</div>`:''}
    ${(v?.problems||[]).length?`<div class="note bad">AI 觉得：${esc(v.problems.join('；'))} <button class="link" data-take>填到下面</button></div>`:''}
    ${live?'':`<label class="t">哪里不对？</label><textarea id="nt" rows="2" placeholder="比如：姐姐没戴眼镜；小狗画小了">${esc(m.note||'')}</textarea>

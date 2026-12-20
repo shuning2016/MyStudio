@@ -27,6 +27,7 @@ VOICES = {'girl_small': ('Leda', 'a bright, lively nine-year-old girl', '小女�
 SFX = ('叮', '啵', '嗖', '咚', '弹簧', '咔嚓', '快门', '踮脚', '悬疑')   # 本机合成，见 ../sound.py；素材库「音效」文件夹里同名音频会代替它
 SFX_ROOT = '音效'
 MAX_SCENES = 3
+MAX_ITEMS = 3   # 最多给几样关键道具画定稿图
 SIZES = ('大特写', '特写', '近景', '中景', '全景', '远景')
 BUSY = ('plan_queued', 'planning', 'draw_queued', 'drawing', 'queued', 'claimed', 'running', 'redo_queued', 'redoing')
 
@@ -168,6 +169,25 @@ def speakers(sb, s):
     return [n for n in voiced if n in s['who'] and n not in bare][:5]
 
 
+def patch(s, upd):
+    """改一镜的内容。动作、出场的人或结束画面的文字变了，原来判断的「最后还有谁在画面里」就作废，画图时重新按文字判断。"""
+    new = dict(s, **upd)
+    if any(str(new.get(k) or '').strip() != str(s.get(k) or '').strip() for k in ('action', 'end')) or list(new['who']) != list(s['who']):
+        new.pop('end_who', None)
+    return new
+
+
+def items_in(sb, s, last=False):
+    """这一镜的画面里看得见哪几样关键道具。last=True：到结束那一刻为止出现过的都算。"""
+    text = s['frame'] + (s['action'] + (s.get('end') or '') if last else '')
+    return [x for x in sb.get('items') or [] if x['name'] in (s.get('items') or []) or x['name'] in text]
+
+
+def to_draw(sb):
+    """除了每一镜，还要画几张底图：没有现成图的场景 + 关键道具。"""
+    return sum(1 for x in sb['locs'] if not x.get('asset')) + len(sb.get('items') or [])
+
+
 def notes_of(sb):
     """分镜自查（不花钱）：专业分镜师会挑出来的毛病，只提醒，不拦。"""
     out = []; shots = sb['shots']
@@ -201,6 +221,16 @@ def clean(sb, ros):
             locs[k] = dict(id=k, name=_t(x.get('name'), 30) or k, desc=_t(x.get('desc'), 600))
     if not locs:
         raise ValueError('分镜里没有写场景')
+    out['items'] = []
+    for x in sb.get('items') or []:   # 关键道具：先画一张定稿图，每一镜照着画；编号 P1、P2… 定了就不变，图存在 plates 里
+        name, desc = _t(x.get('name'), 12), _t(x.get('desc'), 300)
+        if not name or not desc or len(out['items']) >= MAX_ITEMS or name in [y['name'] for y in out['items']]:
+            continue
+        have = {y['id'] for y in out['items']} | {y.get('id') for y in sb['items'] if y is not x}; k = x.get('id')
+        if not re.fullmatch(r'P\d', str(k or '')) or k in {y['id'] for y in out['items']}:
+            k = next(f'P{n}' for n in range(1, 10) if f'P{n}' not in have)
+        out['items'].append(dict(id=k, name=name, desc=desc))
+    names = [x['name'] for x in out['items']]
     shots = []
     for x in sb.get('shots') or []:
         frame, action = _t(x.get('frame'), 500), _t(x.get('action'), 500)
@@ -220,7 +250,8 @@ def clean(sb, ros):
                 sfx.append(dict(name=e['name'], at=round(max(0, min(sec - .2, float(e.get('at') or 0))), 1)))
         shots.append(dict(sec=sec, loc=loc, who=who, frame=frame or action, action=action or frame,
                           cam=_t(x.get('cam'), 120), line=line,
-                          end=_t(x.get('end'), 400), tone=_t(x.get('tone'), 60), sfx=sfx, fade=bool(x.get('fade')) and bool(shots)))
+                          end=_t(x.get('end'), 400), **({'end_who': [w for w in who if w in x['end_who']]} if _t(x.get('end'), 400) and isinstance(x.get('end_who'), list) else {}),
+                          items=[n for n in names if n in (x.get('items') or [])], tone=_t(x.get('tone'), 60), sfx=sfx, fade=bool(x.get('fade')) and bool(shots)))
     if not shots:
         raise ValueError('分镜里没有镜头')
     if len(shots) > MAX_SHOTS:
@@ -324,8 +355,8 @@ def act(db, req, max_usd):
         if st == 'drawn':
             raise ValueError('已经画过了，请用「重画」')
         p['storyboard'] = sb = clean(req.get('storyboard') or p['storyboard'], p['roster'])
-        _expect(req, draw_usd(len(sb['shots']) + n_ends(sb), sum(1 for x in sb['locs'] if not x.get('asset'))))
-        p['frames'] = [dict(v=[], pick=0, status='todo') for _ in sb['shots']]; p['plates'] = {x['id']: dict(v=[], pick=0, status='todo') for x in sb['locs']}
+        _expect(req, draw_usd(len(sb['shots']) + n_ends(sb), to_draw(sb)))
+        p['frames'] = [dict(v=[], pick=0, status='todo') for _ in sb['shots']]; p['plates'] = {x['id']: dict(v=[], pick=0, status='todo') for x in sb['locs'] + sb['items']}
         p['ends'] = {str(i): dict(v=[], pick=0, status='todo') for i, s in enumerate(sb['shots']) if s['end']}; p.pop('animatic', None)
         p['duration'] = sum(s['sec'] for s in sb['shots']); new = 'draw_queued'
     elif op == 'redraw':
@@ -345,7 +376,7 @@ def act(db, req, max_usd):
                 if not chosen(p['frames'][i]):
                     raise ValueError(f'第 {i + 1} 镜的开始画面还没画好')
                 if x.get('text'):
-                    sb = p['storyboard'] = clean(dict(sb, shots=[dict(s, **({'end': x['text']} if n == i else {})) for n, s in enumerate(sb['shots'])]), p['roster'])
+                    sb = p['storyboard'] = clean(dict(sb, shots=[patch(s, {'end': x['text']} if n == i else {}) for n, s in enumerate(sb['shots'])]), p['roster'])
                 if not sb['shots'][i]['end']:
                     raise ValueError('先写结束的画面')
                 f = p.setdefault('ends', {}).setdefault(str(i), dict(v=[], pick=0, status='todo')); what = f'第 {i + 1} 镜的结束画面'
@@ -355,10 +386,10 @@ def act(db, req, max_usd):
                     raise LookupError('找不到这一镜')
                 f = p['frames'][i]; what = f'第 {i + 1} 镜'; old = {k: sb['shots'][i][k] for k in ('frame', 'who')}
                 if isinstance(x.get('shot'), dict):   # 画面、动作、台词、出场的人都可以在这里改
-                    test = dict(sb, shots=[dict(s, **({k: x['shot'][k] for k in ('frame', 'action', 'line', 'who', 'sec', 'cam', 'tone', 'sfx') if k in x['shot']} if n == i else {})) for n, s in enumerate(sb['shots'])])
+                    test = dict(sb, shots=[patch(s, {k: x['shot'][k] for k in ('frame', 'action', 'line', 'who', 'sec', 'cam', 'tone', 'sfx') if k in x['shot']} if n == i else {}) for n, s in enumerate(sb['shots'])])
                     sb = p['storyboard'] = clean(test, p['roster'])
             if not f:
-                raise LookupError('找不到这个场景')
+                raise LookupError('找不到这个场景或道具')
             if not x.get('loc') and x.get('end') is None:   # 只写了意见、画面内容没变：在上一版上改，别处不动；内容变了就重新画
                 f['touch'] = bool(_t(x.get('note'), 400)) and all(sb['shots'][i][k] == v for k, v in old.items())
                 e = (p.get('ends') or {}).get(str(i))
@@ -379,7 +410,7 @@ def act(db, req, max_usd):
             i, sh = req.get('i'), req['shot']
             if type(i) is not int or not 0 <= i < len(sb['shots']):
                 raise LookupError('找不到这一镜')
-            sb = dict(sb, shots=[dict(x, **({k: sh[k] for k in ('action', 'line', 'sec', 'tone', 'sfx', 'fade', 'end') if k in sh and (k != 'end' or not sh[k])} if n == i else {})) for n, x in enumerate(sb['shots'])])
+            sb = dict(sb, shots=[patch(x, {k: sh[k] for k in ('action', 'line', 'sec', 'tone', 'sfx', 'fade', 'end') if k in sh and (k != 'end' or not sh[k])} if n == i else {}) for n, x in enumerate(sb['shots'])])
             if 'end' in sh and not sh['end']:
                 (p.get('ends') or {}).pop(str(i), None)
         p['storyboard'] = clean(sb, p['roster']); _stale(p)
