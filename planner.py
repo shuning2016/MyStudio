@@ -185,10 +185,14 @@ def scenes_of(photos, n):
 
 def layout(main, chosen, n, duration, scenes=None):
     """分段，以及所有选中工具的段落键并集（不同工具续接段数不同）。"""
-    keys = []
+    keys, secs = [], {}
     for t in [main] + [x for x in chosen if x != main]:
-        keys += [k for k in seg_keys(segments(t, n, duration, scenes)) if k not in keys]
-    return segments(main, n, duration, scenes), keys, {k: key_desc(k, n) for k in keys}
+        ss = segments(t, n, duration, scenes)
+        for k, x in zip(seg_keys(ss), ss):
+            if k not in keys:
+                keys.append(k); secs[k] = x['duration']
+    # 写上秒数：分镜按秒数安排动作量（每 3 秒约一个主要动作），塞太多会糊、跳帧
+    return segments(main, n, duration, scenes), keys, {k: key_desc(k, n) + (f'（这段约 {secs[k]} 秒）' if secs.get(k) else '') for k in keys}
 
 
 class Planner:
@@ -460,6 +464,7 @@ class Planner:
 按下面导演 skill 的要点写：只写看得见的（谁在哪、做什么动作、镜头怎么动），按“原因 → 结果”写动作，写清这一段最后到达什么画面（镜头和人物还在动着到达，不是停住）；
 有人物时给他们一件正在做的事（不写“开心”“感动”这类情绪词）；只用正面说法。
 像摄影指导一样写：每段开头写明景别（远景/全景/中景/近景/特写）和唯一的镜头运动（固定机位、缓推、缓拉、横移跟拍、摇、升降，写方向），整片的景别要有变化——先远景交代地点，再走近到动作和细节，最后用远景收；镜头运动要有理由（跟着人或船走、揭示远处的东西）；不写“变焦”。
+动作量按段落秒数来：大约每 3 秒只放一个主要动作（4–5 秒 1 个，8 秒最多 2 个，10 秒以上最多 3 个），人从画面一边走到另一边也算一个；想法里的动作多就分给不同段落，或只留最重要的——塞太多会糊、跳帧、动作被跳过，重做要再花一次钱。
 要把用户想法里的情节按顺序分配到对应段落，前后衔接自然。不写秒数，不加人、不编造经历，每句 30–80 字。
 {twin}再为每个接缝写一句“怎么从上一段接过来”（seams，键是后一段的段落键，第一段不写）：按转场 skill 选一种衔接（镜头连续运动 / 动作接动作 / 形状匹配 / 前景遮挡穿过 / 甩镜头 / 光晕过渡），写清什么一直在动、往哪个方向，20–50 字。
 

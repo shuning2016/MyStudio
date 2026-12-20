@@ -338,7 +338,7 @@ class Redo:
             data, ext = self.planner.music(job['params'].get('music') or DEFAULT_MUSIC, probe(f)['dur'] or 20)
             (self.out / f'{job["id"]}_music.{ext}').write_bytes(data)
         t['music_file'] = True
-        mix_music(f, data, ext, tmp); tmp.replace(f)
+        t['beat'] = mix_music(f, data, ext, tmp, t.get('cut_times')); tmp.replace(f)
 
     def _review(self, job, t):
         """换了新片段就是新的一轮：上一轮的结论留个底（第几轮、几个问题），再重新检查。"""

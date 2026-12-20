@@ -228,24 +228,74 @@ def _stitch_plain(paths, out, audio=True, cuts=None, times=None):
     return out
 
 
-def mix_music(video, music, ext, out):
+# ---------------- 剪辑点踩在音乐重拍上（$0） ----------------
+ONSET_HZ = 100          # 起音强度每秒 100 个点（10 毫秒一格）
+BEAT_WIN = 0.05         # 剪辑点前后 50 毫秒内有重拍就算踩上
+MAX_SHIFT = 0.8         # 音乐最多往后挪这么多秒去对剪辑点（约一拍多一点，听不出来）
+BEAT_CLEAR = 6.0        # 重拍比平均起音强多少倍才算“有节拍”（2026-12-20 量过：8 首真配乐 6.7–10.5，白噪音 5.2，长音铺底 3.1）
+
+
+def onsets(path):
+    """音乐的起音强度曲线（每 10 毫秒一个值，0–1）：鼓点、重音、和弦换的地方高。纯 Python，不靠 numpy。"""
+    import array
+    raw = subprocess.run([ffmpeg_bin(), '-v', 'error', '-i', str(path), '-ac', '1', '-ar', '8000', '-f', 's16le', '-'], capture_output=True, timeout=120).stdout
+    a = array.array('h'); a.frombytes(raw[:len(raw) // 2 * 2])
+    hop = 8000 // ONSET_HZ; env = []
+    for i in range(0, len(a) - hop, hop):
+        seg = a[i:i + hop]; env.append(sum(x * x for x in seg[::2]) ** 0.5)
+    flux = [0.0] + [max(0.0, env[k] - env[k - 1]) for k in range(1, len(env))]   # 只看“突然变响”
+    top = sorted(flux)[int(len(flux) * .98)] if flux else 0
+    mean = sum(flux) / len(flux) if flux else 0
+    if not top or top < BEAT_CLEAR * mean:   # 没有明显节拍（铺底长音、噪音）：不挪，免得假装踩上了
+        return []
+    return [min(1.0, x / top) for x in flux]
+
+
+def beat_offset(curve, cuts, dur):
+    """音乐往后挪几秒，能让最多的剪辑点踩在重拍上。返回 (秒数, 踩上几处)；挪了也没多踩上就不挪。"""
+    cuts = [c for c in cuts or [] if 0.5 < c < dur - 0.5]
+    if not cuts or not curve:
+        return 0.0, 0
+    w = int(BEAT_WIN * ONSET_HZ)
+    def at(t):   # 窗口里最强的那一拍，离剪辑点越远打折越多（落在正中最好）
+        k = int(round(t * ONSET_HZ))
+        return max([curve[j] * (1 - abs(j - k) / (2 * w + 2)) for j in range(max(0, k - w), min(len(curve), k + w + 1))] or [0])
+    def score(d):
+        v = [at(c + d) for c in cuts]; return sum(v), sum(1 for x in v if x >= .4)
+    base = score(0.0); best = (0.0, base)
+    for i in range(1, int(MAX_SHIFT * ONSET_HZ) + 1):
+        d = i / ONSET_HZ; s = score(d)
+        if s[1] > best[1][1] or (s[1] == best[1][1] and s[0] > best[1][0] + 1e-6 and best[0]):
+            best = (d, s)
+    return (best[0], best[1][1]) if best[1][1] > base[1] else (0.0, base[1])
+
+
+def mix_music(video, music, ext, out, cuts=None):
     """给成片配上整条音乐：音乐不够长就循环，按视频长度截断，开头淡入、结尾淡出，响度统一到 -16 LUFS。
-    成片自己带声音时（Muse 免费给的浪声、风声、马达声），压到 -30 LUFS 垫在音乐下面当环境声——电影的“声音质感”一半来自它。"""
+    成片自己带声音时（Muse 免费给的浪声、风声、马达声），压到 -30 LUFS 垫在音乐下面当环境声——电影的“声音质感”一半来自它。
+    cuts（剪辑点秒数）：把音乐往后挪一点（≤0.8 秒），让剪辑点踩在重拍上——专业剪辑“踩点”，不花钱。
+    返回 {offset, hits, cuts}：挪了几秒、几个剪辑点踩上了。"""
     info = probe(video); dur = info['dur'] or 10
     fade = min(2.5, dur / 4)
-    mus = f'loudnorm=I=-16:TP=-1.5,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}'
     with tempfile.TemporaryDirectory() as td:
         m = Path(td) / f'music.{ext}'; m.write_bytes(music)
+        n = len([c for c in cuts or [] if 0.5 < c < dur - 0.5])
+        try:
+            off, hits = beat_offset(onsets(m), cuts, dur) if n else (0.0, 0)
+        except Exception:   # 读不出节拍就不挪，照常配乐
+            off, hits = 0.0, 0
+        trim = f'atrim=start={off:.3f},asetpts=PTS-STARTPTS,' if off else ''
+        mus = f'loudnorm=I=-16:TP=-1.5,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}'
         if info['audio']:
-            fc = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{dur:.3f},{mus}[m];'
+            fc = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,{trim}atrim=0:{dur:.3f},{mus}[m];'
                   f'[0:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=60,loudnorm=I=-30:TP=-8[e];'
                   f'[m][e]amix=inputs=2:normalize=0:duration=first[a]')
             _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-filter_complex', fc, '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
                   '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
         else:
             _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
-                  '-af', mus, '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
-    return out
+                  '-af', trim + mus, '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
+    return dict(offset=round(off, 2), hits=hits, cuts=n)
 
 
 def keeps_sound(t):
@@ -581,7 +631,7 @@ class Pipeline:
             if audio:
                 try:
                     tmp = final.with_name(final.stem + '_music.mp4')
-                    mix_music(final, audio[0], audio[1], tmp)
+                    t['beat'] = mix_music(final, audio[0], audio[1], tmp, t.get('cut_times'))
                     tmp.replace(final); t['music'] = 'ok'; t['music_file'] = True
                 except Exception as e:
                     t['warn'] = f'配乐合成出错，先给无声版：{str(e)[:120]}'
