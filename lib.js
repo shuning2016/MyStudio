@@ -27,6 +27,26 @@ async function call(url, body, raw) {
 const post = b => call('/api/library', b);
 const get = q => call('/api/library?' + new URLSearchParams(q));
 
+/* 只读拍摄日期（EXIF DateTimeOriginal，没有就用 DateTime），给片尾字卡用；地点等其他信息不读。读不到返回 '' */
+async function exifDate(file) {
+  try {
+    const v = new DataView(await file.slice(0, 262144).arrayBuffer());
+    if (v.byteLength < 4 || v.getUint16(0) !== 0xFFD8) return '';
+    for (let o = 2; o + 10 < v.byteLength;) {
+      const m = v.getUint16(o), len = v.getUint16(o + 2);
+      if ((m & 0xFF00) !== 0xFF00) return '';
+      if (m === 0xFFE1 && v.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = v.getUint16(t) === 0x4949, u16 = p => v.getUint16(t + p, le), u32 = p => v.getUint32(t + p, le);
+        const str = p => { let s = ''; for (let k = 0; k < 19 && t + p + k < v.byteLength; k++) s += String.fromCharCode(v.getUint8(t + p + k)); return s; };
+        const scan = (ifd, tag) => { const r = {}; for (let i = 0, n = u16(ifd); i < n; i++) { const e = ifd + 2 + i * 12, g = u16(e); if (g === 0x8769) r.sub = u32(e + 8); if (g === tag) r.val = str(u32(e + 8)); } return r; };
+        const a = scan(u32(4), 0x0132), b = a.sub ? scan(a.sub, 0x9003) : {}, d = /^(\d{4}):(\d\d):(\d\d)/.exec(b.val || a.val || '');
+        return d && d[1] >= '1990' ? `${d[1]}-${d[2]}-${d[3]}` : '';
+      }
+      o += 2 + len;
+    }
+  } catch (e) {}
+  return '';
+}
 /* 照片在浏览器里重新存一遍：去掉拍摄地点等隐私信息，方向摆正；PNG / WebP 原样保留 */
 async function prepare(file) {
   if (!/\.(jpe?g|heic|heif)$/i.test(file.name) && !/image\/(jpeg|heic|heif)/.test(file.type)) return file;
@@ -293,5 +313,5 @@ async function savePlate(job, loc, name) {   // 动画里画好的场景存进�
   const d = await get({folder: '-'});
   return form('存为场景', [{k: 'name', label: '名字', v: name}, {k: 'folder', label: '放在哪个文件夹', options: folderOptions(d.folders, sysId(d.folders, '场景'))}], '存入', v => post({op: 'from_plate', job, loc, ...v}));
 }
-window.MyLib = {mount, pick, saveText, saveJob, savePlate, asset: id => get({id}), KIND, LOCAL};
+window.MyLib = {mount, pick, saveText, saveJob, savePlate, exifDate, asset: id => get({id}), KIND, LOCAL};
 })();

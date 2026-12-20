@@ -522,7 +522,7 @@ class Planner:
                [dict(name=k, why='你从素材库选的', chars=min(30000, len(t))) for k, t in extra or []]
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
-    def compile(self, idea, sb, tool, segs, images, sound='music', extra=(), revise=None, neighbors=None):
+    def compile(self, idea, sb, tool, segs, images, sound='music', extra=(), revise=None, neighbors=None, lessons=''):
         """按 skills/ 里的导演 skill，把（用户确认过的）中文分镜写成发给视频模型的英文提示词。
         revise：{段落键: {prompt, note}}，重做时带上原来用的提示词和要改的问题，只改该改的地方。
         neighbors：重做一段时前后两段现在用的提示词 {prev, next}，新写的这段要和它们接得上。
@@ -552,7 +552,7 @@ class Planner:
         ask = f'''{own_skills(extra)}
 
 {skillbook.house_rules(tool, sound, slack, chained)}
-
+{(chr(10) + lessons + chr(10)) if lessons else ''}
 The user's idea (Chinese): {idea}
 Overall look agreed with the user: {sb.get("style", "")}
 Photos, in order (attached below):

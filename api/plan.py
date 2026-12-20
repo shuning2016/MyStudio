@@ -22,7 +22,11 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
     # 续做时手机只有缩略图。只允许引用同一队列、仍在等待确认的分镜原图。
     sources = {}
     normalized = []
-    for u in images:
+    sent = req.get('dates') if isinstance(req.get('dates'), list) else []
+    dates = []   # 每张照片的拍摄日期（手机读 EXIF 得到；位置等隐私信息早已去掉），片尾字卡用
+    for i, u in enumerate(images):
+        d = sent[i] if i < len(sent) else ''
+        dates.append(d if isinstance(d, str) and re.fullmatch(r'(19[9]\d|20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])', d) and isinstance(u, str) else '')
         if isinstance(u, dict) and 'draft' in u:
             jid, index = u.get('draft'), u.get('index')
             if not isinstance(jid, str) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}', jid):
@@ -34,6 +38,7 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
             if type(index) is not int or not 0 <= index < len(src.get('photo_previews', [])):
                 raise ValueError('原分镜照片已不可用，请重新添加照片')
             normalized.append({'draft': jid, 'index': index})
+            dates[len(normalized) - 1] = (src.get('photo_dates') or [''] * (index + 1))[index] if index < len(src.get('photo_dates') or []) else ''
         elif isinstance(u, dict):
             normalized.append({'asset': u.get('asset'), 'frame': u.get('frame', 'first')})
         else:
@@ -54,6 +59,8 @@ def new_plan_job(req, db, blob, max_usd=MAX_JOB_USD, lib_db=None):
     params = dict(mode='storyboard', duration=dur, sound=sound_of(req), tools=tools,
                   resolution=req.get('resolution') or DEFAULT_RES, ratio=req.get('ratio') or 'adaptive',
                   count=max(1, min(4, int(req.get('count') or 1))), n_images=len(images), auto=bool(req.get('auto')))
+    if any(dates):
+        params['photo_dates'] = dates
     if music:
         params.update(music_asset=music, sound='music')
     if skills:

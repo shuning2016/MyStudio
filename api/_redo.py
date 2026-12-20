@@ -152,7 +152,7 @@ def _notes(t, segs, req):
             x = iss[k]; i = int(x['seg']) - 1
             at = max(0, float(x['t']) - sum(seg_len(s) for s in t['segs'][:i]))
             line = f'本段第 {at:.1f} 秒：{x["desc"]} → 改法：{x["fix"]}'
-            one = dict(who='ai', at=round(at, 1), desc=x['desc'], fix=x.get('fix') or '')
+            one = dict(who='ai', at=round(at, 1), desc=x['desc'], fix=x.get('fix') or '', type=x.get('type') or '')
         else:
             raise ValueError('问题列表有变化，请刷新后重新选')
         if i not in by:
@@ -285,6 +285,37 @@ def _commit(db, jid, job, read_job, status='redo_queued'):
     return read_job(db, jid)
 
 
+def scout_answer(db, job, req, read_job):
+    """难的一段先拍、AI 看出严重问题、停下来以后，用户的回答（不花新的钱）：
+    go=True 按原来确认的价格继续拍剩下的段；go=False 剩下的段不拍了、不扣钱，先拍好的那段留在 Mac 上。"""
+    if job['status'] != 'held':
+        raise PermissionError('这条视频没有在等你决定，请刷新')
+    try:
+        t = job['tasks'][int(req.get('n') or 0)]
+    except (IndexError, TypeError, ValueError):
+        raise LookupError('找不到这一条')
+    if t.get('status') != 'held':
+        raise PermissionError('这一条没有在等你决定，请刷新')
+    go = bool(req.get('go')); sc = t.setdefault('scout', {})
+    for s in t['segs']:
+        if s['status'] == 'held':
+            s['status'] = 'queued' if go else 'skipped'
+    if go:
+        t['status'] = 'running'; sc['state'] = 'go'
+    else:
+        k = sc.get('seg', 0)
+        t.update(status='failed', error=f'你选了先不拍：剩下的段没有提交、没有扣钱。先拍的第 {k + 1} 段已计费，存在 Mac 的 outputs 里。可以改分镜后重新做。')
+        sc['state'] = 'stop'
+    left = [x for x in job['tasks'] if x.get('status') == 'held']
+    new = 'held' if left else 'queued' if any(x.get('status') not in ('done', 'failed', 'unknown', 'error', 'timeout') for x in job['tasks']) else (
+        'done' if any(x.get('status') == 'done' for x in job['tasks']) else 'failed')
+    _, k = db.q("UPDATE MyVideoJob SET status=?, tasks=?, updated=? WHERE id=? AND status='held'",
+                [new, json.dumps(job['tasks'], ensure_ascii=False), time.time(), job['id']])
+    if k != 1:
+        raise PermissionError('任务刚刚有变化，请刷新后再试')
+    return read_job(db, job['id'])
+
+
 def request(db, jid, req, max_usd, read_job):
     """不花钱：quote 报价、hd_quote 变清晰的选项和价格、pick 换用某个版本（Mac 重新拼接）、drop_fix 放弃写好的提示词、
     issue_add / issue_del 记下或删掉用户自己看出的问题、
@@ -294,6 +325,8 @@ def request(db, jid, req, max_usd, read_job):
     if not job:
         raise LookupError('找不到这个任务')
     op = req.get('op')
+    if op == 'scout':
+        return scout_answer(db, job, req, read_job)
     if op == 'quote':
         return quote(job, req, max_usd, prompts=not req.get('fix'))
     if op == 'hd_quote':

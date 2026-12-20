@@ -26,12 +26,13 @@ class NoUse(Exception):
 
 class Redo:
     def __init__(self, *, base, token, submit, check, get, planner, publish, outdir, share=None, unshare=None, skills_of=lambda: [],
-                 log=print, check_s=15, sleep=time.sleep):
+                 log=print, check_s=15, sleep=time.sleep, learn=lambda fn: None, hints=lambda tool: ''):
         """share(字节)->公网链接（Seedance 只改几秒时要把原片交给它）；unshare(链接) 用完删掉。"""
         self.skills_of = skills_of   # 用户从素材库选的 skill，重做时也要带上
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
         self.planner, self.publish, self.out = planner, publish, Path(outdir)
         self.share, self.unshare, self.log, self.check_s, self.sleep = share, unshare, log, check_s, sleep
+        self.learn, self.hints = learn, hints   # 经验库：记下这次复核和改法；写提示词时带上以前的经验
 
     def run(self, job, save):
         self.jid = job['id']
@@ -175,7 +176,7 @@ class Redo:
                 dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl, characters=chars)]
         sb = dict(sb0, photos=caps[:len(imgs)], seams={'redo': (sb0.get('seams') or {}).get(s.get('key'), '')})
         self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra, prev or nxt)
-        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=old[:7000], note=note)}, neighbors=nb)
+        prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=old[:7000], note=note)}, neighbors=nb, lessons=self.hints(tool))
         item.update(prompt=prompts['redo'], full=True)
 
     def _ratio(self, fr):
@@ -350,6 +351,10 @@ class Redo:
             photos = [b for b in (self._photo(k) for k in range(len((job['params'].get('storyboard') or {}).get('photos') or []))) if b]
             segs = [dict(s, local=picked(s)['local'], duration=picked(s).get('dur') or s['duration']) for s in t['segs']]
             t['review'] = self.planner.review(t['local'], job['prompt'], job['params'].get('storyboard'), segs, photos)
+            if job['params'].get('mode') != 'anime':
+                import _lessons
+                self.learn(lambda db: (_lessons.note_review(db, t['tool'], t['review']),
+                                       _lessons.note_redo(db, t['tool'], [(i, picked(s)) for i, s in enumerate(t['segs'])], t['review'])))
         except Exception as e:
             t['review'] = dict(error=str(e)[:200])
 

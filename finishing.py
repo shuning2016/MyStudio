@@ -117,6 +117,38 @@ def subtitles(lines, edges, W, H, cues=None, title=''):
     return ASS_HEAD.format(W=W, H=H, big=round(k * .11), size=round(k * .062), line=round(k * .005, 1), side=round(W * .06), up=round(H * .06)) + '\n'.join(ev) + '\n' if ev else ''
 
 
+END_S = 2.6   # 片尾字卡停留秒数（最后这几秒画面压暗一点，片名淡入，最后 0.6 秒淡出到黑）
+end_secs = lambda dur: min(END_S, dur * .3)   # 短片少占一点
+# 字放在下三分之一：人头一般在画面中上部，放中间会挡脸（2026-12-20 冰激凌那条实测）
+
+
+def endcard(card, dur, W, H):
+    """片尾字卡 → ASS 文本：片名一行、日期地点一行，居中，淡入淡出。card={title, line}；没有片名返回 ''。
+    家庭片的「成品感」一半来自结尾：有名字、有时间，像一部完成的小片子，不像随手录的。"""
+    tidy = lambda s: re.sub(r'[{}\\\n\r]', ' ', str(s or '')).strip()[:30]
+    title, line = tidy((card or {}).get('title')), tidy((card or {}).get('line'))
+    if not title or dur < 5:
+        return ''
+    ts = lambda x: f'{int(x // 3600)}:{int(x % 3600 // 60):02d}:{x % 60:05.2f}'
+    a, k = max(0.0, dur - end_secs(dur)), min(W, H)
+    head = ASS_HEAD.format(W=W, H=H, big=round(k * .11), size=round(k * .062), line=round(k * .004, 1), side=round(W * .06), up=round(H * .06))
+    head = head.replace('[Events]', f'Style: E,Hiragino Sans GB,{round(k * .085)},&H00F8FCFD,&H00F8FCFD,&H0046362A,&H00000000,-1,0,0,0,100,100,8,0,1,0,{round(k * .004, 1)},5,0,0,0,1\n'
+                        f'Style: D,Hiragino Sans GB,{round(k * .042)},&H00E0E8EE,&H00E0E8EE,&H0046362A,&H96000000,0,0,0,0,100,100,4,0,1,{round(k * .002, 1)},{round(k * .003, 1)},5,0,0,0,1\n\n[Events]')
+    ev = [f'Dialogue: 2,{ts(a + .2)},{ts(dur)},E,,0,0,0,,{{\\fad(500,500)\\pos({W // 2},{round(H * .78)})}}{title}']
+    if line:
+        ev.append(f'Dialogue: 2,{ts(a + .5)},{ts(dur)},D,,0,0,0,,{{\\fad(500,500)\\pos({W // 2},{round(H * .78 + k * .095)})}}{line}')
+    return head + '\n'.join(ev) + '\n'
+
+
+def end_filters(card, dur, W, H, td):
+    """片尾字卡要加的 ffmpeg 滤镜：最后几秒压暗 + 字 + 结尾淡出到黑。没有字卡返回 []。"""
+    text = endcard(card, dur, W, H)
+    if not text:
+        return []
+    a = Path(td) / 'end.ass'; a.write_text(text, encoding='utf-8'); s = max(0.0, dur - end_secs(dur))
+    return [f"drawbox=c=black@0.35:t=fill:enable='gte(t,{s:.3f})'", f'ass={a}:fontsdir=/System/Library/Fonts', f'fade=t=out:st={max(0, dur - .6):.3f}:d=0.6']
+
+
 def finish_plain(src, out, cuts=None, task=None, edge=LONG_EDGE, crf=17):
     """动画用的后期：颜色和画风一点不动，只放大、烧字幕和片名、淡入淡出、混进台词和音效。
     task：subs 每镜字幕 / cues 每镜声音 / title 片名 / fades 哪几镜从黑里进来 / twos 一拍二（每秒 12 张画，手绘动画的顿挫感）。"""
@@ -147,7 +179,7 @@ def finish_plain(src, out, cuts=None, task=None, edge=LONG_EDGE, crf=17):
     return dict(scope=False, size=f'{W}×{H}', shots=n, plain=True, subs=bool(text) and fits(subs), voiced=bool(snd))
 
 
-def finish(src, out, scope=False, cuts=None):
+def finish(src, out, scope=False, cuts=None, card=None):
     """src → out（不能同名）。按切点分镜头：每个镜头自己的宽银幕构图（不跨切点平滑）、颜色先对齐到整片平均，再统一调色。
     返回说明 dict(scope=是否裁了宽银幕, size='宽×高', shots=镜头数)。"""
     info = probe(src)
@@ -179,18 +211,20 @@ def finish(src, out, scope=False, cuts=None):
             f.append(f'colorchannelmixer=rr={g[0]:.3f}:gg={g[1]:.3f}:bb={g[2]:.3f},eq=saturation={sat:.3f}')
         f.append(f'scale={W}:{H}:flags=lanczos' + (',unsharp=5:5:0.35' if k > 1 else ''))
         fl.append(f'[s{i}]' + ','.join(f) + f',setsar=1[v{i}]')
-    fl.append(''.join(f'[v{i}]' for i in range(len(shots))) + f'concat=n={len(shots)}:v=1:a=0,{GRADE},{LOOK},format=yuv420p[v]')
-    _run(['-v', 'error', '-y', '-i', str(src), '-filter_complex', ';'.join(fl), '-map', '[v]', '-map', '0:a?',
-          '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-maxrate', '16M', '-bufsize', '32M',
-          '-c:a', 'copy', '-movflags', '+faststart', str(out)], timeout=1800)
-    return dict(scope=bool(cut), size=f'{W}×{H}', shots=len(shots))
+    with tempfile.TemporaryDirectory() as td:
+        end = end_filters(card, dur, W, H, td)
+        fl.append(''.join(f'[v{i}]' for i in range(len(shots))) + f'concat=n={len(shots)}:v=1:a=0,{GRADE},{LOOK},' + ''.join(x + ',' for x in end) + 'format=yuv420p[v]')
+        _run(['-v', 'error', '-y', '-i', str(src), '-filter_complex', ';'.join(fl), '-map', '[v]', '-map', '0:a?',
+              '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-maxrate', '16M', '-bufsize', '32M',
+              '-c:a', 'copy', '-movflags', '+faststart', str(out)], timeout=1800)
+    return dict(scope=bool(cut), size=f'{W}×{H}', shots=len(shots), end=bool(end))
 
 
 def finish_inplace(path, scope=False, log=print, cuts=None, task=None):
     """就地做后期；出错就保留原片（成片已经付过钱，后期失败不能让它丢掉）。返回说明或 None。"""
     path = Path(path); tmp = path.with_name(path.stem + '_cine.mp4')
     try:
-        r = finish_plain(path, tmp, cuts, task) if (task or {}).get('anime') else finish(path, tmp, scope, cuts)
+        r = finish_plain(path, tmp, cuts, task) if (task or {}).get('anime') else finish(path, tmp, scope, cuts, (task or {}).get('endcard'))
         if r.get('subs') is False and any((task or {}).get('subs') or []):
             task['warn'] = '字幕没能加上（镜头数和切点对不上），画面是完整的'
         if not probe(tmp)['dur']:

@@ -411,7 +411,8 @@ function shrink(file){ // 浏览器端缩到最长边 1600，JPEG 0.85：云端�
     c.getContext('2d').drawImage(img,0,0,c.width,c.height);ok(c.toDataURL('image/jpeg',.85));URL.revokeObjectURL(img.src)};
     img.onerror=()=>bad(new Error('读不了这张图：'+file.name));img.src=URL.createObjectURL(file);});
 }
-$('file').onchange=async e=>{for(const f of e.target.files){if(S.photos.length>=9){alert('最多 9 张照片');break;}try{S.photos.push(await shrink(f))}catch(err){alert(err.message)}} e.target.value='';renderPhotos();update();};
+const DATES=new Map(); // 照片 → 拍摄日期（片尾字卡用；缩图时 EXIF 会丢，所以先读出来）
+$('file').onchange=async e=>{for(const f of e.target.files){if(S.photos.length>=9){alert('最多 9 张照片');break;}try{const u=await shrink(f);DATES.set(u,await MyLib.exifDate(f));S.photos.push(u)}catch(err){alert(err.message)}} e.target.value='';renderPhotos();update();};
 let dragFrom=null;
 function renderPhotos(){
   $('photoHint').textContent=S.photos.length>1?'按出场顺序排列，可拖动或点箭头调整':'选填';
@@ -525,7 +526,7 @@ let estTimer, EST=null;
 function payload(withImages){
   return {prompt:$('prompt').value,resolution:S.res,duration:S.dur,ratio:S.ratio,count:S.count,tools:S.tools,sound:S.sound,
           image_count:S.photos.length,music_asset:S.sound==='music'&&S.music?S.music.id:undefined,
-          skill_assets:S.skills.map(x=>x.id),...(withImages?{images:S.photos.map(u=>REFS.get(u)||u)}:{})};
+          skill_assets:S.skills.map(x=>x.id),...(withImages?{images:S.photos.map(u=>REFS.get(u)||u),dates:S.photos.map(u=>DATES.get(u)||'')}:{})};
 }
 async function estimate(body){const r=await fetch('/api/estimate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
 function update(){
@@ -723,6 +724,9 @@ function renderStoryboard(j){
     <div class="tiny muted" id="sbSkills" style="margin-top:6px"></div>
     <div class="segs" id="sbSegs"></div>
     <div class="sec music" id="sbMusicBox"><h3>配乐</h3><textarea id="sbMusic">${esc(sb.music_zh||'')}</textarea></div>
+    <div class="sec music"><h3><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="sbEnd" ${p.endcard===false?'':'checked'}> 片尾字卡</label></h3>
+      <input type="text" id="sbEndT" maxlength="30" value="${esc((sb.endcard||{}).title??sb.title??'')}" placeholder="片名" aria-label="片尾字卡的片名">
+      <div class="tiny muted" style="margin-top:4px">结尾最后两秒打上片名${(sb.endcard||{}).line?'和「'+esc(sb.endcard.line)+'」':'（照片带拍摄日期时会加上日期）'}，画面压暗、淡出。不花钱。</div></div>
     <div class="tiny muted" id="sbOwnMusic" style="margin-top:10px"></div>
     <div class="bar"><span class="tiny muted" id="sbEst">计算费用…</span><div class="spacer"></div>
       <button class="linkbtn" id="sbBack">修改创意与设置</button><button class="btn btn-main" id="sbGo" disabled>生成</button></div>`;
@@ -756,7 +760,8 @@ const sbLive=()=>!!(SB&&CUR&&CUR.id===SB.id&&CUR.status==='planned');
 function sbChoice(){
   const c={tools:[...S.tools],duration:S.dur,resolution:S.res,ratio:S.ratio,count:S.count,sound:S.sound,music_asset:S.sound==='music'&&S.music?S.music.id:null,
     skill_assets:S.skills.map(x=>x.id),beats:{...SB.beats},prompt:$('prompt').value.trim()};
-  if($('sbStyle'))c.style=$('sbStyle').value; if($('sbMusic'))c.music_zh=$('sbMusic').value; return c;
+  if($('sbStyle'))c.style=$('sbStyle').value; if($('sbMusic'))c.music_zh=$('sbMusic').value;
+  if($('sbEnd')){c.endcard=$('sbEnd').checked;c.endcard_title=$('sbEndT').value;} return c;
 }
 const photosChanged=()=>S.photos.length!==SRC.photos.length||S.photos.some((u,i)=>u!==SRC.photos[i]);
 const ideaChanged=()=>{const v=$('prompt').value.trim();return !!v&&v!==SRC.idea;};
@@ -830,7 +835,7 @@ async function confirmPlan(id,choice,expect){
 
 /* ---------- ④ ⑤ 结果 ---------- */
 const ST={claimed:['Mac 已接单','p-grey'],queued:['排队中','p-grey'],submitting:['提交中','p-grey'],running:['生成中','p-grey'],stitching:['拼接中','p-grey'],
-          mixing:['等配乐','p-grey'],scoring:['配乐中','p-grey'],done:['完成','p-teal'],failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
+          mixing:['等配乐','p-grey'],scoring:['配乐中','p-grey'],done:['完成','p-teal'],held:['等你决定','p-red'],failed:['失败','p-red'],error:['出错','p-red'],timeout:['超时','p-red'],unknown:['状态未知','p-red']};
 // 任务重做期间，旧成片的 t.status 仍为 done。按实际处理的片段显示进度。
 const redoRuns=new Map();
 function redoNotice(j,t,ti,previous){
@@ -902,6 +907,10 @@ function latestClips(t,ti){
 }
 $('clipClose').onclick=()=>$('clipDlg').close();
 $('clipDlg').onclose=()=>{const video=$('clipDlg').querySelector('video');video.pause();video.removeAttribute('src');video.load();};
+/* 难的一段先拍：AI 看出严重问题时停下来，只问一句「继续还是不拍」 */
+function scoutHtml(t,ti){const sc=t.scout,left=(t.segs||[]).filter(s=>s.status==='held'),sec=left.reduce((a,s)=>a+(+s.duration||0),0),tot=(t.segs||[]).reduce((a,s)=>a+(+s.duration||0),0)||1;
+  return `<div class="warn" style="margin-top:8px"><b>先拍了最难的第 ${sc.seg+1} 段，AI 看出严重问题：</b><ul style="margin:6px 0 6px 18px">${(sc.issues||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>
+    剩下 ${left.length} 段还没拍、没扣钱（约 ${money((t.usd_est||0)*sec/tot)}）。<div class="bar" style="margin-top:8px"><button class="btn btn-main" data-scout="${ti},1">照样拍完</button><button class="btn btn-sub" data-scout="${ti},0">先不拍了，改分镜重做</button></div></div>`;}
 function renderJob(j,previous=CUR){
   // 同一任务刷新时保留手改的提示词，换稿后不沿用。
   const root=$('results'), drafts=previous?.id===j.id?new Map():restoreReview(j);
@@ -917,6 +926,7 @@ function renderJob(j,previous=CUR){
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
     const notice=redoNotice(j,t,ti,previous),v=shown(j,t,ti);
     return `<div class="res">${notice}<div class="screen">${t.video?`<video src="${esc(v.url)}" controls playsinline preload="metadata"></video>`
+      :t.status==='held'?`<div style="padding:12px;text-align:center;font-size:28px">⏸</div>`
       :['failed','error','timeout','unknown'].includes(t.status)?`<div style="padding:12px;text-align:center">✕</div>`
       :`<div style="text-align:center"><div class="spin"></div><span class="tiny">${sn}${t.segs&&t.segs.length>1?' · 已完成 '+t.progress+' 段':''}${el!==null?' · '+el+' 分钟':''}</span></div>`}</div>
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b>${notice?'':`<span class="pill ${sc}">${sn}</span>`}</div>
@@ -924,9 +934,13 @@ function renderJob(j,previous=CUR){
       ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a><button data-save="${ti}">存入素材库</button></div>${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
       ${flowHtml(j,t,ti)}${t.final?`${hdHtml(j,t,ti)}<div class="closed">已定稿，检查和分段修改已收起。要再改就点「继续修改」。</div>`:`${latestClips(t,ti)}${fixHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti,notice)}${(t.hd||[]).length?hdHtml(j,t,ti):''}`}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.beat?.hits?`<div class="tiny muted">♪ ${t.beat.hits}/${t.beat.cuts} 个剪辑点踩在音乐重拍上${t.beat.offset?`（音乐挪了 ${t.beat.offset} 秒去对齐）`:''}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
+      ${t.status==='held'&&t.scout?.state==='ask'?scoutHtml(t,ti):''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>当前提示词</summary>${skillsHtml(t.skills_used)}${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div>${x.pick&&x.prompt_en&&takeOf(x)?.prompt?'<div class="tiny muted">和原片的提示词相比：</div>'+diffHtml(x.prompt_en,promptOf(x)):`<pre>${esc(promptOf(x))}</pre>`}`).join('')}</details>`:''}</div></div>`}).join('');
   $('results').querySelectorAll('[data-redo]').forEach(b=>b.onclick=()=>{const[ti,i]=b.dataset.redo.split(',').map(Number);openRedo(j,ti,[i]);});
+  $('results').querySelectorAll('[data-scout]').forEach(b=>b.onclick=async()=>{const[ti,go]=b.dataset.scout.split(',').map(Number);
+    if(!go&&!confirm('剩下的段先不拍了？不会再扣钱。之后可以改分镜重新做。'))return;
+    b.disabled=true;try{const accepted=await api('/api/redo',{op:'scout',id:j.id,n:ti,go:!!go});watch(j.id,accepted);}catch(e){alert(e.message);b.disabled=false;}});
   bindJob(j);
   if(pendingPreview?.id===j.id){
     const preview=root.querySelector(`[data-fix="${pendingPreview.ti}"]`);
@@ -1080,7 +1094,8 @@ function flowHtml(j,t,ti){
   const steps=['生成',`检查修改${round>1?' · 第'+round+'轮':''}`,'定稿','变清晰','保存'];
   const saved=!!t.saved, sp='<span class="spin"></span>';
   let title='',desc='',btns='';
-  if(st===1){title=sp+'正在生成';desc='生成好后 AI 会自动检查一遍，然后告诉你下一步。';}
+  if(st===1&&t.status==='held'){title='⏸ 先拍的那段有问题，等你决定';desc='为了省钱，系统先拍了最容易出错的一段。看下面的问题，选「照样拍完」还是「先不拍了」。';}
+  else if(st===1){title=sp+'正在生成';desc='生成好后 AI 会自动检查一遍，然后告诉你下一步。';}
   else if(st===2){
     const fx=t.fix?.status, run=(t.segs||[]).some(s=>(s.takes||[]).some(x=>['queued','submitting','running'].includes(x.status)));
     if(t.reviewing){title=sp+'AI 正在检查成片';desc='视频已经可以看了。检查完会列出问题，你也可以自己加。';}
@@ -1265,13 +1280,13 @@ function bindDiff(root){
     if(b)b.onclick=tog;d.querySelectorAll('.fold').forEach(f=>f.onclick=tog);});
 }
 const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型','mystudio-transitions':'转场衔接','mystudio-prompt-revision':'按问题改提示词'};
-const HST={redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
+const HST={held:'等你决定',redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;
   try{const js=await myJobs(); const BUSYJ=['plan_queued','planning','queued','claimed','running','redo_queued','redoing'];
     $('histCard').hidden=!js.length;
     $('history').innerHTML=js.map(j=>{const ts=j.tasks||[],done=ts.filter(t=>t.status==='done').length;
-      const pill=HST[j.status]?`<span class="pill ${j.status==='plan_failed'?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
+      const pill=HST[j.status]?`<span class="pill ${['plan_failed','held'].includes(j.status)?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
       return `<div class="hline"><button class="hrow" data-id="${j.id}">${pill}${ts.some(t=>t.final)?'<span class="pill p-teal">已定稿</span>':''}<span class="p">${esc(j.prompt)}</span><span class="tiny muted">${[...new Set(ts.map(t=>t.name))].join(' / ')} · ${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSYJ.includes(j.status)?'':`<button class="linkbtn tiny" data-hdel="${j.id}" title="从列表里删掉">删除</button>`}</div>`}).join('');
     $('history').querySelectorAll('[data-hdel]').forEach(b=>b.onclick=async()=>{if(!confirm('从「我的视频」里删掉这一条？视频文件不会再显示。'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.hdel});if(CUR?.id===b.dataset.hdel){CUR=null;$('resCard').hidden=true;}loadHistory();}catch(e){alert(e.message);}});
     $('history').querySelectorAll('.hrow').forEach(b=>b.onclick=async()=>{SBDONE=null;await watch(b.dataset.id);$($('sbCard').hidden?'resCard':'sbCard').scrollIntoView({behavior:'smooth'});});

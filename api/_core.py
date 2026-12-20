@@ -293,7 +293,8 @@ def make_tasks(p, storyboard=None):
             segs = attach_beats([dict(s, status='queued') for s in copy.deepcopy(x['segs'])], sb.get('beats'))
             out.append(dict(tool=x['tool'], name=x['name'], n=n, resolution=x['resolution'], duration=x['duration'],
                             ratio=x['ratio'], audio=x['audio'], scope=x.get('scope', False), notes=x['notes'], usd_est=x['usd_each'], status='queued',
-                            style=sb.get('style'), segs=segs, **({'ratio_req': x['ratio_req']} if x.get('ratio_req') else {})))
+                            style=sb.get('style'), segs=segs, **({'ratio_req': x['ratio_req']} if x.get('ratio_req') else {}),
+                            **({'endcard': sb['endcard']} if sb.get('endcard') else {})))
     return out
 
 
@@ -350,6 +351,7 @@ def resolve_plan(params, choice=None):
     sb2 = dict(sb, beats={k: v for k, v in beats.items() if v})
     if isinstance(choice.get('style'), str):
         sb2['style'] = choice['style'].strip()[:300]
+    sb2['endcard'] = endcard_of(params, sb, choice)
     music = None
     if sound == 'music' and not own:
         edited = (choice.get('music_zh') or '').strip()[:200]
@@ -358,13 +360,36 @@ def resolve_plan(params, choice=None):
             sb2['music_zh'] = edited
     total, music_usd = job_total(p)
     fill = FILL_USD if missing else 0
-    newp = dict(params, tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'], duration=req['duration'],
+    newp = dict(params, endcard=choice['endcard'] if isinstance(choice.get('endcard'), bool) else params.get('endcard', True), tools=tools, sound=sound, resolution=req['resolution'], ratio=req['ratio'], duration=req['duration'],
                 count=p[0]['count'], est_usd=round(total + fill, 2), storyboard=sb2, music=music, music_asset=own, beats_missing=missing)
     if 'skill_assets' in choice:
         newp['skill_assets'] = choice['skill_assets'] or []
         sb2['skills'] = [x for x in sb.get('skills') or [] if x.get('why') != '素材库'] + [dict(name=x['name'], why='素材库') for x in newp['skill_assets']]
     return dict(rec=[rec, why], params=newp, plan=p, storyboard=sb2, keys=keys, missing=missing, total=newp['est_usd'], music_usd=music_usd, fill_usd=fill,
                 direct_usd=round(DIRECT_USD * len(p), 2), review_usd=round(sum(review_usd(x['duration']) * x['count'] for x in p), 2))
+
+
+def date_line(dates):
+    """拍摄日期 → 片尾第二行：同一天「2026年4月3日」，同一月「2026年4月」，同一年「2026年3–4月」，跨年「2025–2026」。"""
+    ds = sorted(d for d in dates or [] if isinstance(d, str) and re.fullmatch(r'\d{4}-\d\d-\d\d', d))
+    if not ds:
+        return ''
+    (y0, m0, d0), (y1, m1, d1) = [tuple(int(x) for x in d.split('-')) for d in (ds[0], ds[-1])]
+    if y0 != y1:
+        return f'{y0}–{y1}'
+    if m0 != m1:
+        return f'{y0}年{m0}–{m1}月'
+    return f'{y0}年{m0}月{d0}日' if d0 == d1 else f'{y0}年{m0}月'
+
+
+def endcard_of(params, sb, choice):
+    """片尾字卡：默认开；片名用分镜标题（页面上能改），第二行是拍摄日期。关掉返回 None。"""
+    on = choice['endcard'] if isinstance(choice.get('endcard'), bool) else params.get('endcard', True)
+    if not on:
+        return None
+    title = choice['endcard_title'] if isinstance(choice.get('endcard_title'), str) else (sb.get('endcard') or {}).get('title', sb.get('title'))
+    title = re.sub(r'\s+', ' ', str(title or '')).strip()[:30]
+    return dict(title=title, line=date_line(params.get('photo_dates'))) if title else None
 
 
 def confirm_plan(params, choice=None):

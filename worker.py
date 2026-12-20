@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'api'))
 from _compass import submit as compass_submit, check as compass_check  # noqa: E402
 from pipeline import Pipeline, blob_publisher, TASK_FINAL  # noqa: E402
+import _lessons  # noqa: E402
 from planner import Planner, PlanError  # noqa: E402
 from _core import confirm_plan  # noqa: E402
 
@@ -46,8 +47,10 @@ class Worker:
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
-                             make_music=self.make_music)
+                             make_music=self.make_music, scout=self.scout_check)
+        self.scout_ctx = {}   # 任务号 → 正在生成的任务（试拍检查要用想法、分镜、照片）
         self.blob_err = ''
+        self.lessons = None   # 经验库所在的库（server.py 设置；None = 不记不用）
         self.watch_health = False; self.health_at = 0; self.state = {}; self.pinged = False   # loop() 里才开：测试不联网
         from animator import Anime
         self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
@@ -362,9 +365,17 @@ class Worker:
             had = next((f for f in self.out.glob(f'{job["id"]}_music.*') if f.suffix != '.mp4'), None) if p.get('mode') == 'anime' else None
             if had:
                 music = f'file:{had}'
-        self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
-                      audio=p.get('audio', True), n_img=p.get('n_images'), music=music,
-                      photos=(p.get('storyboard') or {}).get('photos'))
+        self.scout_ctx[job['id']] = (job, images)
+        try:
+            self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
+                          audio=p.get('audio', True), n_img=p.get('n_images'), music=music,
+                          photos=(p.get('storyboard') or {}).get('photos'))
+        finally:
+            self.scout_ctx.pop(job['id'], None)
+        if any(t['status'] == 'held' for t in job['tasks']):   # 试拍那段有严重问题：停下来等用户决定，照片缓存留着，回答后接着拍
+            job['status'] = 'held'
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage(); self.save_all(job)
+            self.log('等用户决定要不要继续', job['id']); return
         self.review(job, images)
         ok = [t for t in job['tasks'] if t['status'] == 'done']
         job['status'] = 'done' if ok else 'failed'
@@ -383,7 +394,7 @@ class Worker:
                  publish=self.pipe.publish, outdir=self.out, log=self.log, check_s=self.check_s,
                  share=self.share or share_with(self.blob),
                  skills_of=lambda: self.skills_of(job['params']),
-                 unshare=self.unshare or (lambda u: self.blob.delete([u])))
+                 unshare=self.unshare or (lambda u: self.blob.delete([u])), learn=self._learn, hints=self.hints)
         job['status'] = 'redoing'
         r.run(job, save=lambda: self.save(job))
         hires.run(r, job, save=lambda: self.save(job))
@@ -400,11 +411,39 @@ class Worker:
             t['reviewing'] = True; self.save(job)
             try:
                 t['review'] = self.planner.review(t['local'], job['prompt'], p.get('storyboard'), t['segs'], images)
+                if p.get('mode') != 'anime':
+                    self._learn(lambda db: _lessons.note_review(db, t['tool'], t['review']))
             except Exception as e:
                 t['review'] = dict(error=str(e)[:200]); self.log('成片复核没做成', job['id'], str(e)[:160])
             t.pop('reviewing', None)
             p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
             self.save_all(job)
+
+    def scout_check(self, job_id, t, s):
+        """难的一段先拍完：AI 只看这一段，返回严重问题（中文一句一条）；接缝、照片类不算（单段看不出）。"""
+        job, images = self.scout_ctx.get(job_id) or (None, None)
+        if not job:
+            return []
+        p = job['params']
+        r = self.planner.review(s['local'], job['prompt'], p.get('storyboard'), [dict(s, i=0)], images)
+        self._learn(lambda db: _lessons.note_review(db, t['tool'], r))
+        return [f'{x.get("type") or "问题"}：{x.get("desc")}' for x in r.get('issues') or []
+                if x.get('severity') == 'high' and x.get('type') not in ('接缝', '照片', '剧情')]
+
+    def _learn(self, fn):
+        """经验库记账：出错只记日志，不影响视频。"""
+        if self.lessons is None:
+            return
+        try:
+            fn(self.lessons)
+        except Exception as e:
+            self.log('经验库没记上', type(e).__name__, str(e)[:120])
+
+    def hints(self, tool):
+        try:
+            return _lessons.hints(self.lessons, tool) if self.lessons is not None else ''
+        except Exception:
+            return ''
 
     def direct(self, job, images):
         """用 skills/ 里的导演 skill 把分镜写成英文提示词，存进每段的 prompt_en（已写过的不重写）。
@@ -454,7 +493,7 @@ class Worker:
                 from pipeline import framed, target_ratio   # 给导演看的就是真正发出去的那张（裁好的），不然它不知道谁不在画面里
                 ph = sb.get('photos') or []; v = target_ratio(ts[0], p.get('ratio', 'adaptive'))
                 seen = [framed(b, v, ph[i] if i < len(ph) else None) for i, b in enumerate(images or [])]
-                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], seen, p.get('sound', 'music'), self.skills_of(p))
+                prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], seen, p.get('sound', 'music'), self.skills_of(p), lessons=self.hints(tool))
             except Exception as e:
                 for t in ts:
                     t.update(status='failed', error=f'导演提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}')

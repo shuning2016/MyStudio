@@ -178,6 +178,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/library':
             from urllib.parse import parse_qs
             return self._lib(lambda: lib.handle_get(my_lib(), parse_qs(urlparse(self.path).query)))
+        if path == '/api/lessons':
+            from lessons import handle as lessons_handle
+            return self._lib(lambda: lessons_handle(LIB_DB))
         if path == '/api/anime':
             from urllib.parse import parse_qs
             import _anime
@@ -259,6 +262,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(400, {'error': '请求格式错误'})
         if path == '/api/library':
             return self._lib(lambda: lib.handle_post(my_lib(), req, local=True, find_job=lambda j: _lib_job('local', j)))
+        if path == '/api/lessons':
+            from lessons import handle as lessons_handle
+            return self._lib(lambda: lessons_handle(LIB_DB, req))
         try:
             if path == '/api/estimate':
                 return self._json(200, estimate(req, MAX_JOB_USD))
@@ -318,10 +324,12 @@ if __name__ == '__main__':
         lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, http_get=local_get,
                            share=(share_with(RELAY_BLOB) if RELAY_BLOB else None), unshare=lambda u: RELAY_BLOB and RELAY_BLOB.delete([u]), poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
+        lw.lessons = LIB_DB   # 经验库和素材库放同一个库：本机和取件员共用一份
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
         w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
+            w.lessons = LIB_DB
             threading.Thread(target=w.loop, daemon=True).start()
             print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)
         else:

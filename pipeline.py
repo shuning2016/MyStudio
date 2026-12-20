@@ -23,6 +23,29 @@ TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
 SEG_BAD = ('failed', 'unknown')
 SEG_TIMEOUT_S = 90 * 60
 ANIME_PARALLEL = 4        # 动画镜头多：同时最多生成几镜
+# 难的一段先拍：3 段以上、剩下的段还要花 ≥ $1 时，先只拍最可能出错的那段，AI 看过没大问题再拍其余；
+# 有严重问题就停下来（任务状态 held）问用户：继续拍完，还是先不拍（剩下的段不扣钱）。
+SCOUT_MIN_SEGS = 3
+SCOUT_MIN_REST_USD = 1.0
+
+
+def scout_pick(t, photos=()):
+    """选最可能出错的一段（段号）；不值得先试的返回 None。风险：画面里人多 > 每秒动作多 > 时长长。"""
+    segs = t.get('segs') or []
+    if t.get('anime') or len(segs) < SCOUT_MIN_SEGS or any(s.get('task_id') for s in segs):
+        return None
+    total = sum(float(s['duration']) for s in segs) or 1
+    cands = [s for s in segs if s.get('first') != 'prev']
+    if not cands:
+        return None
+    def risk(s):
+        people = sum(int((photos[k] or {}).get('people_count') or (1 if (photos[k] or {}).get('people') else 0))   # 首尾两张图里的人都要演对
+                     for k in (s.get('first'), s.get('last')) if isinstance(k, int) and k < len(photos))
+        acts = len([x for x in re.split(r'[，,。；;、]|然后|接着|随后', s.get('beat') or '') if len(x.strip()) > 1])
+        return people * 2 + acts / max(1.0, float(s['duration'])) * 10 + float(s['duration']) * .1
+    pick = max(cands, key=risk)
+    rest = float(t.get('usd_est') or 0) * (1 - float(pick['duration']) / total)
+    return pick['i'] if rest >= SCOUT_MIN_REST_USD else None
 ERROR_TIMEOUT_S = 24 * 3600   # 查询/下载一直出错（断网、Compass 余额不足）时最多等这么久：视频已付费，不轻易放弃
 
 
@@ -366,13 +389,15 @@ def ensure_segs(task, n_img):
 
 class Pipeline:
     def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep,
-                 make_music=None, cine=True):
-        """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。"""
+                 make_music=None, cine=True, scout=None):
+        """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。
+        scout(job_id, 任务, 段) -> 严重问题列表（空 = 没问题）：难的一段先拍完后由它让 AI 看一眼；None = 不先试。"""
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
         self.make_music = make_music
         self.out = Path(outdir); self.publish, self.log = publish, log
         self.check_s, self.sleep = check_s, sleep
         self.cine = cine
+        self.scout = scout
 
     def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None):
         """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
@@ -389,6 +414,9 @@ class Pipeline:
                 if s['status'] == 'submitting' and not s.get('task_id'):
                     s['status'] = 'unknown'
                     s['error'] = '提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提'
+            if 'scout' not in t and self.scout and t['status'] not in TASK_FINAL:
+                k = scout_pick(t, photos_info)
+                t['scout'] = dict(seg=k, state='shooting') if k is not None else dict(state='off')
             if len(t['segs']) > 1 and ratio_req == 'adaptive' and images and not t.get('ratio_req'):
                 t['ratio_req'] = nearest_ratio(images[0])
                 if t['tool'] == 'seedance':
@@ -398,7 +426,7 @@ class Pipeline:
         while True:
             busy = False; changed = False
             for t in tasks:
-                if t['status'] in TASK_FINAL or t['status'] in ('mixing', 'scoring'):
+                if t['status'] in TASK_FINAL or t['status'] in ('mixing', 'scoring', 'held'):
                     continue
                 busy = True
                 changed |= self._step(job_id, t, prompt, ratio_req, images, save, photos_info)
@@ -424,6 +452,8 @@ class Pipeline:
                 self._submit(t, s, prompt, ratio_req, images, save, photos); changed = True
                 if s['status'] in SEG_BAD and not free:
                     bad.append(s)
+        if self._scouted(job_id, t):
+            return True
         bad = [s for s in segs if s['status'] in SEG_BAD]
         if free and bad:
             if any(s['status'] in ('queued', 'running', 'submitting') for s in segs):
@@ -447,6 +477,30 @@ class Pipeline:
         self._sum(t)
         return changed
 
+    def _scouted(self, job_id, t):
+        """先拍的那段好了：让 AI 看一眼。有严重问题就把其余的段挂起（held），整条任务停下来等用户决定。返回是否停下。"""
+        sc = t.get('scout') or {}
+        if sc.get('state') != 'shooting':
+            return False
+        s = t['segs'][sc['seg']]
+        if s['status'] in SEG_BAD:
+            sc['state'] = 'ok'; return False   # 试拍那段自己失败了：按原来的失败流程走
+        if s['status'] != 'done':
+            return False
+        try:
+            issues = self.scout(job_id, t, s) or []
+        except Exception as e:   # 看不了（AI 账号满了等）：不拦着，照常拍完
+            issues = []; self.log('试拍那段没检查成，照常继续', job_id, str(e)[:120])
+        if not issues:
+            sc['state'] = 'ok'; return False
+        sc.update(state='ask', issues=issues[:4], at=time.time())
+        for x in t['segs']:
+            if x['status'] == 'queued':
+                x['status'] = 'held'
+        t['status'] = 'held'; self._sum(t)
+        self.log('试拍那段有严重问题，停下来等用户决定', job_id, t['tool'], sc['seg'] + 1, issues[:2])
+        return True
+
     def _still(self, job_id, t, s, images):
         """这一镜没生成出来：先用分镜图静止代替，片子照样拼出来，用户再单独重做这一镜。"""
         if not images or not isinstance(s.get('first'), int):
@@ -465,6 +519,9 @@ class Pipeline:
         return True
 
     def _ready(self, t, s):
+        sc = t.get('scout') or {}
+        if sc.get('state') == 'shooting' and s['i'] != sc['seg']:
+            return False   # 先拍最难的那段，看过再拍其余的
         if t.get('anime') and sum(x['status'] in ('running', 'submitting') for x in t['segs']) >= ANIME_PARALLEL:
             return False
         if s['first'] != 'prev':
