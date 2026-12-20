@@ -396,6 +396,12 @@ class Worker:
                  skills_of=lambda: self.skills_of(job['params']),
                  unshare=self.unshare or (lambda u: self.blob.delete([u])), learn=self._learn, hints=self.hints)
         job['status'] = 'redoing'
+        if job['params'].get('mode') == 'anime':
+            pic = lambda k: (lambda f: f.read_bytes() if f.is_file() else None)(self.out / f'{job["id"]}_photo{k + 1}.jpg')
+            for t in job['tasks']:
+                want = {k for k, s in enumerate(t.get('segs') or []) if any(x['status'] == 'queued' for x in s.get('takes') or [])} | ({x['seg'] for x in t['fix']['items']} if (t.get('fix') or {}).get('status') == 'queued' else set())
+                if want and t.get('status') == 'done':
+                    self.anime.vet_ends(job, t, pic, want); self.save(job)
         r.run(job, save=lambda: self.save(job))
         hires.run(r, job, save=lambda: self.save(job))
         job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
@@ -460,6 +466,7 @@ class Worker:
                     t['cues'], errs = self.anime.voices(job, [x['duration'] for x in t['segs']], p.get('voice', False))   # 先有声音，动作按说话的时间来设计
                     if errs:
                         t['warn'] = '；'.join(errs[:4])
+                    self.anime.vet_ends(job, t, lambda k: images[k] if images and k < len(images) else None)   # 先核首尾图，再按最后用的图写提示词
                     self.anime.direct(job, t, images or [])
                 except Exception as e:
                     t.update(status='failed', error=f'动作提示词没写成，视频还没开始生成、没有扣视频费：{str(e)[:160]}'); self.log('动画提示词失败', job['id'], str(e)[:160])

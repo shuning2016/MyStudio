@@ -20,6 +20,12 @@ IMAGE_MODEL = 'gemini-nano-banana-2.1'
 LOOK = {'C': 'hand-drawn 2D Japanese animated film look: clean thin warm-brown line art, flat watercolour-like shading, painted background',
         'A': 'refined 3D animated feature film rendering: soft global illumination, gentle subsurface skin, detailed but uncluttered sets'}
 PARALLEL = 4
+# 提示词里叫人「保持走路的姿势」，模型就真的定在原地（2026-12-20 Seedance《彩钻》第 4 镜：王珈 5 秒没动）
+FROZEN = re.compile(r'\b(walking|running|striding|jogging|stepping|mid-?\s?(?:step|stride))\s+(?:\w+\s+)?(pose|position|stance)\b', re.I)
+# 三个模型拍同一个剧本时各自的偏差（2026-12-20 逐 0.25 秒量动作量）：写提示词时先防着
+HABITS = {'seedance': 'It tends to open almost frozen and squeeze the action into the last second. Give the mover a visible change of place inside the first beat (0.0 s), with speed words such as quick or swift.',
+          'muse': 'It tends to creep towards the subject even when the shot is locked off. For a locked shot also say that at the last second the window edges, floor line and headroom sit exactly where they are in the first frame. For a backward move say that more of the room is visible at the end than at the start.',
+          'kling': 'It tends to melt hands, ribbons and lids when several things are handled at once. Keep one hand-and-prop action per beat, and say where each piece of the prop rests afterwards.'}
 CROSS = '和其他镜头对不上：'   # 前后对比查出来的问题都用这几个字开头，重新对比时先清掉旧的
 
 
@@ -239,6 +245,9 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             c += [{'type': 'text', 'text': f'【{w} 定稿】'}, img(self.library.photo(x['outfits'].get(wear.get(w)) or x['front']), 640)]
         if len(who) >= 2 and ros.get('lineup'):
             c += [{'type': 'text', 'text': '【身高对比】'}, img(self.library.photo(ros['lineup']), 768)]
+        start = chosen(p['frames'][i]) if last else None
+        if start and Path(start['local']).is_file():
+            c += [{'type': 'text', 'text': f'【同一镜的开始画面】（这几秒里发生了：{s["action"]}。动作里要走动、换地方、换姿势的角色，如果在结束画面里位置和姿势跟这张几乎一样，就是硬伤：照着拍他会从头到尾定在原地。动作没提到要动的人不算）'}, img(Path(start['local']).read_bytes(), 768)]
         c += [{'type': 'text', 'text': '【分镜图】'}, img(data, 1280), {'type': 'text', 'text': '只输出 JSON：{"problems": ["一句话写清楚哪个角色、哪里不对、应该怎样"]}，没有硬伤就给空数组，最多 4 条。'}]
         try:
             d = parse_json(self.planner.chat(c, max_tokens=1500, step='看图·分镜图'))
@@ -267,16 +276,21 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
     def _end(self, job, i, f, save):
         """结束画面：在开始画面上改姿势，同机位、同场景、同样的人。"""
         p = job['params']; s = p['storyboard']['shots'][i]; start = Path(chosen(p['frames'][i])['local']).read_bytes()
-        fixes = [f['note']] if f.get('note') else []; old = chosen(f)
+        fixes = [f['note']] if f.get('note') else []; first = len(f['v'])
         want = [f'This is the LAST frame of the same shot, {s["sec"]} seconds later. Move the characters and props to this final pose (Chinese): {s["end"]}', f'What happened in between (Chinese): {s["action"]}', 'Camera, set, light, clothes and drawing style stay exactly as in the image; anything not mentioned stays where it is'] + fixes
-        b, usd = self._image(self._shot_parts(job, i, want, start, last=True), p['ratio'])
-        tmp = self.dir(job['id']) / f'check_e{i + 1}.tmp'; tmp.write_bytes(b)
-        try:
-            bad = self._check(job, i, to_jpeg(tmp, 1280, 3), last=True)
-        finally:
-            tmp.unlink(missing_ok=True)
-        with self.lock:
-            self._keep(job, f'end_{i + 1:02d}', f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad or [], **({'unchecked': True} if bad is None else {})); save()
+        tmp = self.dir(job['id']) / f'check_e{i + 1}.tmp'
+        for k in range(2):   # 和开始画面一样：有硬伤自动重画一次，用问题少的那张
+            b, usd = self._image(self._shot_parts(job, i, want, start, last=True), p['ratio']); tmp.write_bytes(b)
+            try:
+                bad = self._check(job, i, to_jpeg(tmp, 1280, 3), last=True)
+            finally:
+                tmp.unlink(missing_ok=True)
+            with self.lock:
+                self._keep(job, f'end_{i + 1:02d}', f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad or [], **({'unchecked': True} if bad is None else {})); save()
+            if not bad or k or len(f['v']) >= 6:
+                break
+            want = want + bad
+        f['pick'] = min(range(first, len(f['v'])), key=lambda n: (len(f['v'][n].get('problems') or []), -n))
 
     def compare(self, job):
         """所有分镜图画完以后放在一起看一遍：单张都对、连起来却穿帮的（道具变色变大小、鞋子时有时无、桌上的东西不见了）。
@@ -406,6 +420,40 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             out.append(q.read_bytes())
         return out + [Path(v['local']).read_bytes() for _, v in ends_of(job['params'])]
 
+    def vet_ends(self, job, t, photo, only=None):
+        """花视频的钱之前，再核一次每镜的结束画面：会收结束画面的模型必须落在那张图上，图和剧本矛盾时改文字没用。
+        对不上的这次不用它，改成只靠文字描述，并写进提醒。photo(k)->第 k 张图的字节或 None；only：只核这几段（重做时）。
+        检查本身没做成就照旧用。走订阅，不花钱。"""
+        sb = job['params']['storyboard']; shots = sb['shots']
+        todo = [s for k, s in enumerate(t['segs']) if type(s.get('last')) is int and not s.get('end_ok') and (only is None or k in only) and s['i'] < len(shots)]
+        img = lambda b: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 1024)).decode()}}
+        def one(s):
+            x = shots[s['i']]; a, b = photo(s['first']), photo(s['last']); gone = self._staying(x)[1]
+            if not a or not b:
+                return
+            try:
+                d = parse_json(self.planner.chat([{'type': 'text', 'text': f'''视频模型会从【首图】开始、必须正好停在【尾图】上，中间 {s["duration"]} 秒。判断照这两张图能不能拍出剧本的动作。
+出场角色：{"、".join(x["who"]) or "无"}
+剧本动作：{x["action"]}
+剧本写的最后一刻：{x.get("end") or "（没写）"}
+{("已经离开、最后不该在画面里的：" + "、".join(gone)) if gone else ""}
+只有这几种算矛盾：动作里离开画面的人，尾图里还在；动作里没离开的人，尾图里不见了；动作里要走动或换姿势的人，两张图里位置和姿势几乎一样（他会定在原地）；关键东西最后的状态和剧本相反（该打开的还关着、该拿走的还在）。
+表情、角度、小幅位置、画得好不好，都不算。拿不准就不算。'''}, {'type': 'text', 'text': '【首图】'}, img(a), {'type': 'text', 'text': '【尾图】'}, img(b),
+                    {'type': 'text', 'text': '只输出 JSON：{"conflict": "一句话写明谁或什么、哪里矛盾；没有矛盾就给空字符串"}'}], max_tokens=800, step='看图·首尾核对'))
+                why = str(d.get('conflict') or '').strip()[:120]
+            except Exception as e:
+                self.log('首尾图核对没做成，照旧用', job['id'], s['i'] + 1, str(e)[:120]); return
+            if why:
+                s.update(last=None, end_dropped=why)
+            else:
+                s['end_ok'] = True
+        with ThreadPoolExecutor(PARALLEL) as ex:
+            list(ex.map(one, todo))
+        off = [s for s in todo if s.get('end_dropped') and s.get('last') is None]
+        if off:
+            t['warn'] = '；'.join(x for x in [t.get('warn'), *(f'第 {s["i"] + 1} 镜的结束画面和剧本对不上（{s["end_dropped"]}），这次没用它，改用文字描述' for s in off)] if x)
+            self.log('结束画面和剧本对不上，没用', job['id'], [s['i'] + 1 for s in off])
+
     @staticmethod
     def _window(cues, i):
         v = cues[i]['voice'] if i < len(cues) else []
@@ -425,6 +473,8 @@ Rules for every prompt:
 - Blocks with these headings on their own lines: SCENE, FIRST FRAME, CAMERA, ACTION, PERFORMANCE, STYLE LOCK{', SOUND' if ambient else ''}.
 - FIRST FRAME: say the first-frame image defines the characters, their faces, clothes, the room and the drawing style, then name who stands where, described by looks (for example "the girl with round glasses and long hair"), since the model does not know names.
 - CAMERA: one behaviour only, usually locked-off or a very slow dolly; one focal length in mm, "the lens stays at NN mm for the whole shot".
+- THIS MODEL'S HABIT: {HABITS.get(tool, 'none known')}
+- START FAST: settle and anticipation together take at most the first fifth of the shot. Anybody who walks, runs or leaves is already moving at 0.0 s and keeps covering ground until the goal is reached; say from where to where. Several characters act in parallel, nobody waits in mid-step for somebody else's beat.
 - ACTION: a timing chart in seconds that fills the whole shot (settle, anticipation, fast main action, overshoot and settle, moving hold), one clear main action, ending on a readable pose. When a LAST FRAME image is shown, the chart lands exactly on it. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them. Characters who are waiting still breathe, blink and react a little.
 - EXITS: when somebody leaves the view, give the path and the way out (which door or frame edge), finish the exit in the first part of the shot, and say the place they left stays empty until the end.
 - KEY PROPS: each has an approved design image below. Whenever one is visible or appears during a shot, describe it with the SAME short English phrase in every shot (shape, colour pattern, size compared with a hand), because the model may not see it in the first frame.
@@ -457,7 +507,8 @@ Return JSON only: {{"prompts": {{"0": "...", "1": "..."}}}} with every shot numb
         for k in range(2):
             got = self.planner._prompts(self.planner.chat(turn, max_tokens=16000, step='导演提示词·动画'), keys)
             bad = {i: [x for x in ([f'too long: {len(v)} characters, limit {top}'] if len(v) > top else []) + (['write it in English'] if len(re.findall(r'[\u4e00-\u9fff]', v)) > 4 else [])
-                       + (['too short'] if len(v) < 120 else [])] for i, v in got.items() if i in keys}
+                       + (['too short'] if len(v) < 120 else [])
+                       + ([f'"{FROZEN.search(v[v.find("ACTION") + 1:]).group(0)}" freezes a person in mid-step: let them really travel, from where to where, or give a settled standing or sitting pose'] if FROZEN.search(v[v.find('ACTION') + 1:]) else [])] for i, v in got.items() if i in keys}
             bad = {i: x for i, x in bad.items() if x}
             if best is None or len(bad) < len(best[1]):
                 best = (got, bad)

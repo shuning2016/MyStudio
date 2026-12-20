@@ -25,7 +25,7 @@ BOARD = {'title': '借彩钻', 'style': '暖光', 'music_zh': '轻快', 'music':
 
 class AI(T.AI):
     def __init__(self):
-        super().__init__(); self.checks = []; self.compares = []; self.found = []; self.directs = []
+        super().__init__(); self.checks = []; self.compares = []; self.found = []; self.directs = []; self.vets = []; self.conflict = ''; self.bad = []; self.prompts = []
     def post(self, url, headers=None, json=None, timeout=None):
         J = __import__('json'); parts = [c for m in (json or {}).get('messages', []) if isinstance(m['content'], list) for c in m['content']]; text = '\n'.join(c.get('text', '') for c in parts)
         out = None
@@ -34,9 +34,13 @@ class AI(T.AI):
         elif '只找【前后不一致】' in text:
             self.compares.append((text, sum(c['type'] != 'text' for c in parts))); out = self.found if isinstance(self.found, str) else {'issues': self.found}
         elif '核对一张动画分镜图' in text:
-            self.checks.append(text); out = {'problems': []}
+            self.checks.append(text); out = {'problems': self.bad.pop(0) if self.bad else []}
+        elif '必须正好停在【尾图】上' in text:
+            self.vets.append(text); out = 'x' if self.conflict is None else {'conflict': self.conflict}
         elif 'one image-to-video prompt per shot' in text:
             self.directs.append(text)
+            if self.prompts:
+                out = {'prompts': {str(i): self.prompts[0] for i in range(3)}}; self.prompts.pop(0)
         if out is None:
             return super().post(url, headers, json, timeout)
         return Resp(200, {'content': [{'type': 'text', 'text': out if isinstance(out, str) else J.dumps(out, ensure_ascii=False)}], 'stop_reason': 'end_turn', 'usage': {'input_tokens': 1, 'output_tokens': 1}})
@@ -94,4 +98,25 @@ import segredo, inspect                           # noqa: E402
 n = []; w.planner.review = lambda *a, **k: n.append(a) or dict(verdict='good', summary='', issues=[])
 T._redo.request(me, jid, dict(id=jid, n=0, op='redo', seg=0, mode='muse', note='慢一点'), 30, read_job); drain(w)
 check('动画重做后的复核：带上全部分镜图和真正的剪辑点', n and len(n[-1][4]) == 4 and n[-1][5] == read_job(me, jid)['tasks'][0]['cut_times'], str([len(x[4]) for x in n]))
+# ---------- 2026-12-20：人物定在原地（首尾图同一个姿势 + 提示词写「保持走路的姿势」） ----------
+ai.bad = [['小明还站在原地']]; n = ai.img_calls
+k = A(me, op='reopen', id=jid)['id']; A(me, op='redraw', id=k, items=[dict(end=1)]); drain(w); p = read_job(me, k)['params']; e = p['ends']['1']
+check('结束画面有硬伤：自动重画一次，带着问题，用好的那张', ai.img_calls == n + 2 and '小明还站在原地' in text_of(ai.refs[-1]) and not pr(e) and e['pick'] == len(e['v']) - 1)
+check('检查结束画面时带上开始画面，比对该动的人动没动', '【同一镜的开始画面】' in ai.checks[-1] and '定在原地' in ai.checks[-1])
+check('每个模型的老毛病、起步要快，都写进要求', all(x in ai.directs[-1] for x in ('START FAST', animator.HABITS['muse'])))
+
+OKP = 'SCENE\nA room.\nFIRST FRAME\nShe is in a walking pose.\nACTION\n' + 'The girl walks from the sofa to the door and leaves. ' * 5; ICE = OKP + 'She maintains her rightward walking pose.'
+ai.prompts = [ICE, OKP]; ai.conflict = '小明在首尾两张图里站在同一处'; v = len(ai.vets); d = len(ai.directs); sent = len(vid.full)
+q = A(me, op='quote', id=k, tool='kling'); A(me, op='make', id=k, tool='kling', expect=q['usd']); drain(w); j = read_job(me, k); t = j['tasks'][0]; s = t['segs'][1]
+check('花钱前核首尾图：矛盾的结束画面不交给模型，并告诉用户', j['status'] == 'done' and len(ai.vets) == v + 1 and s['last'] is None and s['end_dropped'] and '第 2 镜的结束画面和剧本对不上' in t['warn'] and [len(x['images']) for x in vid.full[sent:]] == [1, 1, 1], str(j.get('error')) + str(t.get('warn')))
+check('没用结束画面时，结束的样子改用文字交代', 'Shot 1 should end like this' in ai.directs[-1] and 'LAST FRAME of shot 1' not in ai.directs[-1])
+check('提示词把人写成定格：打回重写；首帧描述里可以写', len(ai.directs) == d + 2 and 'freezes a person in mid-step' in ai.directs[-1] and s['prompt_en'] == OKP.strip())
+for c, name, imgs in (('', '首尾图没矛盾：照常交给模型', 2), (None, '核对没做成：照旧用，不耽误', 2)):
+    ai.conflict = c; k2 = A(me, op='reopen', id=k)['id']; sent = len(vid.full); q = A(me, op='quote', id=k2, tool='kling'); A(me, op='make', id=k2, tool='kling', expect=q['usd']); drain(w)
+    s = read_job(me, k2)['tasks'][0]['segs'][1]; check(name, sorted(len(x['images']) for x in vid.full[sent:]) == [1, 1, imgs] and bool(s.get('end_ok')) == (c == ''), str(s.get('end_dropped')))
+ai.conflict = '小明没离开'; sent = len(vid.full); v = len(ai.vets)
+T._redo.request(me, k2, dict(id=k2, n=0, op='redo', seg=0, mode='kling', note='快一点'), 30, read_job); drain(w)
+check('重做别的段不核这一段', len(ai.vets) == v)
+T._redo.request(me, k2, dict(id=k2, n=0, op='redo', seg=1, mode='kling', note='快一点'), 30, read_job); drain(w); t = read_job(me, k2)['tasks'][0]
+check('旧片重做这一段时也会核：矛盾的不再锁结尾', len(ai.vets) == v + 1 and t['segs'][1]['last'] is None and len(vid.full[-1]['images']) == 1, str(t['segs'][1]['takes'][-1].get('error')))
 print('全部通过' if ok and T.ok else '有失败'); sys.exit(0 if ok and T.ok else 1)

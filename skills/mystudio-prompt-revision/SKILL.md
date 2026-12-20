@@ -34,6 +34,7 @@ Each edit replaces one exact passage of the old prompt.
 - State the corrected result so it can be seen: who, where in the frame, what each hand holds, how large, from which second until which second.
 - Positive phrasing only. Describe what is there.
 - Replace the wording that caused the fault. Do not stack a new sentence on top of an old one that says the opposite; search the whole prompt for other sentences that conflict and patch those under the same issue.
+- Someone who stands frozen while they should walk: look for wording like "maintains the walking pose" and replace it with real travel, from where to where, starting at 0.0 s. If both sent images show them in the same spot, the cause is `image`.
 - One issue, the fewest edits that settle it. Most need one or two.
 - If the budget is tight, shorten inside the passage you are already replacing.
 

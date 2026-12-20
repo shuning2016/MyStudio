@@ -29,6 +29,7 @@ Live-action prompts record something that happens. Animation is designed: every 
 - Each shot has a START pose (the first frame) and an END pose. Describe the END pose as a readable drawing: where the weight is, what the hands do, where the eyes look.
 - START should already lean into the action (weight shifted, hand half way), never a neutral stand.
 - Draw a separate END key frame when the result matters to the story: something is taken, put down, opened, hidden, or a body changes position a lot. Keep the same camera, set and people.
+- Compare END with START before using it: whoever walks, leaves or changes pose in between must be somewhere else (or gone) in END. The same person in the same spot in both pictures will stand frozen for the whole shot.
 - Skip the END key frame for small acting (a look, a shake of the head).
 
 ## 4. Timing chart
@@ -37,6 +38,7 @@ Write each shot as a chart in seconds that fills the whole duration. For a 5 s s
 
 `0.0–0.6 settle in the start pose, blink · 0.6–1.0 anticipation (leans back) · 1.0–1.6 main action, fast · 1.6–2.2 overshoot and settle, hair follows · 2.2–4.4 hold with small life, the reaction lands · 4.4–5.0 eyes shift, lead-out`
 
+- Somebody who walks or leaves is on the move from 0.0 s; settle and anticipation never take more than the first fifth of the shot.
 - One main action per 4–5 s. Two only when the second is a small reaction.
 - Contrast speeds: slow anticipation, fast action, long hold. Even speed is what makes generated motion look like drifting.
 - Comic snap: the action takes 0.2–0.4 s. Weight and sadness: 1 s or more.
@@ -78,7 +80,7 @@ Name body parts and directions. Adjectives like "lively", "smooth" or "dynamic" 
 
 ## 9. Failure modes to check
 
-Morphing faces on turns; extra fingers or paws; a prop that changes count; feet sliding; everyone moving at the same time; motion at one even speed; drifting camera; mouths moving without a line; the end pose missing so the joke does not land; style sliding towards photo-realism.
+Morphing faces on turns; extra fingers or paws; a prop that changes count; feet sliding; everyone moving at the same time; motion at one even speed; drifting camera; mouths moving without a line; the end pose missing so the joke does not land; a walker frozen in mid-step because the prompt says "walking pose" or both key frames show the same stance; style sliding towards photo-realism.
 
 ## Sources
 
