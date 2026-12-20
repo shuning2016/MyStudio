@@ -672,7 +672,7 @@ Every issue appears in triage exactly once.'''
         return got
 
     # ---- 5 成片复核 ----
-    def review(self, video, idea, sb, segs, photos=None):
+    def review(self, video, idea, sb, segs, photos=None, cut_times=None):
         """Claude 不收视频，所以抽帧看：每秒 4 帧（最多 REVIEW_FRAMES 帧，长片自动放稀）+ 每个接缝前后各 1 帧 + 原照片。
         每条问题要写明依据是哪几帧；指不出帧的不收（2026-12-18：每秒 1 帧时把「妈妈咬到冰激凌」看漏、把原图就有的红袖当成问题）。
         返回 {verdict, summary, issues:[{seg,t,severity,type,desc,fix}], limits}。只挑问题，不触发任何重做。"""
@@ -682,9 +682,11 @@ Every issue appears in triage exactly once.'''
         k = dur / (sum(real) or dur); cuts, acc = [], 0
         for x in real:
             acc += x * k; cuts.append(acc)
+        if cut_times and len(cut_times) == len(segs) - 1:            # 拼接时记下的真正剪辑点：按段长推算会差几帧
+            cuts = [float(x) for x in cut_times] + [dur]
         marks = [(round(c + d, 2), f'，第 {i + w} 段{n}') for i, c in enumerate(cuts[:-1]) for d, w, n in ((-.08, 1, '最后一帧'), (.08, 2, '第一帧'))]
         img = lambda b: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(b).decode()}}
-        beats = '\n'.join(f'- 第 {i + 1} 段（{cuts[i] - real[i] * k:.1f}–{cuts[i]:.1f} 秒）：{s.get("beat") or "（没有分镜文字）"}' for i, s in enumerate(segs))
+        beats = '\n'.join(f'- 第 {i + 1} 段（{cuts[i - 1] if i else 0:.1f}–{cuts[i]:.1f} 秒）：{s.get("beat") or "（没有分镜文字）"}' for i, s in enumerate(segs))
         content = [{'type': 'text', 'text': f'''你是严格的成片质检。下面是一条 AI 生成视频的抽帧（不是完整视频），请逐帧对照，找出观众会注意到的问题。
 用户的想法：「{idea}」
 画面风格：{(sb or {}).get("style", "")}
@@ -697,6 +699,7 @@ Every issue appears in triage exactly once.'''
 画风、光线、颜色是否前后一致；分镜写的动作有没有演出来；每张原照片的画面有没有出现；有没有乱码文字。
 只写你在画面里确实看到的，并写明是哪几帧；看不清就不写。抽帧看不出动作是否流畅、快慢是否自然，不要猜。
 下结论前先核对：
+- 抽帧按时间先后排好，标着「第 N 段最后一帧 / 第一帧」的两张就是真正的剪辑点；两段之间正常的切换镜头不是问题。
 - 说某个动作“没演出来”，要把那一段时间的每一帧都看过；哪怕只有一两帧做到了，也算演出来了。
 - 说外形、衣服、颜色、道具“不对”，先和原照片比。原照片本来就是这样的，不是问题（画里本来就有的彩光、配色也一样）。两张原照片之间本身不同的，也不算视频的错。
 - fix 里写到人的长相、发型、衣服时，以原照片为准，不要自己编。
@@ -716,7 +719,7 @@ Every issue appears in triage exactly once.'''
             if b:
                 shots[t] = (b, note)
         for t in sorted(shots):
-            b, note = shots[t]; seg = next((i for i, c in enumerate(cuts) if t <= c), len(cuts) - 1) + 1
+            b, note = shots[t]; seg = next((i for i, c in enumerate(cuts) if t < c - .005), len(cuts) - 1) + 1
             content += [{'type': 'text', 'text': f'【{t:.2f} 秒，第 {seg} 段{note}】'}, img(b)]
         n = len(shots)
         if not n:

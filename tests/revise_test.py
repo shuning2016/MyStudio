@@ -176,5 +176,13 @@ r = pl.review(f, '想法', {}, [dict(duration=5, beat='b', local=str(f))], [tall
 check('只收指得出帧的问题，并记下是哪几帧', [x['desc'] for x in r['issues']] == ['真'] and r['issues'][0]['frames'] == [3.38, 3.62] and r['dropped'] == 3, r)
 long = Path(tempfile.mkdtemp()) / 'l.mp4'; long.write_bytes(sample_mp4(40, False))
 check('长片自动放稀，不超过 90 帧', 85 <= len(frames_every(long, 4, 320, 90)) <= 90, len(frames_every(long, 4, 320, 90)))
+# 2026-12-20：抽帧标的秒数比真实画面早，接缝后的画面被标成接缝前，AI 因此报假的「闪回」。黑白相间的片子，标的秒数必须和颜色对得上
+def _side(dur, cut):
+    v = Path(tempfile.mkdtemp()) / 'bw.mp4'
+    subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', f"color=c=black:s=160x90:d={dur}:r=24,format=gray,geq=lum='if(mod(floor((T+.001)/{cut}),2),235,16)',format=yuv420p", '-c:v', 'libx264', str(v)], check=True)
+    def white(b):
+        return sum(subprocess.run([ffmpeg_bin(), '-v', 'error', '-f', 'mjpeg', '-i', '-', '-vf', 'scale=4:4,format=gray', '-f', 'rawvideo', '-'], input=b, capture_output=True).stdout) / 16 > 128
+    return [t for t, b in frames_every(v, 4, 160, 90) if white(b) != bool(int((t + .006) / cut) % 2)]
+check('抽帧标的秒数和画面对得上：短片、长片放稀都不跨剪辑点', _side(6, 1.5) == [] and _side(48, 4.25) == [], (_side(6, 1.5), _side(48, 4.25)))
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)

@@ -348,9 +348,10 @@ class Redo:
             t.setdefault('rounds', []).append(dict(round=t.get('round', 1), verdict=old.get('verdict'), issues=len(old.get('issues') or []), at=time.time()))
         t['round'] = t.get('round', 1) + 1
         try:
-            photos = [b for b in (self._photo(k) for k in range(len((job['params'].get('storyboard') or {}).get('photos') or []))) if b]
+            n = len((job['params'].get('storyboard') or {}).get('photos') or []) or (job['params'].get('n_images') or 0 if t.get('anime') else 0)   # 动画的分镜图不在 storyboard.photos 里
+            photos = [b for b in map(self._photo, range(n)) if b]
             segs = [dict(s, local=picked(s)['local'], duration=picked(s).get('dur') or s['duration']) for s in t['segs']]
-            t['review'] = self.planner.review(t['local'], job['prompt'], job['params'].get('storyboard'), segs, photos)
+            t['review'] = self.planner.review(t['local'], job['prompt'], job['params'].get('storyboard'), segs, photos, t.get('cut_times'))
             if job['params'].get('mode') != 'anime':
                 import _lessons
                 self.learn(lambda db: (_lessons.note_review(db, t['tool'], t['review']),

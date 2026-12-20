@@ -151,16 +151,22 @@ def seam_plan(paths, fps):
 
 
 def frames_every(path, fps=4, edge=1024, most=90):
-    """一次解码抽出全部帧：[(秒, JPEG)]，取每个间隔的中间那一刻；太长就放稀到 most 帧。"""
+    """一次解码抽出全部帧：[(秒, JPEG)]，取每个间隔的中间那一刻；太长就放稀到 most 帧。
+    秒数用这一帧自己的时间戳，不按序号推算：推算的在长片上平均早 0.2 秒、最多早 0.6 秒，接缝后的画面被标成接缝前，
+    AI 复核因此报出不存在的「闪回」（2026-12-20，三个模型的同一条动画都中招，白重做了两段）。"""
     dur = probe(path)['dur'] or 0
     if not dur:
         return []
     fps = min(fps, most / dur)
     with tempfile.TemporaryDirectory() as td:
-        _run(['-v', 'error', '-ss', f'{min(.5 / fps, dur / 2):.4f}', '-i', str(path), '-vf',
-              f"fps={fps:.5f}:round=near,scale='if(gt(iw,ih),min({edge},iw),-2)':'if(gt(iw,ih),-2,min({edge},ih))'", '-q:v', '4', str(Path(td) / '%04d.jpg')], timeout=300)
-        fs = sorted(Path(td).glob('*.jpg'))[:most]
-        return [(round((i + .5) / fps, 2), f.read_bytes()) for i, f in enumerate(fs) if (i + .5) / fps <= dur]
+        r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-nostats', '-v', 'info', '-i', str(path), '-an', '-vf',
+                            f"select='gte(t,(selected_n+.5)/{fps:.6f}-.0005)',showinfo,scale='if(gt(iw,ih),min({edge},iw),-2)':'if(gt(iw,ih),-2,min({edge},ih))'",
+                            '-fps_mode', 'passthrough', '-q:v', '4', str(Path(td) / '%04d.jpg')], capture_output=True, text=True, errors='replace', timeout=300)
+        ts = [float(x) for x in re.findall(r'Parsed_showinfo.*? pts_time:\s*([\d.]+)', r.stderr)]
+        fs = sorted(Path(td).glob('*.jpg'))
+        if r.returncode or len(ts) != len(fs):
+            raise RuntimeError(f'抽帧失败：{r.stderr[-200:]}' if r.returncode else f'抽帧的时间和画面对不上（{len(ts)} / {len(fs)}）')
+        return [(round(t, 2), f.read_bytes()) for t, f in list(zip(ts, fs))[:most]]
 
 
 def cut_seams(segs):
