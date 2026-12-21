@@ -399,7 +399,7 @@ const TOOLS={
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
 const IS_LOCAL=['127.0.0.1','localhost'].includes(location.hostname);
-let MODE='offline'; let WORKER=null,NOTE=''; // local=本机 · relay=手机交给 Mac · preview=只能看 · nokey=本机没配密钥
+let MODE='offline'; let WORKER=null,NOTE='',WAKE=null; // local=本机 · relay=手机交给 Mac · preview=只能看 · nokey=本机没配密钥
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ratioName=r=>r==='adaptive'||r==='auto'?'自适应':r;
@@ -562,7 +562,7 @@ async function api(path,body){
   return d;
 }
 function remember(){} // 以前手机把历史存在浏览器里；现在存在云端，按 fuofuo 账号分开
-async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;NOTE=d.note||'';if(d.mode)setMode(d.mode);}catch(e){}}
+async function refreshMode(){if(!ONLINE)return;try{const d=await (await fetch('/api/tools',{cache:'no-store'})).json();WORKER=d.worker_online;NOTE=d.note||'';WAKE=d.muse_wake||null;if(d.mode)setMode(d.mode);}catch(e){}}
 
 /* ---------- ① → ② 提交看图 ---------- */
 async function submitPlan(auto){
@@ -1304,7 +1304,7 @@ const BANNER={
 };
 function setMode(m){MODE=m;const b=$('offline');
   const live=m==='local'||m==='relay',off=live?(NOTE||(m==='relay'&&WORKER===false?'家里 Mac 上的生成程序没有在运行。可以先提交，任务会排队，程序启动后自动开始，那时才扣费。':'')):'';
-  b.innerHTML=off?'⚠ '+esc(off):(BANNER[m]||'');
+  b.innerHTML=off?'⚠ '+esc(off)+(WAKE&&/^mailto:/.test(WAKE)?` <a class="pill p-teal" href="${esc(WAKE)}">发叫醒邮件</a>`:''):(BANNER[m]||'');
   b.hidden=live&&!off;
   if($('demoBtn')) $('demoBtn').onclick=loadDemo;
   if($('retryBtn')) $('retryBtn').onclick=()=>connect(1);
@@ -1335,7 +1335,7 @@ async function connectNow(manual){
   if(!location.protocol.startsWith('http')){ONLINE=false;setMode('offline');return;}
   const d=await fetchTools();
   if(!d){ONLINE=false;setMode('offline');retryT=setTimeout(connect,15000);return;}
-  ONLINE=true; WORKER=d.worker_online; NOTE=d.note||'';
+  ONLINE=true; WORKER=d.worker_online; NOTE=d.note||''; WAKE=d.muse_wake||null;
   if(d.mode==='login'&&!d.denied){goLogin(d.login);return;}
   if(d.user)$('who').innerHTML=`${esc(d.user.name)}${MODE!=='local'&&d.mode!=='local'?' · <a href="https://fuofuo.com/dashboard">fuofuo</a>':''}`;
   setMode(d.mode||'preview');

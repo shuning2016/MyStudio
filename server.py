@@ -107,7 +107,15 @@ def local_job(jid):
 
 def local_note():
     from _mvqueue import worker_age, worker_note
-    return worker_note(LOCAL_DB) if TOKEN and BASE and worker_age(LOCAL_DB) is not None else ''
+    a = worker_note(LOCAL_DB) if TOKEN and BASE and worker_age(LOCAL_DB) is not None else ''
+    return '；'.join(x for x in (a, MUSE_SEEN['note']) if x)   # Muse 的交接表在云端：巡查线程每 15 秒算一次，这里不连网
+
+
+def local_wake():
+    return MUSE_SEEN['wake']
+
+
+MUSE_SEEN = {'note': '', 'wake': None}
 
 
 def local_jobs(n=20):
@@ -147,6 +155,23 @@ def _lib_drop(urls):
 from _museapp import Bridge  # noqa: E402
 MUSE = Bridge(RELAY_DB, RELAY_BLOB)   # 自己的 Muse 账号：本机和手机提交的都交给云端的交接表，Muse 只能从公网来取
 
+
+def muse_watch():
+    """每 15 秒：校验 Muse 交回的文件（三条路各一遍）、收 Mac 收件夹、记「额度恢复该叫醒了」。叫醒邮件的收件地址从 .env.local 写进库（不进仓库）。"""
+    from _museapp import save_mail_cfg
+    try:
+        save_mail_cfg(RELAY_DB, _ENV.get('MUSE_MAIL', ''))
+    except Exception as e:
+        print('Muse 收件地址没写进库：', type(e).__name__, flush=True)
+    while True:
+        try:
+            MUSE.watch()
+            from _mvqueue import muse_note, muse_wake
+            MUSE_SEEN.update(note=muse_note(RELAY_DB), wake=muse_wake(RELAY_DB))
+        except Exception as e:
+            print(time.strftime('%H:%M:%S'), '[Muse]', type(e).__name__, str(e)[:160], flush=True)
+        time.sleep(15)
+
 LIBRARY = MacLibrary(LIB_DB, ROOT / 'library', local_get, blob=RELAY_BLOB, find_job=_lib_job, drop=_lib_drop,
                      log=lambda *a: print(time.strftime('%H:%M:%S'), '[素材库]', *a, flush=True))
 
@@ -170,7 +195,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == '/':
             self.send_response(302); self.send_header('Location', '/simple.html'); self.end_headers(); return
         if path == '/api/tools':
-            return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS, 'user': {'name': '本机', 'username': 'local'}, 'note': local_note()})
+            return self._json(200, {'mode': 'local' if TOKEN and BASE else 'nokey', 'tools': TOOLS, 'user': {'name': '本机', 'username': 'local'}, 'note': local_note(), 'muse_wake': local_wake()})
         if path == '/api/jobs':
             return self._json(200, local_jobs())
         if path == '/api/job' or re.fullmatch(r'/api/jobs/[\w-]+', path):
@@ -323,6 +348,9 @@ if __name__ == '__main__':
     port = int(os.environ.get('PORT', '8790'))
     import worker, planner
     threading.Thread(target=LIBRARY.loop, daemon=True).start()
+    if RELAY_DB and RELAY_BLOB:
+        os.makedirs(os.path.expanduser('~/Movies/MyStudio-Muse'), exist_ok=True)
+        threading.Thread(target=muse_watch, daemon=True).start()
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
         lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, http_get=local_get, muse=MUSE,
                            share=(share_with(RELAY_BLOB) if RELAY_BLOB else None), unshare=lambda u: RELAY_BLOB and RELAY_BLOB.delete([u]), poll_s=2,

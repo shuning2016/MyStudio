@@ -72,22 +72,53 @@ def worker_note(db):
     return '；'.join(x for x in (a, b) if x)
 
 
+def _sg_hm(t):
+    """页面上的「几点」：按新加坡时间（Vercel 服务器是 UTC）。"""
+    return time.strftime('%H:%M', time.gmtime(float(t) + 8 * 3600))
+
+
+_MV = {}
+
+
+def _muse_view(db):
+    """同一次请求里 muse_note 和 muse_wake 都要：3 秒内复用一次查询。"""
+    hit = _MV.get(id(db))
+    if hit and hit[0] is db and time.time() - hit[1] < 3:
+        return hit[2]
+    from _museapp import queue_view
+    v = queue_view(db); _MV.clear(); _MV[id(db)] = (db, time.time(), v)
+    return v
+
+
 def muse_note(db):
-    """有段在等自己的 Muse 账号来取、但它半小时以上没来过：提醒去看 Muse 里的定时任务。"""
+    """自己的 Muse 账号这边的状态：等额度（几点恢复）、额度恢复了该叫醒、Muse 半小时没响应、在等它来取。"""
     try:
-        from _museapp import queue_view
-        v = queue_view(db)
+        v = _muse_view(db)
     except Exception:
         return ''
-    if not v['waiting']:
+    if not (v['waiting'] or v['working']):
         return ''
     seen = v['seen_s']
-    if v.get('quota_back'):
-        return f'有 {v["waiting"]} 段在等 Muse 额度恢复，大约 {time.strftime("%H:%M", time.localtime(v["quota_back"]))} 后自动继续'
-    if seen is not None and seen < 1800:
-        return f'有 {v["waiting"]} 段在等 Muse 账号来取，它下次定时检查时会做'
-    return (f'有 {v["waiting"]} 段在等 Muse 账号来取，但 Muse ' + ('还从没来过' if seen is None else f'已经 {round(seen / 60)} 分钟没来过')
-            + '：打开 Muse，看看连接器和定时任务还在不在，或者直接跟它说「去 MyStudio 取视频任务」')
+    if v.get('wake_due'):
+        return '等 Muse 额度的那段，额度已经恢复：Muse 的定时任务在额度用完时会跳过，请发一封叫醒邮件让它接着做'
+    if v.get('quota_back') and not v.get('ready'):
+        return f'等 Muse 额度，{_sg_hm(v["quota_back"])} 恢复（同一段接着做，不会重复生成）'
+    if v.get('no_reply'):
+        return ('Muse 没响应：' + ('还从没来过' if seen is None else f'已经 {round(seen / 60)} 分钟没来过')
+                + '，请发一封叫醒邮件，或打开 Muse 看看连接器和定时任务还在不在')
+    if v['working']:
+        return f'Muse 正在做 {v["working"]} 段' + (f'，还有 {v["waiting"]} 段在排队' if v['waiting'] else '')
+    return f'有 {v["waiting"]} 段在等 Muse 账号来取：叫醒邮件发出后它会来，也会在下次定时检查时来'
+
+
+def muse_wake(db):
+    """页面上「发叫醒邮件」按钮用的 mailto 链接；没有在等的段、或没配置收件地址时为 None。"""
+    try:
+        from _museapp import wake_link
+        v = _muse_view(db)
+        return wake_link(db, v.get('first')) if v['waiting'] or v.get('no_reply') else None
+    except Exception:
+        return None
 
 
 def _mac_note(db):
