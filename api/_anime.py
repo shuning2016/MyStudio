@@ -27,6 +27,8 @@ VOICES = {'girl_small': ('Leda', 'a bright, lively nine-year-old girl', '小女�
 SFX = ('叮', '啵', '嗖', '咚', '弹簧', '咔嚓', '快门', '踮脚', '悬疑')   # 本机合成，见 ../sound.py；素材库「音效」文件夹里同名音频会代替它
 SFX_ROOT = '音效'
 MAX_SCENES = 3
+MAX_POOL = 40    # 最多给 AI 挑的素材库场景数（新的优先）
+SCENE_MODES = ('auto', 'pick', 'new')   # auto 默认：AI 按故事从素材库挑；pick 用户自己选；new 全部新画
 MAX_ITEMS = 3   # 最多给几样关键道具画定稿图
 SIZES = ('大特写', '特写', '近景', '中景', '全景', '远景')
 BUSY = ('plan_queued', 'planning', 'draw_queued', 'drawing', 'queued', 'claimed', 'running', 'redo_queued', 'redoing')
@@ -80,14 +82,21 @@ def roster(lib, style, thumbs=False):
     return dict(chars=chars, lineup=best['id'] if best else None, notes=notes[:4000], sfx=sfx)
 
 
-def scenes(lib, thumbs=False):
-    """素材库「场景」分区（含子文件夹）里的图片：做动画时可以直接选，不用 AI 再画。"""
+def scene_name(name):
+    """「小区大门 A 精致3D」→ ('小区大门', 'A')；没写画风的两种画风都能用 → (原名, '')。"""
+    m = re.fullmatch(r'(.+?)[ _]([AC])(?:[ _](?:精致 ?3D|手绘))?', name.strip())
+    return (m.group(1).strip(), m.group(2)) if m else (name, '')
+
+
+def scenes(lib, thumbs=False, style=None):
+    """素材库「场景」分区（含子文件夹）里的图片：做动画时直接用，不用 AI 再画。给了 style 就只要这个画风和没写画风的。"""
     from _library import ensure_sections, _tree
     fs = ensure_sections(lib); root = next((f['id'] for f in fs if f['name'] == SCENE_ROOT and not f['parent']), None)
     inside = set(_tree(fs, root)) if root else set()
     rows, _ = lib.q("SELECT id, folder, name, note, " + ('thumb, ' if thumbs else '') + "created FROM MyVideoAsset WHERE deleted IS NULL AND status='ready' "
                     "AND kind='image' ORDER BY created", [])
-    return [dict(id=r['id'], name=r['name'], note=r.get('note') or '', **({'thumb': r['thumb']} if thumbs else {})) for r in rows if r['folder'] in inside]
+    return [dict(id=r['id'], name=n, note=r.get('note') or '', **({'thumb': r['thumb']} if thumbs else {})) for r in rows if r['folder'] in inside
+            for n, st in [scene_name(r['name'])] if not style or st in ('', style)]
 
 
 def choices(r):
@@ -98,7 +107,7 @@ def cast_view(lib, style):
     """给页面看的角色表。"""
     r = roster(lib, style, thumbs=True)
     return dict(style=style, chars=[dict(name=k, thumb=v.get('thumb'), outfits=sorted(v['outfits'])) for k, v in r['chars'].items()],
-                scenes=scenes(lib, thumbs=True), **choices(r))
+                scenes=scenes(lib, thumbs=True, style=style), **choices(r))
 
 
 # ---------------- 新建 ----------------
@@ -114,14 +123,23 @@ def new_job(req, db, lib):
     ros = roster(lib, style)
     want = [x for x in req.get('who') or [] if x in ros['chars']]
     pick = [str(x) for x in req.get('scenes') or []][:MAX_SCENES]
+    mode = req.get('scene_mode') if req.get('scene_mode') in SCENE_MODES else 'pick' if pick else 'auto'
+    have = {s['id']: s for s in scenes(lib, style=style)}
+    if mode != 'pick':
+        pick = []
+    elif not pick:
+        raise ValueError('先点选要用的场景；想让 AI 挑就切回「自动选」')
+    if any(x not in have for x in pick):
+        raise ValueError('选的场景不在素材库「场景」里了，请刷新再选')
+    rest = [x for x in reversed(list(have)) if x not in pick][:MAX_POOL]
+    every = [dict(have[x], note=have[x]['note'][:300], loc=f'S{i + 1}') for i, x in enumerate(pick + rest)]
     if pick:
-        have = {s['id']: s for s in scenes(lib)}
-        if any(x not in have for x in pick):
-            raise ValueError('选的场景不在素材库「场景」里了，请刷新再选')
-        ros['scenes'] = [dict(have[x], loc=f'S{i + 1}') for i, x in enumerate(pick)]
+        ros['scenes'] = every[:len(pick)]
+    if rest:
+        ros['scene_pool'] = every[len(pick):]   # 没被点选的也带上：自动模式由 AI 挑；看分镜时用户可以换成其中任何一个
     dur = max(8, min(60, int(req.get('duration') or 30)))
     ratio = req.get('ratio') if req.get('ratio') in ('16:9', '9:16') else '16:9'
-    params = dict(mode='anime', style_key=style, duration=dur, ratio=ratio, who=want, roster=ros, n_images=0, sound='music', audio=False, resolution='720p', count=1, tools=[])
+    params = dict(mode='anime', scene_mode=mode, style_key=style, duration=dur, ratio=ratio, who=want, roster=ros, n_images=0, sound='music', audio=False, resolution='720p', count=1, tools=[])
     return _insert(db, 'plan_queued', story, params)
 
 
@@ -211,7 +229,7 @@ def clean(sb, ros):
     """AI 写的、页面改过的分镜都过这里：角色、衣服、场景必须真的存在；镜头数和秒数在范围内。"""
     chars = ros['chars']; out = dict(title=_t(sb.get('title'), 40), style=_t(sb.get('style'), 300), props=_t(sb.get('props'), 600),
                                      music=_t(sb.get('music'), 300), music_zh=_t(sb.get('music_zh'), 200), photos=[])
-    locs = {}; lib_scenes = {s['loc']: s for s in ros.get('scenes') or []}
+    locs = {}; lib_scenes = {s['loc']: s for s in (ros.get('scenes') or []) + (ros.get('scene_pool') or [])}
     for x in (sb.get('locs') or [])[:4]:
         k = _t(x.get('id'), 8)
         s = lib_scenes.get(k)

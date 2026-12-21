@@ -22,6 +22,7 @@ tmp = Path(tempfile.mkdtemp()); db = server.LOCAL_DB = server.LIB_DB = LocalDB('
 me = server.my_lib(); root = lib.add_folder(me, '卡通人物')['id']
 for n in ('小明_C_正面', '小明_C_校服', '小红_C_正面', '阿花_C_正面', '小明_A_正面'):
     lib._insert(me, 'image', n, root, 'ready', ext='jpg')
+SC = {n: lib._insert(me, 'image', n, lib.section(me, '场景'), 'ready', ext='jpg', note='晴天')['id'] for n in ('海边 C 手绘', '泳<b>池 C 手绘', '泳池 A 精致3D')}
 PORT = 8797
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), server.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
 shot = lambda ws, n: Path(f'/tmp/mv_anime_{n}.png').write_bytes(base64.b64decode(ws.call('Page.captureScreenshot', format='png')['data']))
@@ -43,19 +44,30 @@ p_, ws = cdp.launch(375, 812, 2)
 try:
     ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/anime.html'); cdp.wait(ws, "document.readyState==='complete'", 20)
     cdp.ev(ws, "window.alert=m=>{window.LAST=m};window.confirm=()=>true;1")
-    check('角色自动从素材库读出来', cdp.wait(ws, "document.querySelectorAll('.who').length===3", 10))
+    check('角色自动从素材库读出来', cdp.wait(ws, "document.querySelectorAll('#cast .who').length===3", 10))
     check('375px 故事页不溢出', not wide(ws)); shot(ws, '1')
     cdp.ev(ws, "$('go').click();1"); check('没写故事有提示', cdp.wait(ws, "(window.LAST||'').includes('故事')", 5))
-    cdp.ev(ws, "$('oStyle').children[1].click();1"); check('换画风，角色跟着换', cdp.wait(ws, "document.querySelectorAll('.who').length===1", 10))
-    cdp.ev(ws, "$('oStyle').children[0].click();1"); cdp.wait(ws, "document.querySelectorAll('.who').length===3", 10)
-    cdp.ev(ws, "document.querySelector('.who').click();$('story').value='阿花偷吃饼干';$('go').click();1")
-    check('提交后显示进度', cdp.wait(ws, "!$('wait').hidden&&$('c1').hidden", 10) and status() == 'plan_queued' and len(job()['who']) == 1)
+    cdp.ev(ws, "$('oStyle').children[1].click();1"); check('换画风，角色跟着换', cdp.wait(ws, "document.querySelectorAll('#cast .who').length===1", 10))
+    cdp.ev(ws, "$('oStyle').children[0].click();1"); cdp.wait(ws, "document.querySelectorAll('#cast .who').length===3", 10)
+    check('场景默认自动选，不用点', cdp.ev(ws, "$('scenes').hidden&&$('sceneHint').textContent.includes('2 个场景里挑')&&$('oScene').querySelector('.on').textContent==='自动选'"), cdp.ev(ws, "$('sceneHint').textContent"))
+    cdp.ev(ws, "$('oScene').children[1].click();$('story').value='x';window.LAST='';$('go').click();1")
+    check('我来选：列出这个画风的场景；没选就提醒', cdp.wait(ws, "(window.LAST||'').includes('先点选')", 5) and cdp.ev(ws, "!$('scenes').hidden&&document.querySelectorAll('#scenes [data-s]').length===2&&$('scenes').textContent.includes('泳<b>池')")); check('375px 选场景不溢出', not wide(ws)); shot(ws, '1b')
+    cdp.ev(ws, "document.querySelector('#scenes [data-s]').click();1"); check('点了就选上', '选了 1 个' in cdp.ev(ws, "$('sceneHint').textContent"))
+    cdp.ev(ws, "$('oScene').children[2].click();1"); check('全部新画：说清楚', '由 AI 新画' in cdp.ev(ws, "$('sceneHint').textContent") and cdp.ev(ws, "$('scenes').hidden"))
+    cdp.ev(ws, "$('oScene').children[0].click();document.querySelectorAll('.who.on').forEach(x=>x.click());1")
+    cdp.ev(ws, "document.querySelector('#cast .who').click();$('story').value='阿花偷吃饼干';$('go').click();1")
+    check('提交后显示进度', cdp.wait(ws, "!$('wait').hidden&&$('c1').hidden", 10) and status() == 'plan_queued' and len(job()['who']) == 1 and job()['scene_mode'] == 'auto' and len(job()['roster']['scene_pool']) == 2 and 'scenes' not in job()['roster'], str(job().get('who')))
 
     sb = dict(title='找<b>饼干</b>', style='暖', music_zh='轻快', music='x', props='六块饼干', cast=[dict(name='小明', outfit='校服')], locs=[dict(id='L1', name='客厅', desc='有沙发的客厅，窗在左边')], items=[dict(id='P1', name='彩<b>钻', desc='七彩'), dict(id='P2', name='盘子', desc='白色')],
               shots=[dict(sec=5, loc='L1', who=['小明'], frame='站着', action='抬头', cam='中景', line='小明：饼干呢？'), dict(sec=4, loc='L1', who=['小红', '阿花'], frame='坐着', action='摇尾巴', cam='近景', line=''),
                      dict(sec=4, loc='L1', who=[], frame='空盘', action='碎屑滚落', cam='特写', line='')])
     mac('planned', lambda p: p.update(storyboard=sb))
     check('分镜自动出来', cdp.wait(ws, "document.querySelectorAll('.shot').length===3", 15))
+    check('分镜页看得到场景、能换', cdp.ev(ws, "document.querySelectorAll('#bs [data-swap]').length===1&&$('bs').textContent.includes('AI 新画')&&document.querySelector('[data-swap]').options.length===3"))
+    p0 = cdp.ev(ws, "$('dr').textContent"); cdp.ev(ws, "const w=document.querySelector('[data-swap]');w.value=w.options[0].value;w.onchange();1")
+    check('换成素材库的：镜头跟着换、少收一张画图费、提醒改文字', cdp.ev(ws, "SB.locs.length===1&&!!SB.locs[0].asset&&SB.shots.every(s=>s.loc===SB.locs[0].id)&&$('bs').textContent.includes('记得一起改')") and cdp.ev(ws, "$('dr').textContent") != p0); check('375px 换场景不溢出', not wide(ws)); shot(ws, '2b')
+    cdp.ev(ws, "const w2=document.querySelector('[data-swap]');w2.value='new';w2.onchange();1")
+    check('换回 AI 新画：价格恢复，编号还是 L1', cdp.ev(ws, "SB.locs[0].id==='L1'&&!SB.locs[0].asset") and cdp.ev(ws, "$('dr').textContent") == p0)
     check('标题里的标签不会被执行', cdp.ev(ws, "!document.querySelector('#c2 h2 b')")); check('375px 分镜页不溢出', not wide(ws)); shot(ws, '2')
     cdp.ev(ws, "const x=document.querySelector('[data-s=\"0\"][data-k=line]');x.value='小明：谁吃的？';x.oninput();document.querySelector('[data-w=\"2\"][data-n=阿花]').click();document.querySelector('[data-del=\"1\"]').click();1")
     check('改字幕、加人、删镜头都留着', cdp.ev(ws, "SB.shots.length===2&&SB.shots[0].line==='小明：谁吃的？'&&SB.shots[1].who[0]==='阿花'"))

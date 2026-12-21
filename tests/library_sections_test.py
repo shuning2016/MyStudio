@@ -116,7 +116,7 @@ an._lib_plate(dict(id=j['id'], params=r['params']), s1, f)
 check('素材库场景直接用、不花钱', len(f['v']) == 1 and f['v'][0]['usd'] == 0 and Path(f['v'][0]['local']).is_file() and an.library.asked == s['id'], str(f))
 
 # 文案与页面
-for p, words in (('anime.html', ['id="scenes"', 'scenes:S.scenes', '存为场景', 'l=>!l.asset', '存进素材库「成品/动画」', 'MyLib.savePlate']),
+for p, words in (('anime.html', ['id="scenes"', 'S.scenes:[]', '存为场景', 'l=>!l.asset', '存进素材库「成品/动画」', 'MyLib.savePlate']),
                  ('simple.html', ["pickPhotos('角色')", "pickPhotos('场景')", "p.mode==='anime'"]),
                  ('lib.js', ['SYS_ORDER', "start:", 'savePlate', "'成品/动画' : '成品/照片视频'"])):
     t = (ROOT / p).read_text(encoding='utf-8')

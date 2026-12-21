@@ -119,4 +119,30 @@ T._redo.request(me, k2, dict(id=k2, n=0, op='redo', seg=0, mode='kling', note='�
 check('重做别的段不核这一段', len(ai.vets) == v)
 T._redo.request(me, k2, dict(id=k2, n=0, op='redo', seg=1, mode='kling', note='快一点'), 30, read_job); drain(w); t = read_job(me, k2)['tasks'][0]
 check('旧片重做这一段时也会核：矛盾的不再锁结尾', len(ai.vets) == v + 1 and t['segs'][1]['last'] is None and len(vid.full[-1]['images']) == 1, str(t['segs'][1]['takes'][-1].get('error')))
+# ---------- 2026-12-21：默认由 AI 从素材库挑场景，也能自己选 ----------
+import _library as lib, _anime                    # noqa: E402
+sec = lib.section(me, '场景'); sub_ = lib.add_folder(me, '手绘的', sec)['id']
+add = lambda n, f, note=None: lib._insert(me, 'image', n, f, 'ready', note=note, ext='jpg')['id']
+ids = {n: add(n, f, note) for n, f, note in (('泳池 C 手绘', sub_, '长泳池，晴天'), ('泳池 A 精致3D', sec, None), ('海边_C', sec, '傍晚的海边步道'), ('随便一张', sec, None))}
+check('名字里认画风', [_anime.scene_name(x) for x in ('小区大门 A 精致3D', '海边_C', '客厅', 'A')] == [('小区大门', 'A'), ('海边', 'C'), ('客厅', ''), ('A', '')])
+check('只列这个画风和没写画风的，名字去掉画风尾巴', {x['name'] for x in _anime.scenes(me, style='C')} == {'泳池', '海边', '随便一张'} and {x['id'] for x in _anime.scenes(me, style='A')} == {ids['泳池 A 精致3D'], ids['随便一张']})
+raises = T.raises; NEW = lambda **k: A(me, op='new', story='小明和阿花去玩', **k)['params']
+p = NEW(); pool = p['roster']['scene_pool']
+check('不说怎么选：默认自动，场景都交给 AI 挑', p['scene_mode'] == 'auto' and 'scenes' not in p['roster'] and [x['loc'] for x in pool] == ['S1', 'S2', 'S3'] and ids['泳池 A 精致3D'] not in [x['id'] for x in pool])
+ask = w.anime._scene_ask(p); check('写给 AI 的要求：带清单和挑选规则', all(x in ask for x in ('不用问用户', '傍晚的海边步道', '不要硬套')))
+p = NEW(scene_mode='pick', scenes=[ids['海边_C']]); r = p['roster']
+check('自己选：选的排第一，其余留着看分镜时换', r['scenes'][0]['name'] == '海边' and r['scenes'][0]['loc'] == 'S1' and [x['loc'] for x in r['scene_pool']] == ['S2', 'S3'] and '用户选好的场景' in w.anime._scene_ask(p) and '泳池' not in w.anime._scene_ask(p))
+check('说要自己选却没选、选了别的画风：都提醒', raises(lambda: NEW(scene_mode='pick'), ValueError, '先点选') and raises(lambda: NEW(scene_mode='pick', scenes=[ids['泳池 A 精致3D']]), ValueError, '不在素材库'))
+p = NEW(scene_mode='new'); check('全部新画：不给 AI 看清单，但之后还能换', w.anime._scene_ask(p) == '' and len(p['roster']['scene_pool']) == 3)
+check('以前的任务没有这些字段也能写', w.anime._scene_ask({'roster': {}}) == '')
+B2 = copy.deepcopy(BOARD); B2['locs'] = [{'id': 'S2', 'name': '乱写', 'desc': '海边'}, {'id': 'S9', 'name': '没有的编号', 'desc': '厨房'}]; B2['shots'][0]['loc'] = 'S2'; B2['shots'][1]['loc'] = 'S9'; B2['shots'][2]['loc'] = 'S2'; B2['items'] = []
+c = clean(B2, NEW()['roster']); L_ = {x['id']: x for x in c['locs']}; want = next(x for x in pool if x['loc'] == 'S2')
+check('AI 挑中的直接用素材库那张、不收画图费；编错编号的当新场景画', L_['S2']['asset'] == want['id'] and L_['S2']['name'] == want['name'] and 'asset' not in L_['S9'] and to_draw(c) == 1)
+db.q("UPDATE MyVideoJob SET status='deleted' WHERE status='plan_queued'", [])   # 上面只看参数的几条不用真写
+BOARD.update(B2); BOARD['locs'] = [B2['locs'][0]]; [s.update(loc='S2') for s in BOARD['shots']]; L.names.update({v: k for k, v in ids.items()})
+j = A(me, op='new', story='去海边', duration=13); drain(w); j = read_job(me, j['id']); n = ai.img_calls
+A(me, op='draw', id=j['id'], storyboard=j['params']['storyboard'], expect=draw_usd(4, 0)); drain(w); p = read_job(me, j['id'])['params']
+check('整条走一遍：场景图来自素材库，只画了镜头', p['plates']['S2']['v'][0]['usd'] == 0 and ai.img_calls == n + 4 and p['storyboard']['locs'][0]['asset'] == want['id'], f'{ai.img_calls - n}')
+s = lib.save_plate(me, dict(id='20261221-101010-abcdef', params=dict(style_key='A', storyboard=p['storyboard'], plates=p['plates'])), 'S2', name='新场景')
+check('存为场景时名字带上画风', s['name'] == '新场景 A 精致3D')
 print('全部通过' if ok and T.ok else '有失败'); sys.exit(0 if ok and T.ok else 1)

@@ -42,6 +42,21 @@ class Anime:
         return d
 
     # ---------- 1 写故事 ----------
+    @staticmethod
+    def _scene_ask(p):
+        """写分镜时怎么用素材库里现成的场景图。默认由 AI 按故事挑，不用用户动手。"""
+        ros = p['roster']; show = lambda xs: chr(10).join(f"- {s['loc']}：{s['name']}" + (f"（{s['note'][:200]}）" if s.get('note') else '') for s in xs)
+        if ros.get('scenes'):
+            return '用户选好的场景（素材库里现成的图，locs 的 id 照抄 S1、S2…，name 照抄，desc 写这个场景里有什么；故事发生在这些地方，只有故事明显需要别的地方才另加 L1 等）：\n' + show(ros['scenes'])
+        if p.get('scene_mode', 'auto') == 'auto' and ros.get('scene_pool'):
+            return ('素材库里现成的场景（这家人自己住的地方和附近，已经画好，优先用；你来挑，不用问用户）：\n' + show(ros['scene_pool']) + """
+挑场景的规则：
+- 逐个地点对照上面的清单：对得上就用，locs 的 id 照抄 S 编号、name 照抄，desc 写图里有什么。一条片用 1–3 个。
+- 故事没说在哪、或者只说「外面、楼下、散步、玩、遛狗、海边」，就从清单里挑最能让动作演开的，让时间和光线也合得上（傍晚的故事挑傍晚的图）。
+- 故事写明了清单里没有的地方（例如学校、客厅、森林、太空），另写 L1，不要硬套；同一条片里 S 和 L 可以混用。
+- frame 和 action 只能用那张图里真有的东西（台阶、栏杆、长椅、水池），不要凭空加大件。""")
+        return ''
+
     def write(self, job):
         p = job['params']; ros = p['roster']; n = max(3, min(15, round(p['duration'] / 4.6)))
         cast = '\n'.join(f'- {k}：可选衣服 {("、".join(c["outfits"]) or "（只有平常衣服）")}' for k, c in ros['chars'].items())
@@ -54,7 +69,7 @@ class Anime:
 {cast}
 {("只让这些角色出场：" + "、".join(p["who"])) if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
 {("角色固定特征：" + chr(10) + ros["notes"]) if ros.get("notes") else ""}
-{("用户选好的场景（素材库里现成的图，locs 的 id 照抄 S1、S2…，name 照抄，desc 写这个场景里有什么；故事发生在这些地方，只有故事明显需要别的地方才另加 L1 等）：" + chr(10) + chr(10).join(f"- {s['loc']}：{s['name']}" + (f"（{s['note'][:200]}）" if s.get('note') else "") for s in ros["scenes"])) if ros.get("scenes") else ""}
+{self._scene_ask(p)}
 
 写法：
 - 先想清楚起因、误会或升级、转折、结尾一个小反转。每个出场角色都要有自己的作用，不能只是站着。笑点要看得见，不靠台词解释。

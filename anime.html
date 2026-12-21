@@ -91,10 +91,10 @@ dialog img{width:100%;max-height:56vh;object-fit:contain;border-radius:14px;back
 
   <section class="card" id="c1">
     <h1>动画故事</h1>
-    <p class="mut">写一句故事就行。角色和衣服会自动从素材库「角色」里挑；场景可以从素材库「场景」里选，不选就由 AI 画。</p>
+    <p class="mut">写一句故事就行。角色和衣服会自动从素材库「角色」里挑；场景也会自动从素材库「场景」里挑，没有合适的才新画；想自己选也可以。</p>
     <div class="sec"><textarea id="story" rows="4" maxlength="2000" aria-label="故事" placeholder="比如：小狗偷吃了茶几上的饼干，全家人一起找凶手，每个人都要参与。"></textarea></div>
     <div class="sec"><h3>谁出场 <span class="mut" id="whoHint"></span></h3><div class="cast" id="cast"><span class="mut">正在读素材库…</span></div></div>
-    <div class="sec"><h3>在哪里 <span class="mut" id="sceneHint"></span></h3><div class="cast" id="scenes"></div></div>
+    <div class="sec"><h3>在哪里 <span class="mut" id="sceneHint"></span></h3><div class="opts" id="oScene" style="margin-bottom:10px"></div><div class="cast" id="scenes"></div></div>
     <div class="sec row" style="gap:28px;align-items:flex-start">
       <div><h3 style="margin-bottom:8px">画风</h3><div class="opts" id="oStyle"></div></div>
       <div><h3 style="margin-bottom:8px">时长</h3><div class="opts" id="oDur"></div></div>
@@ -115,7 +115,7 @@ dialog img{width:100%;max-height:56vh;object-fit:contain;border-radius:14px;back
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=v=>'$'+(+v).toFixed(2);
 const IMG=.087,BUSY=['plan_queued','planning','draw_queued','drawing','queued','claimed','running','redo_queued','redoing'];
-const S={style:'C',dur:30,ratio:'16:9',who:[],scenes:[]};let WANT='',CAST={},SCENES={},J=null,SB=null,MARK={},TOOL='muse',OPT={subs:true,voice:true,title:true,twos:false},SOUND='music',META={voices:{},sfx:[]},Q={},timer=0,seen='',busy=false;
+const S={style:'C',dur:30,ratio:'16:9',who:[],scenes:[],sceneMode:'auto'};let WANT='',CAST={},SCENES={},J=null,SB=null,MARK={},TOOL='muse',OPT={subs:true,voice:true,title:true,twos:false},SOUND='music',META={voices:{},sfx:[]},Q={},timer=0,seen='',busy=false;
 const STY={C:'手绘',A:'精致 3D'};
 async function api(path,body){let r;try{r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});}catch(e){throw new Error('网络不通，请稍后再试');}
   const d=await r.json().catch(()=>({error:'服务器返回异常（HTTP '+r.status+'）'}));
@@ -139,13 +139,15 @@ function drawCast(){const c=CAST[S.style];if(!c)return;S.who=S.who.filter(x=>c.s
   $('whoHint').textContent=S.who.length?'':'不选就由故事决定';
   $('cast').querySelectorAll('button').forEach(b=>b.onclick=()=>{const n=b.dataset.n;S.who=S.who.includes(n)?S.who.filter(x=>x!==n):[...S.who,n];drawCast();});
   const sc=SCENES[S.style]||[];S.scenes=S.scenes.filter(x=>sc.some(y=>y.id===x));
+  const pk=S.sceneMode==='pick';$('scenes').hidden=!pk;
   $('scenes').innerHTML=sc.length?sc.map(x=>`<button class="who scene ${S.scenes.includes(x.id)?'on':''}" aria-pressed="${S.scenes.includes(x.id)}" data-s="${esc(x.id)}" title="${esc(x.note||x.name)}"><i style="background-image:url('${esc(x.thumb||'')}')"></i>${esc(x.name)}</button>`).join('')
     :'<span class="mut">素材库「场景」还是空的。画分镜图以后，满意的场景点「存为场景」就会放进去，下次可以直接选；也可以在素材库里上传场景图。</span>';
-  $('sceneHint').textContent=!sc.length?'':S.scenes.length?`选了 ${S.scenes.length} 个，最多 3 个，这些场景不用再画`:'不选就由 AI 按故事画';
+  $('sceneHint').textContent=S.sceneMode==='new'?'不用素材库，每个场景都由 AI 新画':!pk?(sc.length?`AI 按故事从素材库 ${sc.length} 个场景里挑，没有合适的才新画`:'素材库还没有场景，先由 AI 新画'):S.scenes.length?`选了 ${S.scenes.length} 个，最多 3 个，这些场景不用再画`:'点选 1–3 个';
   $('scenes').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{const n=b.dataset.s;if(!S.scenes.includes(n)&&S.scenes.length>=3)return alert('最多选 3 个场景');S.scenes=S.scenes.includes(n)?S.scenes.filter(x=>x!==n):[...S.scenes,n];drawCast();});}
 async function loadCast(){if(CAST[S.style])return drawCast();try{const d=await api('/api/anime?style='+S.style);CAST[S.style]=d.chars;SCENES[S.style]=d.scenes||[];META={voices:d.voices||{},sfx:d.sfx||[]};drawCast();}catch(e){$('cast').innerHTML=`<span class="mut">${esc(e.message)}</span>`;}}
 $('go').onclick=()=>doit(async()=>{if(!$('story').value.trim()){alert('先写一句故事');$('story').focus();return;}
-  const j=await api('/api/anime',{op:'new',story:$('story').value,style:S.style,who:S.who,scenes:S.scenes,duration:S.dur,ratio:S.ratio});seen='';show(j);$('wait').scrollIntoView({behavior:'smooth',block:'center'});});
+  if(S.sceneMode==='pick'&&!S.scenes.length){alert('先点选要用的场景；想让 AI 挑就切回「自动选」');return;}
+  const j=await api('/api/anime',{op:'new',story:$('story').value,style:S.style,who:S.who,scene_mode:S.sceneMode,scenes:S.sceneMode==='pick'?S.scenes:[],duration:S.dur,ratio:S.ratio});seen='';show(j);$('wait').scrollIntoView({behavior:'smooth',block:'center'});});
 
 /* ---------- 总调度 ---------- */
 const stage=j=>!j?1:['plan_queued','planning','plan_failed','planned'].includes(j.status)?2:['draw_queued','drawing','drawn'].includes(j.status)?3:4;
@@ -167,15 +169,32 @@ function waitCard(j){const w=$('wait');const msg={plan_queued:'排队中，马�
   w.hidden=!msg;if(msg)w.innerHTML=`<p><span class="spin"></span>${msg}</p><p class="mut" style="margin-top:6px">${esc(j.prompt.slice(0,80))}</p>`;}
 
 /* ---------- ② 分镜 ---------- */
-function board(j){const c=$('c2');if(!j||j.status!=='planned'){c.hidden=true;return;}SB=structuredClone(j.params.storyboard);c.hidden=false;drawBoard();}
-const need=()=>SB.shots.length+SB.locs.filter(l=>!l.asset).length+(SB.items||[]).length+SB.shots.filter(s=>(s.end||'').trim()).length;
+function board(j){const c=$('c2');if(!j||j.status!=='planned'){c.hidden=true;return;}SB=structuredClone(j.params.storyboard);SWAPPED=false;c.hidden=false;drawBoard();
+  const st=j.params.style_key;if(!SCENES[st]&&SB.locs.some(l=>l.asset))api('/api/anime?style='+st).then(d=>{CAST[st]=d.chars;SCENES[st]=d.scenes||[];if(SB&&J.id===j.id&&$('bs'))drawScenes();}).catch(()=>{});}
+const libScenes=()=>{const r=J.params.roster;return [...(r.scenes||[]),...(r.scene_pool||[])];};
+const sceneThumb=id=>(SCENES[J.params.style_key]||[]).find(x=>x.id===id)?.thumb||'';
+function swapLoc(i,v){ // 换场景：用到它的镜头一起换过去；换成的场景分镜里已经有了就并在一起
+  const old=SB.locs[i];let l;
+  if(v==='new'){let n=1;while(SB.locs.some(x=>x.id==='L'+n))n++;l={id:'L'+n,name:old.name,desc:old.desc};}
+  else{const s=libScenes().find(x=>x.loc===v);if(!s||s.loc===old.id)return;l={id:s.loc,name:s.name,desc:s.note||s.name,asset:s.id};}
+  SB.shots.forEach(s=>{if(s.loc===old.id)s.loc=l.id;});
+  if(SB.locs.some(x=>x.id===l.id))SB.locs.splice(i,1);else SB.locs[i]=l;
+  SWAPPED=true;drawBoard();}
+let SWAPPED=false;
+function scenesHtml(){const ls=libScenes(),row=(l,i)=>{const n=SB.shots.map((s,k)=>s.loc===l.id?k+1:0).filter(Boolean),t=l.asset&&sceneThumb(l.asset);
+    return `<div class="row" style="gap:12px;align-items:center;margin-top:8px;flex-wrap:nowrap"><i aria-hidden="true" style="flex:none;width:112px;height:63px;border-radius:12px;border:2px solid var(--line);background:var(--g1) center/cover no-repeat;${t?`background-image:url('${esc(t)}')`:''}"></i><div style="min-width:0;flex:1"><b>${esc(l.name)}</b> <span class="mut">第 ${n.join('、')} 镜 · ${l.asset?'素材库，不用画':'AI 新画'}</span>${ls.length?`<select data-swap="${i}" aria-label="换掉场景：${esc(l.name)}" style="margin-top:4px">${ls.map(s=>`<option value="${esc(s.loc)}" ${s.loc===l.id?'selected':''}>${esc(s.name)}</option>`).join('')}<option value="new" ${l.asset?'':'selected'}>AI 新画一个</option></select>`:''}</div></div>`;};
+  return `<div class="sec" id="bs"><h3>场景${!SWAPPED&&J.params.scene_mode==='auto'&&SB.locs.some(l=>l.asset)?' <span class="mut">AI 从素材库挑的，可以换</span>':''}</h3>${SB.locs.map((l,i)=>SB.shots.some(s=>s.loc===l.id)?row(l,i):'').join('')}${SWAPPED?'<div class="note">场景换了。下面各镜「开始的画面」里如果写到旧场景的东西（比如栏杆、泳池），记得一起改。</div>':''}</div>`;}
+const need=()=>SB.shots.length+SB.locs.filter(l=>!l.asset&&SB.shots.some(s=>s.loc===l.id)).length+(SB.items||[]).length+SB.shots.filter(s=>(s.end||'').trim()).length;
+const swapBind=()=>document.querySelectorAll('#bs [data-swap]').forEach(x=>x.onchange=()=>swapLoc(+x.dataset.swap,x.value));
+const drawScenes=()=>{$('bs').outerHTML=scenesHtml();swapBind();};   // 只补缩略图，不动正在输入的框
 function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),tot=SB.shots.reduce((a,s)=>a+ +s.sec,0);
   const wear=n=>SB.cast.find(x=>x.name===n)?.outfit||'';const used=all.filter(n=>SB.shots.some(s=>s.who.includes(n)));
   c.innerHTML=`<div class="row sb"><h2>${esc(SB.title||'分镜')}</h2><span class="mut">${SB.shots.length} 镜 · 约 ${tot} 秒</span></div>
   ${J.error?`<div class="note bad">${esc(J.error)}</div>`:''}${(SB.warns||[]).length?`<div class="note">可以再看看：${esc(SB.warns.join('；'))}</div>`:''}
   <div class="sec"><h3>角色和衣服</h3><div class="row">${used.map(n=>`<label class="pill" style="gap:6px">${esc(n)}${Object.keys(R[n].outfits).length?`<select data-wear="${esc(n)}" aria-label="${esc(n)}的衣服" style="width:auto;border:0;padding:4px;font-size:14px"><option value="">平常衣服</option>${Object.keys(R[n].outfits).map(o=>`<option ${o===wear(n)?'selected':''}>${esc(o)}</option>`).join('')}</select>`:''}</label>`).join('')}</div></div>
+  ${scenesHtml()}
   <details class="sec" id="bv"><summary style="cursor:pointer;font-weight:700">角色的声音</summary>${voicesHtml(SB)}</details>
-  <details class="sec"><summary style="cursor:pointer;font-weight:700">场景、道具和配乐</summary>${SB.locs.map((l,i)=>`<label class="mut">场景：${esc(l.name)}${l.asset?'（用素材库里的图，不用画）':''}<textarea data-loc="${i}" rows="3">${esc(l.desc)}</textarea></label>`).join('')}
+  <details class="sec"><summary style="cursor:pointer;font-weight:700">场景说明、道具和配乐</summary>${SB.locs.map((l,i)=>`<label class="mut">场景：${esc(l.name)}${l.asset?'（用素材库里的图，不用画）':''}<textarea data-loc="${i}" rows="3">${esc(l.desc)}</textarea></label>`).join('')}
     ${(SB.items||[]).map((x,i)=>`<label class="mut">关键道具：${esc(x.name)}（先画一张定稿图，每一镜照着画）<textarea data-item="${i}" rows="2">${esc(x.desc)}</textarea></label><button class="link" data-noitem="${i}">${esc(x.name)}不用画定稿图</button>`).join('')}
     <label class="mut">道具<textarea data-f="props" rows="2">${esc(SB.props)}</textarea></label><label class="mut">色调和光线<textarea data-f="style" rows="2">${esc(SB.style)}</textarea></label><p class="mut">配乐：${esc(SB.music_zh)}</p></details>
   ${SB.shots.map((s,i)=>`<div class="shot"><div class="hd"><span class="num">第 ${i+1} 镜</span><select data-sec="${i}" aria-label="秒数">${[4,5,6,7,8,9,10].map(v=>`<option value="${v}" ${v===+s.sec?'selected':''}>${v} 秒</option>`).join('')}</select>
@@ -196,6 +215,7 @@ function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),
   q('[data-w]').forEach(x=>x.onclick=()=>{const s=SB.shots[x.dataset.w],n=x.dataset.n;s.who=s.who.includes(n)?s.who.filter(y=>y!==n):[...s.who,n];delete s.end_who;drawBoard();});
   q('[data-up]').forEach(x=>x.onclick=()=>{const i=+x.dataset.up;[SB.shots[i-1],SB.shots[i]]=[SB.shots[i],SB.shots[i-1]];drawBoard();});
   q('[data-del]').forEach(x=>x.onclick=()=>{if(confirm(`删掉第 ${+x.dataset.del+1} 镜？`)){SB.shots.splice(+x.dataset.del,1);drawBoard();}});
+  swapBind();
   $('rw').onclick=()=>doit(async()=>show(await act('replan',{note:$('rn').value})));
   $('dr').onclick=()=>doit(async()=>{show(await act('draw',{storyboard:SB}));scrollTo({top:0,behavior:'smooth'});});}
 
@@ -278,7 +298,7 @@ async function hist(){try{const js=(await api('/api/jobs')).filter(j=>j.params.m
   $('hl').querySelectorAll('[data-j]').forEach(b=>b.onclick=()=>{J=null;seen='';MARK={};watch(b.dataset.j);scrollTo({top:0});});
   $('hl').querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{if(!confirm('从列表里删掉这个动画？'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.rm});hist();}catch(e){alert(e.message);}});}catch(e){}}
 
-opts('oStyle',Object.entries(STY),'style',()=>{$('cast').innerHTML='<span class="mut">正在读素材库…</span>';loadCast();});opts('oDur',[[15,'15 秒'],[30,'30 秒'],[45,'45 秒'],[60,'60 秒']],'dur');opts('oRatio',[['16:9','横屏'],['9:16','竖屏']],'ratio');
+opts('oScene',[['auto','自动选'],['pick','我来选'],['new','全部新画']],'sceneMode',drawCast);opts('oStyle',Object.entries(STY),'style',()=>{$('cast').innerHTML='<span class="mut">正在读素材库…</span>';loadCast();});opts('oDur',[[15,'15 秒'],[30,'30 秒'],[45,'45 秒'],[60,'60 秒']],'dur');opts('oRatio',[['16:9','横屏'],['9:16','竖屏']],'ratio');
 health();loadCast().then(()=>{const m=location.hash.match(/^#job=([0-9a-f-]{20,30})$/);if(m)watch(m[1]);else show(null);hist();});
 </script>
 </body>

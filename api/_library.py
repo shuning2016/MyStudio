@@ -319,7 +319,10 @@ def save_plate(db, job, loc, name=None, folder=None, where='relay'):
     if not v:
         raise LookupError('这个场景还没画好')
     l = next((x for x in (p.get('storyboard') or {}).get('locs') or [] if x.get('id') == loc), {})
-    return _insert(db, 'image', _name((name or l.get('name') or '场景')[:80]), _folder(db, folder or section(db, '场景')), 'pending', ext='jpg',
+    tag = {'C': ' C 手绘', 'A': ' A 精致3D'}.get(p.get('style_key'), ''); base = str(name or l.get('name') or '场景').strip()
+    if tag and not re.search(r'[ _][AC](?:[ _](?:精致 ?3D|手绘))?$', base):   # 名字里写上画风，自动选场景时才不会把手绘用进 3D
+        base = base[:80 - len(tag)] + tag
+    return _insert(db, 'image', _name(base[:80]), _folder(db, folder or section(db, '场景')), 'pending', ext='jpg',
                    note=_note(l.get('desc')), source=f'动画 {job["id"]} · 场景 {loc}', todo={'op': 'plate', 'job': job['id'], 'loc': str(loc), 'where': where})
 
 
