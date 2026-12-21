@@ -82,6 +82,8 @@ def muse_note(db):
     if not v['waiting']:
         return ''
     seen = v['seen_s']
+    if v.get('quota_back'):
+        return f'有 {v["waiting"]} 段在等 Muse 额度恢复，大约 {time.strftime("%H:%M", time.localtime(v["quota_back"]))} 后自动继续'
     if seen is not None and seen < 1800:
         return f'有 {v["waiting"]} 段在等 Muse 账号来取，它下次定时检查时会做'
     return (f'有 {v["waiting"]} 段在等 Muse 账号来取，但 Muse ' + ('还从没来过' if seen is None else f'已经 {round(seen / 60)} 分钟没来过')

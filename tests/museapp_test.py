@@ -73,14 +73,53 @@ rid3, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=4, ratio='
 M.next_job(db, r2)
 j = M.next_job(db, r2, now=time.time() + M.RECLAIM_S + 60)['job']
 check('取走两小时没交：放回去重新给', j and j['id'] == rid3)
-for k in range(M.MAX_TRIES):
+for k in range(6):
     M.next_job(db, r2, now=time.time() + (k + 2) * (M.RECLAIM_S + 60))
-r = br.check('b', 't', 'museapp', rid3)
-check(f'取走 {M.MAX_TRIES} 次都没交：失败，不再死循环', r['status'] == 'failed', r)
+check('取走几次都没交：也不判失败，一直排着', br.check('b', 't', 'museapp', rid3)['status'] == 'running')
 rid4, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=4, ratio='1:1'), 'P', '1:1', [])
-with mock.patch('_museapp.time.time', return_value=time.time() + M.WAIT_S + 10):
+with mock.patch('_museapp.time.time', return_value=time.time() + 30 * 86400):
     r = br.check('b', 't', 'museapp', rid4)
-check('两天没人来：失败并提醒去看定时任务', r['status'] == 'failed' and '定时任务' in r['error'], r)
+check('等多久都不判失败（Shuning：不许卡住、不许切别的模型）', r['status'] == 'running', r)
+# 额度用完：放回去，到点再给
+db.q("UPDATE MyVideoMuse SET status='done' WHERE id IN (?,?)", [rid3, rid4])
+rid5, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=4, ratio='1:1'), 'P', '1:1', [])
+j = M.next_job(db, r2)['job']; out = M.finish(db, dict(op='fail', id=rid5, kind='limit', retry_after_seconds=7200, error='Daily video limit reached'))
+check('额度用完：不算失败，记下恢复时间', out['status'] == 'waiting' and br.check('b', 't', 'museapp', rid5)['status'] == 'running')
+nx = M.next_job(db, r2)
+check('恢复之前不再给它，并告诉它多久后恢复', nx['job'] is None and '120 minutes' in nx['note'], nx)
+check('页面提示：在等额度、几点恢复', '额度恢复' in __import__('_mvqueue').muse_note(db), __import__('_mvqueue').muse_note(db))
+check('到点后重新给', M.next_job(db, r2, now=time.time() + 7300)['job']['id'] == rid5)
+# 回传方式 2：分块
+class R2P(FakeR2):
+    host = 'h'; store = {}
+put = lambda r2, key, data, ct: R2P.store.__setitem__(key, data)
+with mock.patch('_museapp.put_key', put):
+    M.put_part(db, R2P(), rid5, 1, b'AAA'); M.put_part(db, R2P(), rid5, 2, b'BBB')
+    for bad in ((0, b'x'), (1, b''), (1, b'x' * (M.PART_MAX + 1))):
+        try:
+            M.put_part(db, R2P(), rid5, *bad); check('坏分块拒绝', False)
+        except ValueError:
+            check(f'坏分块拒绝 n={bad[0]} {len(bad[1])} 字节', True)
+with mock.patch('_museapp._exists', lambda r2, key: key in R2P.store):
+    try:
+        M.finish(db, dict(op='done', id=rid5, parts=3), R2P()); check('少一块就说做完：拒绝', False)
+    except ValueError:
+        check('少一块就说做完：拒绝', True)
+    M.finish(db, dict(op='done', id=rid5, parts=2), R2P())
+get = lambda u, timeout=None: types.SimpleNamespace(content=R2P.store[u.split('pub.example/')[1]])
+with mock.patch('requests.get', get):
+    r = br.check('b', 't', 'museapp', rid5)
+check('分块交回：按顺序拼成一个文件再给 Mac', r['status'] == 'done' and list(r2.files.values())[-1] == b'AAABBB', r)
+# 回传方式 3：存到 Mac 文件夹
+inbox = tempfile.mkdtemp()
+with mock.patch('_museapp.INBOX', inbox):
+    rid6, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=4, ratio='1:1'), 'P', '1:1', [])
+    j = M.next_job(db, r2)['job']; M.finish(db, dict(op='done', id=rid6, saved_to_mac=True), r2)
+    check('说存到 Mac 了、文件还没到：接着等', br.check('b', 't', 'museapp', rid6)['status'] == 'running')
+    f = Path(inbox) / f'{rid6}.mp4'; f.write_bytes(b'V' * 5000); os.utime(f, (time.time() - 10, time.time() - 10))
+    r = br.check('b', 't', 'museapp', rid6)
+check('文件到了：传上去当作交回，原文件标记已取', r['status'] == 'done' and (Path(inbox) / f'{rid6}.mp4.taken').exists(), r)
+rid4 = rid5
 for bad in (dict(op='done', id='x; DROP'), dict(op='done', id=rid4, video_url='http://insecure'), dict(op='nope', id=rid4)):
     try:
         M.finish(db, bad); check(f'坏请求拒绝 {bad}', False)

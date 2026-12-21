@@ -47,8 +47,8 @@ def scout_pick(t, photos=()):
     rest = float(t.get('usd_est') or 0) * (1 - float(pick['duration']) / total)
     return pick['i'] if rest >= SCOUT_MIN_REST_USD else None
 def seg_timeout(tool):
-    """一段最多等多久：Muse 账号要等它定时来取（交接记录两天到期，这里多留 2 小时让它先报原因）。"""
-    return 50 * 3600 if tool == 'museapp' else SEG_TIMEOUT_S
+    """一段最多等多久：Muse 账号的段不设上限（30 天只是防止永远卡在列表里）。"""
+    return 30 * 86400 if tool == 'museapp' else SEG_TIMEOUT_S   # Muse 账号：一直等（额度用完会等到恢复），不判超时
 
 
 ERROR_TIMEOUT_S = 24 * 3600   # 查询/下载一直出错（断网、Compass 余额不足）时最多等这么久：视频已付费，不轻易放弃

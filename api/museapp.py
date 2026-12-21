@@ -36,6 +36,11 @@ class handler(BaseHTTPRequestHandler):
             return
         from _mvqueue import turso_from_env, store_from_env
         try:
+            if self.headers.get('Content-Type', '').startswith('application/octet-stream'):   # 分块交回成片
+                q = parse_qs(urlparse(self.path).query); n = int(self.headers.get('Content-Length') or 0)
+                if n > M.PART_MAX:
+                    return send(self, 413, {'error': 'each piece must be at most 3 MB'})
+                return send(self, 200, M.put_part(turso_from_env(), store_from_env(), q.get('id', [''])[0], q.get('n', [''])[0], self.rfile.read(n)))
             send(self, 200, M.finish(turso_from_env(), body(self, 64 * 1024), store_from_env()))
         except LookupError as e:
             send(self, 404, {'error': str(e)})
