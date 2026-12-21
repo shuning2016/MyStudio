@@ -163,9 +163,13 @@ def muse_watch():
         save_mail_cfg(RELAY_DB, _ENV.get('MUSE_MAIL', ''))
     except Exception as e:
         print('Muse 收件地址没写进库：', type(e).__name__, flush=True)
+    from musewake import Waker   # 叫醒邮件自动发（只发给 Muse Mail；Shuning 12-22 定）
+    waker = Waker(RELAY_DB, _ENV, log=lambda *a: print(time.strftime('%H:%M:%S'), '[Muse]', *a, flush=True))
+    print('Muse 叫醒邮件：' + ('自动发' if waker.on else '没配发信（MUSE_SENDER / MUSE_SENDER_PASSWORD），只能在页面上手动发'), flush=True)
     while True:
         try:
             MUSE.watch()
+            waker.tick()
             from _mvqueue import muse_note, muse_wake
             MUSE_SEEN.update(note=muse_note(RELAY_DB), wake=muse_wake(RELAY_DB))
         except Exception as e:

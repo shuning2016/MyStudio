@@ -585,7 +585,7 @@ def wake_link(db, rid=None):
 def queue_view(db, now=None):
     """给页面看：几段在等、在做，Muse 上次来是什么时候，额度几点恢复，是不是该再叫醒。"""
     now = now or time.time()
-    sql = f"SELECT id, status, created, not_before, claimed, beat FROM {TABLE} WHERE status IN ('waiting','working') ORDER BY created"
+    sql = f"SELECT id, status, created, not_before, claimed, beat, events FROM {TABLE} WHERE status IN ('waiting','working') ORDER BY created"
     try:
         rows, _ = db.q(sql, [])
     except Exception:   # 表还没建或缺新列：补上再查
@@ -603,5 +603,6 @@ def queue_view(db, now=None):
     no_reply = (any(now - since(r) >= NO_REPLY_S and (seen_at is None or seen_at < since(r) or now - seen_at >= NO_REPLY_S) for r in ready)
                 or any(now - float(r.get('beat') or r['claimed']) >= NO_REPLY_S for r in working))
     first = (due or ready or waiting or working or [None])[0]
-    return dict(waiting=len(waiting), working=len(working), ready=len(ready), seen_s=None if age is None else round(age),
+    wakes = [e['t'] for r in rows for e in _j(r.get('events'), []) if e.get('what') == 'wake_sent']
+    return dict(last_wake=max(wakes) if wakes else None, waiting=len(waiting), working=len(working), ready=len(ready), seen_s=None if age is None else round(age),
                 quota_back=min(later) if later else None, wake_due=wake_due, no_reply=no_reply, first=first['id'] if first else None)

@@ -99,6 +99,10 @@ def muse_note(db):
     if not (v['waiting'] or v['working']):
         return ''
     seen = v['seen_s']
+    lw = v.get('last_wake')
+    sent = f'（{_sg_hm(lw)} 已发叫醒邮件）' if lw and time.time() - lw < 1800 else ''
+    if sent and (v.get('wake_due') or v.get('no_reply') or (v['waiting'] and not v['working'] and not v.get('quota_back'))):
+        return f'有 {v["waiting"] + v["working"]} 段在等 Muse 来取{sent}'
     if v.get('wake_due'):
         return '等 Muse 额度的那段，额度已经恢复：Muse 的定时任务在额度用完时会跳过，请发一封叫醒邮件让它接着做'
     if v.get('quota_back') and not v.get('ready'):
