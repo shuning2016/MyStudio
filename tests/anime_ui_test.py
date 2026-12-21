@@ -81,7 +81,7 @@ try:
     def half(p): p['plates']['P1'].update(v=[v()], status='done'); p['plates']['L1'].update(v=[v()], status='done'); p['frames'][0].update(v=[v()], status='done'); p['frames'][1]['status'] = 'drawing'
     mac('drawing', half); check('画一张出来一张', cdp.wait(ws, "$('c3').textContent.includes('已画好 1/2')", 15)); shot(ws, '3')
     def full(p): p['frames'][1].update(v=[dict(v(), problems=['阿花画小了']), v()], pick=1, status='done')
-    mac('drawn', full); check('画完后报价四个模型', cdp.wait(ws, "[...document.querySelectorAll('.tool')].filter(x=>x.textContent.includes('$')).length===4&&!$('mk').disabled", 15), cdp.ev(ws, "$('c3')?.innerText.slice(-200)"))
+    mac('drawn', full); check('画完后报价五个模型（含自己的 Muse 账号）', cdp.wait(ws, "[...document.querySelectorAll('.tool')].filter(x=>x.textContent.includes('$')).length===5&&!$('mk').disabled", 15), cdp.ev(ws, "$('c3')?.innerText.slice(-200)"))
     check('375px 画面页不溢出', not wide(ws)); shot(ws, '4')
     cdp.ev(ws, "document.querySelector('#c3 [data-open=P1]').click();1"); cdp.wait(ws, "$('dl').open", 5)
     check('道具定稿图能点开、能重画，没有「存为场景」', cdp.ev(ws, "$('dl').querySelector('h2').textContent==='彩<b>钻'&&!$('dl').querySelector('[data-plate]')&&!!$('dl').querySelector('[data-mark]')")); cdp.ev(ws, "$('dl').close();1")

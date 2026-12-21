@@ -10,7 +10,7 @@ from _core import TOOLS, locks_end, per_second_usd, review_usd, MUSIC_USD, ENHAN
 
 REDO_PROMPT_USD = 0.28   # Opus 5.5 按问题改一段提示词（看抽帧、判断原因、出补丁，含可能的一次返工）
 MAX_TAKES = 6
-PROMPT_MAX = {'kling': 2500, 'veo': 4800, 'seedance': 7500, 'muse': 7500}   # 用户改提示词时的字符上限（要大于 skillbook.BUDGET + REVISE_SLACK）
+PROMPT_MAX = {'kling': 2500, 'veo': 4800, 'seedance': 7500, 'muse': 7500, 'museapp': 7500}   # 用户改提示词时的字符上限（要大于 skillbook.BUDGET + REVISE_SLACK）
 DRAFT_DAYS = 14          # Seedance 草稿编号的有效期
 BUSY = ('queued', 'submitting', 'running')
 MODES = {   # 2026-12-18 调研结论：有家人用可灵；没有真人用 Veo / Seedance；只改几秒只有 Seedance 能做
@@ -18,6 +18,7 @@ MODES = {   # 2026-12-18 调研结论：有家人用可灵；没有真人用 Veo
     'veo': dict(name='Veo 3.1', tool='veo', edit=False, tip='风景、空镜、插画；每段只能 4 / 6 / 8 秒'),
     'seedance': dict(name='Seedance 2.5', tool='seedance', edit=False, tip='没有真人的画面；有清晰真人脸会被拒（不扣费）'),
     'muse': dict(name='Muse Video 2', tool='muse', edit=False, tip='最便宜，适合多试几版；只有 720p，锁不住这一段的结尾画面'),
+    'museapp': dict(name='Muse 我的账号', tool='museapp', edit=False, tip='用自己 Muse 账号的额度，不花钱；要等 Muse 定时来取，比较慢；只有 720p'),
     'seedance_edit': dict(name='Seedance 2.5 只改几秒（试验）', tool='seedance', edit=True,
                           tip='只改这一段里指定的几秒，其余画面保留；没有真人才能用；原片秒数也计费'),
 }
@@ -126,7 +127,7 @@ def quote(job, req, max_usd, prompts=True):
         notes.append('Veo 只有横竖两种比例，和原片比例不同时会补边')
     if not locks_end(tool) and any(i + 1 < len(t['segs']) or s.get('last') is not None for i, s in segs):
         notes.append(f'{TOOLS[tool]["name"]} 不能指定结尾画面，和后一段的接缝可能会跳一下')
-    if tool == 'muse' and t.get('resolution') in ('1080p', '4k'):
+    if tool in ('muse', 'museapp') and t.get('resolution') in ('1080p', '4k'):
         notes.append('Muse 只有 720p，会比原片糊' + ('；重做第 1 段时，整条成片都会变成 720p' if segs[0][0] == 0 else ''))
     total = sum(durs.get(i, seg_len(x)) for i, x in enumerate(t['segs']))
     music = MUSIC_USD if t.get('music') == 'ok' and not t.get('music_file') else 0

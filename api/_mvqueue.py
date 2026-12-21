@@ -1,5 +1,5 @@
 """任务队列（方案 B2）：手机提交 → Vercel 写队列 → Mac 取任务交给 Compass → 结果写回。
-- 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（素材库另有 MyVideoFolder / MyVideoAsset，登录另有 MyVideoLogin / MyVideoLoginLog；只碰这六张表，全部参数化）。
+- 队列与状态：Turso 表 MyVideoJob / MyVideoWorker（素材库另有 MyVideoFolder / MyVideoAsset，登录另有 MyVideoLogin / MyVideoLoginLog；Muse 账号交接另有 MyVideoMuse；只碰这七张表，全部参数化）。
 - 云端文件一律放 Cloudflare R2 的 mystudio 桶（不放 Vercel）。随机文件名的公开链接，目录：
     out/<任务号>/…   成片、分镜图（长期保留）
     lib/<用户>/…     素材库原件（长期保留，链接带密钥派生的指纹，猜不到）
@@ -8,13 +8,13 @@
 import json, os, re, time
 import requests
 
-TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset', 'MyVideoLogin', 'MyVideoLoginLog')
+TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset', 'MyVideoLogin', 'MyVideoLoginLog', 'MyVideoMuse')
 BLOB_API = 'https://vercel.com/api/blob'
 
 
 # ---------------- Turso（HTTP pipeline） ----------------
 def check_tables(sql):
-    """只允许访问 MyVideo 开头的六张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
+    """只允许访问 MyVideo 开头的这几张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
     names = [n for n in re.findall(r'\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)', sql, re.I)
              if n.upper() not in ('SET', 'SELECT')]
     if not names or any(n not in TABLES for n in names):
@@ -67,6 +67,28 @@ def worker_age(db):
 
 
 def worker_note(db):
+    """页面顶部提示：Mac / 网络 / AI 账号的问题，再加上 Muse 账号有没有来取任务。"""
+    a, b = _mac_note(db), muse_note(db)
+    return '；'.join(x for x in (a, b) if x)
+
+
+def muse_note(db):
+    """有段在等自己的 Muse 账号来取、但它半小时以上没来过：提醒去看 Muse 里的定时任务。"""
+    try:
+        from _museapp import queue_view
+        v = queue_view(db)
+    except Exception:
+        return ''
+    if not v['waiting']:
+        return ''
+    seen = v['seen_s']
+    if seen is not None and seen < 1800:
+        return f'有 {v["waiting"]} 段在等 Muse 账号来取，它下次定时检查时会做'
+    return (f'有 {v["waiting"]} 段在等 Muse 账号来取，但 Muse ' + ('还从没来过' if seen is None else f'已经 {round(seen / 60)} 分钟没来过')
+            + '：打开 Muse，看看连接器和定时任务还在不在，或者直接跟它说「去 MyStudio 取视频任务」')
+
+
+def _mac_note(db):
     """现在不能正常生成的原因（给页面顶部提示用），一切正常返回 ''。分清三种：程序没开、没连公司网络、AI 账号用不了。"""
     age = worker_age(db)
     if age is None or age >= 90:

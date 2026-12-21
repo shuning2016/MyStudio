@@ -21,7 +21,11 @@ TOOLS = {
     'muse': dict(name='Muse Video 2', model='meta/muse-video-2/image-to-video', text_model='meta/muse-video-2/text-to-video',
                  res=['720p'], dur=(4, 30), ratios='all', last=False, ambient=True,
                  note='只有 720p；只能锁住每段开头，同一处连拍的照片合成一个连续镜头，换地方才切换'),
+    # Shuning 自己的 Muse 账号（2026-12-21）：不经过 Compass，Muse 定时来取任务、用账号的每周额度生成（见 _museapp.py）
+    'museapp': dict(name='Muse 我的账号', model=None, res=['720p'], dur=(4, 30), ratios='all', last=False, ambient=True, account=True,
+                    note='用自己 Muse 账号的每周额度生成，不花 Compass 的钱；要等 Muse 定时来取（约 15 分钟一次），比别的慢'),
 }
+MUSE_LIKE = ('muse', 'museapp')   # 同一个模型（Muse Video 2）：提示词写法、画幅、720p 都一样
 MUSE_FULL_PRICE_AT = 1798732800   # 五折到 2027-01-01（新加坡时间 0 点起按原价报）（fal 页面），之后恢复原价
 RATIO_VAL = {'adaptive': None, '9:16': 9 / 16, '3:4': 3 / 4, '1:1': 1, '4:3': 4 / 3, '16:9': 16 / 9, '21:9': 21 / 9}
 RESOLUTIONS = ('480p', '720p', '1080p', '4k')   # 480p = 试片：只有 Seedance 有这一档（草稿模式，之后能用同一草稿出高清）
@@ -200,6 +204,8 @@ def per_second_usd(tool, res, audio=True):
         if audio:
             return 0.60 if res == '4k' else 0.40   # 4k、1080p 实测
         return 0.40 if res == '4k' else 0.20       # 无声按公开价（约一半）
+    if tool == 'museapp':    # 用 Muse 账号的每周额度，不花钱
+        return 0.0
     if tool == 'muse':       # 2026-12-17 实际账单 10 秒 $0.40（五折）；声音不另收费
         return 0.04 if time.time() < MUSE_FULL_PRICE_AT else 0.08
     raise ValueError(tool)
@@ -224,7 +230,7 @@ def plan(req):
             raise ValueError('清晰度只能是 480p / 720p / 1080p / 4k')
         if cap['res'] is None:
             res_eff = '模型默认'; notes.append('分辨率由可灵决定' + ('，480p 试片不会更便宜' if res == '480p' else ''))
-        elif t == 'muse':
+        elif t in MUSE_LIKE:
             res_eff = '720p'
             if res != '720p':
                 notes.append('Muse 只有 720p' + ('，比 480p 试片还便宜' if res == '480p' else '，想更清晰可以出片后再放大'))
@@ -260,13 +266,13 @@ def plan(req):
             ratio_eff = ratio
         fixed = None
         same = len(segs) == 1 and len({round(x['w'] / x['h'], 2) for x in photos if x.get('w') and x.get('h')}) == 1   # 一段、照片画幅都一样：不用裁
-        if ratio == 'adaptive' and n_img and (t in ('veo', 'muse') or (n_img > 1 and not same)):   # 首尾帧要裁成同一种画幅：选一种不切掉人的
+        if ratio == 'adaptive' and n_img and (t in ('veo',) + MUSE_LIKE or (n_img > 1 and not same)):   # 首尾帧要裁成同一种画幅：选一种不切掉人的
             fixed, why = _framing.choose(photos, cap['ratios'] if t == 'veo' else None)
             if fixed:
                 ratio_eff = fixed
             if why:
                 notes.append(why)
-        if t == 'muse' and not n_img and ratio == 'adaptive':
+        if t in MUSE_LIKE and not n_img and ratio == 'adaptive':
             ratio_eff = '16:9'
         cut = _framing.cuts(photos, ratio_eff)
         if cut:
@@ -275,6 +281,8 @@ def plan(req):
                                                      '，没有一种比例能全部留住，建议换一张人站得更紧凑的照片'))
         if n_img == 0 and t == 'kling':
             notes.append('可灵需要至少 1 张照片')
+        if t == 'museapp':
+            notes.append('不花 Compass 的钱，用你 Muse 账号的每周额度；Muse 定时来取任务，每段要等十几分钟到几小时')
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res_eff if cap['res'] else '1080p', audio) * dur, 2)

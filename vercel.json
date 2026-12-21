@@ -83,6 +83,9 @@
     },
     "api/anime.py": {
       "maxDuration": 30
+    },
+    "api/museapp.py": {
+      "maxDuration": 15
     }
   },
   "regions": [

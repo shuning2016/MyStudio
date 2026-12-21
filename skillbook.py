@@ -28,13 +28,16 @@ PEOPLE_WORDS = r'我们|我和|家人|全家|孩子|女儿|儿子|爸|妈|爷|�
 CHAR_WORDS = r'菩萨|佛|罗汉|观音|神仙|仙女|仙子|天使|神像|人物|人像|僧|卡通|动漫|玩偶|小猫|小狗|bodhisattva|buddha|figure|character|person|people|deity|angel|monk|cartoon'
 
 FOV_STEPS = {180, 107, 84, 63, 47, 29, 18, 12, 8}
-BUDGET = {'kling': 2200, 'veo': 3500, 'seedance': 6000, 'muse': 6000}   # 字符上限（可灵接口约 2500 字；Veo/Seedance 留余量），待实测校准
+BUDGET = {'kling': 2200, 'veo': 3500, 'seedance': 6000, 'muse': 6000, 'museapp': 6000}   # 字符上限（可灵接口约 2500 字；Veo/Seedance 留余量），待实测校准
 MODEL_NOTE = {
     'seedance': 'Seedance 2.5 (dreamina-seedance-2-5). Use the full block structure from the prompt-writer skill.',
     'kling': 'Kling V4. Its prompt field is short: keep only the blocks that matter (SCENE CONTEXT, ACTIVE REFERENCES, FIRST FRAME, CAMERA, ACTION with END STATE, PERFORMANCE if people, LIGHTING, POSITIVE LOCKS, plus HANDOFF IN / HANDOFF OUT when the segment is chained), dense sentences, within the character budget.',
     'veo': 'Google Veo 3.1. Use the block structure, compact; Veo follows camera and lighting language well.',
     'muse': 'Meta Muse Video 2. Use the block structure. It takes a FIRST-FRAME image only and has no last-frame input, so describe the END STATE fully in words. A segment that covers several images is ONE continuous take: travel through what those images show, in order, with one camera move and no cut. When the next segment opens on a different photo, that join is a plain cut between two pictures: match the camera direction, speed and light across it, and keep the new photo\'s own content intact.',
 }
+
+
+MODEL_NOTE['museapp'] = MODEL_NOTE['muse']   # 自己账号里的也是 Muse Video 2
 
 
 def _strip_frontmatter(text):
@@ -155,7 +158,7 @@ def block(prompt, name):
     return m.group(1).strip() if m else ''
 
 
-REVISE_MAX = {'kling': 2490, 'veo': 4300, 'seedance': 6800, 'muse': 6800}   # 改旧提示词时的字数上限：接近接口上限，免得为了省字去动没问题的句子
+REVISE_MAX = {'kling': 2490, 'veo': 4300, 'seedance': 6800, 'muse': 6800, 'museapp': 6800}   # 改旧提示词时的字数上限：接近接口上限，免得为了省字去动没问题的句子
 CAUSES = ('prompt', 'too_much', 'image', 'not_real')
 
 

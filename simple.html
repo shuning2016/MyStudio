@@ -99,7 +99,7 @@ textarea:focus{outline:none;border-color:var(--teal)}
 
 /* 工具 */
 #res,#count{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-#tools{grid-template-columns:.85fr 1.35fr 1.1fr 1.05fr .85fr;gap:6px}
+#tools{grid-template-columns:repeat(3,1fr);gap:6px}   /* 自动 + 5 个模型：两行三列，320px 也放得下 */
 #tools button,#res button,#count button{white-space:nowrap;padding-inline:1px;min-height:44px}
 #modelHint{margin-left:auto;text-align:right}
 #modelNotes:empty{display:none}
@@ -394,6 +394,7 @@ const TOOLS={
   kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物最稳定（有人物时推荐）'},
   veo:{name:'Veo 3.1',d:'Google · 每段 4/6/8 秒 · 风景空镜最有电影感（无人物时推荐）'},
   muse:{name:'Muse Video 2',d:'Meta · 每段 4–30 秒 · 只有 720p · 最便宜 · 连拍照片合成一个镜头'},
+  museapp:{name:'Muse 我的账号',d:'Meta Muse Video 2 · 用自己 Muse 账号的每周额度，不花钱 · 要等 Muse 定时来取，较慢 · 只有 720p'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
@@ -481,7 +482,7 @@ function renderTools(){
   $('modelHint').textContent=selected.length>1?'已选 '+selected.length+' 个模型，费用叠加':'可多选对比，分别计费';
   $('tools').innerHTML=[['',{name:'自动'}],...Object.entries(TOOLS)].map(([k,t])=>{
     const on=k?selected.includes(k):!selected.length;
-    return `<button class="opt tool ${on?'on':''}" aria-pressed="${on}" aria-label="${t.name}" data-k="${k}">${{seedance:'Seedance',muse:'Muse'}[k]||t.name}</button>`;
+    return `<button class="opt tool ${on?'on':''}" aria-pressed="${on}" aria-label="${t.name}" data-k="${k}">${{seedance:'Seedance',muse:'Muse',museapp:'我的 Muse'}[k]||t.name}</button>`;
   }).join('');
   const notes=$('modelNotes'),open=notes.querySelector('details')?.open;
   notes.innerHTML=selected.length?`<details ${open?'open':''}><summary>模型说明与费用</summary>${selected.map(k=>{
@@ -498,7 +499,7 @@ function renderAll(){
     const auto=!S.tools.length;
     $('resHint').innerHTML=sd?'Seedance 的 480p 试片满意后，在成片下面「变清晰」到 1080p。'
       :auto?'自动：照片里没有真人时用 Seedance 出 480p 试片（最便宜）；有真人用可灵（不分清晰度）。'
-      :S.tools.length===1&&S.tools[0]==='muse'?'Muse 固定 720p，比 480p 试片还便宜。'
+      :S.tools.length===1&&['muse','museapp'].includes(S.tools[0])?'Muse 固定 720p'+(S.tools[0]==='museapp'?'，用你自己账号的额度，不花钱。':'，比 480p 试片还便宜。')
       :'只有 Seedance 支持低价 480p 试片。 <button class="pill p-teal" id="useSd">改用 Seedance 试片</button>';
     if($('useSd'))$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
@@ -987,7 +988,7 @@ function segsHtml(j,t,ti,notice){
     ${notice||''}${t.segs.some(s=>s.takes?.length>1)?'<div class="muted">选择其他版本后自动重新拼接，不另收费。</div>':''}${t.redo_error?`<div class="warn">${esc(t.redo_error)}</div>`:''}${rows}</details>`;
 }
 const MODES=[['kling','可灵 V4 重新生成','有家人出镜时用：人物最稳定'],['veo','Veo 3.1 重新生成','风景、空镜、插画；每段只能 4/6/8 秒'],
-  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['muse','Muse Video 2 重新生成','最便宜，适合多试几版；只有 720p，锁不住这一段的结尾画面'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
+  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['muse','Muse Video 2 重新生成','最便宜，适合多试几版；只有 720p，锁不住这一段的结尾画面'],['museapp','Muse 我的账号 重新生成','用自己 Muse 账号的额度，不花钱；要等 Muse 定时来取，较慢；只有 720p'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
 const takeOf=s=>(s.takes||[])[s.pick||0], promptOf=s=>takeOf(s)?.prompt||s.prompt_en||'';
 const PICKS=new Map(); // 勾选了哪些复核问题：任务编号+第几条 → Set(问题下标)
 const picks=(j,ti)=>{const k=j.id+':'+ti;if(!PICKS.has(k))PICKS.set(k,new Set());return PICKS.get(k);};

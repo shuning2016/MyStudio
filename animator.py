@@ -26,6 +26,7 @@ FROZEN = re.compile(r'\b(walking|running|striding|jogging|stepping|mid-?\s?(?:st
 HABITS = {'seedance': 'It tends to open almost frozen and squeeze the action into the last second. Give the mover a visible change of place inside the first beat (0.0 s), with speed words such as quick or swift.',
           'muse': 'It tends to creep towards the subject even when the shot is locked off. For a locked shot also say that at the last second the window edges, floor line and headroom sit exactly where they are in the first frame. For a backward move say that more of the room is visible at the end than at the start.',
           'kling': 'It tends to melt hands, ribbons and lids when several things are handled at once. Keep one hand-and-prop action per beat, and say where each piece of the prop rests afterwards.'}
+HABITS['museapp'] = HABITS['muse']
 CROSS = '和其他镜头对不上：'   # 前后对比查出来的问题都用这几个字开头，重新对比时先清掉旧的
 
 

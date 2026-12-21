@@ -255,6 +255,8 @@ class Redo:
     def _wait(self, tk, f, save, timeout=SEG_TIMEOUT_S):
         """等一个已提交的任务做完并下载到 f；结果写进 tk（status / usd / local / dur / error）。"""
         errs = 0
+        from pipeline import seg_timeout
+        timeout = max(timeout, seg_timeout(tk.get('tool')))
         while True:
             try:
                 r = self.check(self.base, self.token, tk['tool'], tk['task_id'])

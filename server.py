@@ -144,6 +144,9 @@ def _lib_drop(urls):
         RELAY_BLOB.delete([u for u in urls if not u.startswith('local:')])
 
 
+from _museapp import Bridge  # noqa: E402
+MUSE = Bridge(RELAY_DB, RELAY_BLOB)   # 自己的 Muse 账号：本机和手机提交的都交给云端的交接表，Muse 只能从公网来取
+
 LIBRARY = MacLibrary(LIB_DB, ROOT / 'library', local_get, blob=RELAY_BLOB, find_job=_lib_job, drop=_lib_drop,
                      log=lambda *a: print(time.strftime('%H:%M:%S'), '[素材库]', *a, flush=True))
 
@@ -321,13 +324,13 @@ if __name__ == '__main__':
     import worker, planner
     threading.Thread(target=LIBRARY.loop, daemon=True).start()
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
-        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, http_get=local_get,
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, http_get=local_get, muse=MUSE,
                            share=(share_with(RELAY_BLOB) if RELAY_BLOB else None), unshare=lambda u: RELAY_BLOB and RELAY_BLOB.delete([u]), poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
         lw.lessons = LIB_DB   # 经验库和素材库放同一个库：本机和取件员共用一份
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
-        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
+        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, muse=MUSE, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
             w.lessons = LIB_DB
             threading.Thread(target=w.loop, daemon=True).start()

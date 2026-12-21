@@ -267,7 +267,7 @@ function big(key){const p=J.params,loc=p.plates[key],en=!loc&&key[0]==='e'?+key.
   draw();d.showModal();}
 
 /* ---------- 选模型、报价 ---------- */
-const TL=[['muse','Muse 2','muse','720p','最便宜，适合先看效果'],['kling','可灵 V4','kling','1080p','人物最稳'],['sd480','Seedance 2.5 试片','seedance','480p','先出小样，满意再出高清'],['sd1080','Seedance 2.5 高清','seedance','1080p','画面最细']];
+const TL=[['muse','Muse 2','muse','720p','最便宜，适合先看效果'],['museapp','Muse 我的账号','museapp','720p','用自己 Muse 账号的额度，不花钱；要等 Muse 来取，较慢'],['kling','可灵 V4','kling','1080p','人物最稳'],['sd480','Seedance 2.5 试片','seedance','480p','先出小样，满意再出高清'],['sd1080','Seedance 2.5 高清','seedance','1080p','画面最细']];
 async function videoBox(){const b=$('vid');if(!b)return;const id=J.id,up=J.updated;
   if(J.params.frames.some(f=>!cur(f))){$('mk').textContent='还有镜头没画出来';return;}
   const paint=()=>{b.innerHTML=`<div class="sec"><h3>用哪个模型生成视频</h3><div class="tools">${TL.map(([k,n,,,d])=>`<button class="tool ${TOOL===k?'on':''}" aria-pressed="${TOOL===k}" data-t="${k}"><b>${n}</b><span>${d}</span><span>${Q[k]?.usd?`约 ${money(Q[k].usd)} · ${Q[k].duration} 秒`:esc(Q[k]?.err||'…')}</span></button>`).join('')}</div></div>
@@ -278,7 +278,7 @@ async function videoBox(){const b=$('vid');if(!b)return;const id=J.id,up=J.updat
   await Promise.all(TL.map(async([k,,tool,resolution])=>{try{const r=await act('quote',{tool,resolution,sound:SOUND,voice:OPT.voice});Q[k]=r;}catch(e){Q[k]={err:e.message};}}));
   if(J?.id===id&&J.updated===up&&J.status==='drawn'&&$('vid'))paint();}
 async function make(){const q=Q[TOOL],t=TL.find(x=>x[0]===TOOL);const bad=J.params.frames.filter(f=>(cur(f)?.problems||[]).length).length;
-  if(!await confirmBox('生成视频？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。提交后不能取消。${J.params.animatic&&!J.params.animatic.stale?'':'还没看过最新的动态样片。'}${Object.keys(J.params.ends||{}).length&&t[2]==='muse'?'Muse 不收结束画面，只能靠文字描述。':''}${bad?`还有 ${bad} 张图 AI 觉得有问题，确定不改了吗？`:''}`,'生成'))return;
+  if(!await confirmBox('生成视频？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。提交后不能取消。${t[2]==='museapp'?'Muse 账号定时来取，每镜要等十几分钟到几小时，可以先离开。':''}${J.params.animatic&&!J.params.animatic.stale?'':'还没看过最新的动态样片。'}${Object.keys(J.params.ends||{}).length&&t[2].startsWith('muse')?'Muse 不收结束画面，只能靠文字描述。':''}${bad?`还有 ${bad} 张图 AI 觉得有问题，确定不改了吗？`:''}`,'生成'))return;
   doit(async()=>{show(await act('make',{tool:t[2],resolution:t[3],sound:SOUND,...OPT,expect:q.usd}));scrollTo({top:0,behavior:'smooth'});});}
 
 /* ---------- ④ 成片 ---------- */

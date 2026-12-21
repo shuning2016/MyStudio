@@ -33,19 +33,23 @@ def http_bytes(u):
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
                  poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5,
-                 claude_key='', library=None, share=None, unshare=None, claude_accounts=(), codex=''):
+                 claude_key='', library=None, share=None, unshare=None, claude_accounts=(), codex='', muse=None):
         self.share, self.unshare = share, unshare   # 把原片临时传到公网给 Seedance 编辑用
         self.library = library   # maclib.MacLibrary：取素材库里的照片、音乐、skill
         self.retry_s = retry_s
         self.db, self.blob, self.base, self.token = db, blob, base, token
         self.out = Path(outdir); self.out.mkdir(exist_ok=True)
         self.get = http_get or http_bytes
-        self.submit, self.check = submit, check
+        # 工具是 museapp（自己的 Muse 账号）时不走 Compass，交给 Muse 交接表（见 api/_museapp.py）
+        from _museapp import Bridge, TOOL as MUSEAPP
+        self.muse = muse or Bridge(None, None)
+        self.submit = lambda b, k, task, *a: (self.muse.submit if task.get('tool') == MUSEAPP else submit)(b, k, task, *a)
+        self.check = lambda b, k, tool, tid: (self.muse.check if tool == MUSEAPP else check)(b, k, tool, tid)
         self.poll_s, self.check_s, self.log = poll_s, check_s, log
         self.active = set(); self.lock = threading.Lock(); self.last_beat = 0
         self.planner = planner or Planner(base, token, log=log, claude_key=claude_key, accounts=claude_accounts, codex=codex)
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
-        self.pipe = Pipeline(base=base, token=token, submit=submit, check=check, get=self.get, outdir=self.out,
+        self.pipe = Pipeline(base=base, token=token, submit=self.submit, check=self.check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
                              make_music=self.make_music, scout=self.scout_check)
         self.scout_ctx = {}   # 任务号 → 正在生成的任务（试拍检查要用想法、分镜、照片）
@@ -544,14 +548,14 @@ def blob_problem(e):
     return f'手机用的存储（Cloudflare R2）上传失败：{type(e).__name__}'
 
 
-def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=(), codex=''):
+def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=(), codex='', muse=None):
     """server.py 用：配置齐全才返回 Worker。"""
     from _mvqueue import turso_from_env, store_from_env
     db = turso_from_env(env)
     store = store_from_env(env)
     if not (db and store and base and token):
         return None
-    return Worker(db, store, base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts, codex=codex)
+    return Worker(db, store, base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts, codex=codex, muse=muse)
 
 
 if __name__ == '__main__':

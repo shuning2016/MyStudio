@@ -50,9 +50,9 @@ try:
     check('空白页隐藏结果和保存按钮', cdp.ev(ws, "$('resCard').hidden && !$('savePrompt').offsetWidth"))
     for width in [320, 375, 696, 768, 1280, 390]:
         ws.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=True)
-        check(f'{width}px 模型与清晰度各一行', cdp.ev(ws, """['tools','res','count'].every(id=>{
-            const buttons=[...$(id).children];
-            return buttons.length===(id==='tools'?5:4) && buttons.every(b=>b.offsetHeight>0 && b.offsetTop===buttons[0].offsetTop && b.scrollWidth<=b.clientWidth);
+        check(f'{width}px 模型两行三列、清晰度一行', cdp.ev(ws, """['tools','res','count'].every(id=>{
+            const buttons=[...$(id).children], rows=new Set(buttons.map(b=>b.offsetTop));
+            return buttons.length===(id==='tools'?6:4) && rows.size===(id==='tools'?2:1) && buttons.every(b=>b.offsetHeight>0 && b.scrollWidth<=b.clientWidth);
         }) && document.documentElement.scrollWidth<=innerWidth"""))
         if width in (390, 1280):
             shot(ws, f'empty_{width}')
