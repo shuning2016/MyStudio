@@ -72,9 +72,6 @@
     "api/tools.py": {
       "maxDuration": 15
     },
-    "api/health.py": {
-      "maxDuration": 15
-    },
     "api/library.py": {
       "maxDuration": 30
     },
