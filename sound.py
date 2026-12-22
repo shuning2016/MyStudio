@@ -8,7 +8,7 @@ from pathlib import Path
 
 import requests
 from _anime import SFX, VOICES, speakers, spoken
-from pipeline import _run, ffmpeg_bin, probe
+from pipeline import _run, ffmpeg_bin, lufs, probe
 from planner import PlanError, friendly_http
 
 TTS_MODEL = 'gemini-2.5-pro-tts'
@@ -114,6 +114,7 @@ class Sound:
         cast = {c['name']: c for c in sb['cast']}
         spill = 0.0   # 上一镜的台词延续到这一镜开头之后多少秒
         for i, s in enumerate(sb['shots']):
+            carry = spill; last = i == len(sb['shots']) - 1
             sec = float((secs or [x['sec'] for x in sb['shots']])[i]); q = dict(voice=[], sfx=[])
             text = spoken(s['line']); files = []
             for who in speakers(sb, s) if voice and text else []:
@@ -123,14 +124,14 @@ class Sound:
                     errs.append(f'第 {i + 1} 镜配音没做成：{str(e)[:80]}'); self.log('配音没做成', i + 1, str(e)[:160])
                     break
             if files:
-                q['voice'] = self._layout(files, line_at(s, sec), sec, spill, text)
+                q['voice'] = self._layout(files, line_at(s, sec), sec, spill, text, last)
                 end = max(x['at'] + x['dur'] for x in q['voice'])
                 if end > sec + .05:
-                    errs.append(f'第 {i + 1} 镜台词比镜头长 {end - sec:.1f} 秒，会延续到下一镜')
+                    errs.append(over_note(i, end - sec, last))
                 spill = max(0.0, end - sec)
             else:
                 spill = max(0.0, spill - sec)
-            talk = [(x['at'], x['at'] + x['dur']) for x in q['voice']]
+            talk = ([(0.0, carry)] if carry else []) + [(x['at'], x['at'] + x['dur']) for x in q['voice']]
             for x in s.get('sfx') or []:
                 try:
                     q['sfx'].append(dict(f=str(self.effect(x['name'], d, sfx_ids)), at=sfx_at(float(x['at']), talk, sec)))
@@ -140,8 +141,8 @@ class Sound:
         return out, errs
 
     @staticmethod
-    def _layout(files, at, sec, spill, text):
-        """一镜里几个人的台词怎么排：[(文件, 秒数)] → [dict(f, at, dur)]。说不完最多加快到 MAX_SPEED 倍，再说不完就让它延续到下一镜。"""
+    def _layout(files, at, sec, spill, text, last=False):
+        """一镜里几个人的台词怎么排：[(文件, 秒数)] → [dict(f, at, dur)]。说不完最多加快到 MAX_SPEED 倍，再说不完就让它延续到下一镜；最后一镜没有下一镜，改成早点开始说。"""
         at = max(at, spill + GAP if spill else 0.0)
         durs = [x[1] for x in files]; room = max(.3, sec - at - TAIL)
         seq = sum(durs) + GAP * (len(durs) - 1)
@@ -159,6 +160,11 @@ class Sound:
             start = t if mode == 'seq' else at + k * STAGGER
             v.append(dict(f=str(use), at=round(start, 2), dur=round(dur, 2), text=text))
             t = start + dur + GAP
+        late = max(x['at'] + x['dur'] for x in v) - sec
+        if last and late > 0:
+            back = min(late, v[0]['at'] - (spill + GAP if spill else 0.0))
+            for x in v:
+                x['at'] = round(x['at'] - max(0.0, back), 2)
         return v
 
 
@@ -174,13 +180,40 @@ def line_at(s, sec):
     return min(max(0.0, v), max(0.0, sec - .5)) if v == v else LEAD
 
 
+def over_note(i, x, last=False):
+    return f'第 {i + 1} 镜台词比镜头长 {x:.1f} 秒，' + ('超出的部分会被片尾截掉' if last else '会延续到下一镜')
+
+
 def sfx_at(at, talk, sec):
-    """音效落在说话的时间段里：往后挪到说完（不分析画面，不花钱）；挪了就出镜头的，留在原处。"""
-    at = min(max(0.0, at), sec - .1)
+    """音效落在说话的时间段里：往后挪到说完（不分析画面，不花钱）；挪了就出镜头的，留在原处。两句之间不到 0.3 秒的缝也算在说话。"""
+    at = min(max(0.0, at), max(0.0, sec - .1)); end = None
     for a, b in sorted(talk):
-        if a - .05 <= at < b and b + .05 <= sec - .1:
-            at = b + .05
-    return round(at, 2)
+        if a - .05 <= at < b or (end is not None and a < end + .3):
+            end = max(end or 0.0, b)
+    return round(end + .05 if end is not None and end + .05 <= sec - .1 else at, 2)
+
+
+def settle(cues, edges):
+    """配音是出片前按计划秒数排的，真正的镜头会短一点（剪了段尾停帧、模型给的长度有出入）。按实际切点再理一遍：
+    上一句没说完，下一句顺延；最后一镜超出片尾就往前挪；音效重新让开台词。返回 (新 cues, [(第几镜, 超出秒数)])，不改传进来的。"""
+    out, over, busy = [], [], 0.0   # busy：上一句在成片里说到第几秒
+    for i, (q, a, b) in enumerate(zip(cues, edges, edges[1:])):
+        v = [dict(x) for x in q['voice']]; carry = max(0.0, busy - a)
+        if v:
+            first = min(x['at'] for x in v); low = carry + GAP if carry else 0.0
+            shift = max(0.0, low - first)
+            if i == len(cues) - 1:
+                late = max(x['at'] + x['dur'] for x in v) + shift - (b - a)
+                if late > 0:
+                    shift -= min(late, first + shift - low)
+            for x in v:
+                x['at'] = round(x['at'] + shift, 2)
+            busy = a + max(x['at'] + x['dur'] for x in v)
+            if busy - b > .05:
+                over.append((i, busy - b))
+        talk = ([(0.0, carry)] if carry else []) + [(x['at'], x['at'] + x['dur']) for x in v]
+        out.append(dict(q, voice=v, sfx=[dict(x, at=sfx_at(float(x['at']), talk, b - a)) for x in q['sfx']]))
+    return out, over
 
 
 def probe_audio(f):
@@ -202,14 +235,6 @@ def bus(items, dur, out):
 
 
 VOICE_LUFS, BED_LU, DUCK_DB, FINAL_LUFS = -16, -8, -6, -14   # 混音时台词 -16；音乐比台词低 8；说话时再让开 6（以前 10，环境声跟着没了）；最后台词拉到 -14（手机标准）
-
-
-def lufs(path):
-    """整段的响度（LUFS）；静音返回 None。"""
-    r = _run(['-i', str(path), '-af', 'ebur128', '-f', 'null', '-'], timeout=300)
-    m = re.findall(r'I:\s+(-?[\d.]+) LUFS', r.stderr or '')
-    v = float(m[-1]) if m else None
-    return v if v is not None and v > -70 else None
 
 
 def duck_expr(wins, depth_db=DUCK_DB, up=.15, down=.35):

@@ -14,7 +14,7 @@ from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC, locks_end
 import _framing
 import skillbook
-from pipeline import keeps_sound, cut_seams, frame_at, framed, last_frame, mix_music, probe, stitch
+from pipeline import keeps_sound, cut_seams, frame_at, framed, last_frame, has_voice, mix_music, probe, stitch
 
 SEG_TIMEOUT_S = 90 * 60
 ERROR_TIMEOUT_S = 24 * 3600
@@ -341,7 +341,7 @@ class Redo:
             data, ext = self.planner.music(job['params'].get('music') or DEFAULT_MUSIC, probe(f)['dur'] or 20)
             (self.out / f'{job["id"]}_music.{ext}').write_bytes(data)
         t['music_file'] = True
-        t['beat'] = mix_music(f, data, ext, tmp, t.get('cut_times')); tmp.replace(f)
+        t['beat'] = mix_music(f, data, ext, tmp, t.get('cut_times'), voiced=has_voice(t)); tmp.replace(f)
 
     def _review(self, job, t):
         """换了新片段就是新的一轮：上一轮的结论留个底（第几轮、几个问题），再重新检查。"""

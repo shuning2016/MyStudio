@@ -108,7 +108,7 @@ def subtitles(lines, edges, W, H, cues=None, title=''):
     有配音的跟着声音出现、显示到声音结束（台词比镜头长、延续到下一镜时字幕也跟过去，不在切点消失），也不再写「谁：」。
     title：开头在左下（下三分之一、字幕上面）打一行小字片名，不挡第 1 镜的人脸。没有内容返回 ''。"""
     ts = lambda x: f'{int(x // 3600)}:{int(x % 3600 // 60):02d}:{x % 60:05.2f}'
-    ev = []
+    ev = []; busy = 0.0   # busy：上一句配音说到第几秒
     tidy = lambda s: re.sub(r'[{}\\\\\n\r]', ' ', str(s or '')).strip()
     for i, (s, a, b) in enumerate(zip(lines, edges, edges[1:])):
         s = tidy(s); v = cues[i]['voice'] if cues and i < len(cues) else []; t0, t1 = a + .25, b - .15
@@ -116,6 +116,10 @@ def subtitles(lines, edges, W, H, cues=None, title=''):
             end = a + max(x['at'] + x['dur'] for x in v)
             s = tidy(v[0]['text']); t0 = max(a, a + v[0]['at'] - .08)
             t1 = min(b - .1, end + .6) if end <= b - .1 else end + .2   # 说过了切点：显示到声音结束
+        elif busy + .05 > t0 and busy + .55 < t1:   # 上一句还没说完：这一句等它
+            t0 = busy + .05
+        if v:
+            busy = a + max(x['at'] + x['dur'] for x in v)
         if s and b - a > .6:
             ev.append([t0, t1, s])
     for x, y in zip(ev, ev[1:]):   # 前一句延续过来时，下一句出来就让位，不叠两行
@@ -195,18 +199,21 @@ def finish_plain(src, out, cuts=None, task=None, edge=LONG_EDGE, crf=17):
             a = edges[i]; f += [f"fade=t=out:st={a - .4:.3f}:d=0.4:enable='between(t,{a - .4:.3f},{a:.3f})'", f"fade=t=in:st={a:.3f}:d=0.4:enable='between(t,{a:.3f},{a + .42:.3f})'"]
     f += ['fade=t=in:st=0:d=0.3', f'fade=t=out:st={max(0, dur - .6):.3f}:d=0.6']
     with tempfile.TemporaryDirectory() as td:
+        over = []
+        if cues and fits(cues):
+            from sound import mix, settle
+            cues, over = settle(cues, edges)
         text = subtitles(subs if fits(subs) else [''] * n, edges, W, H, cues if fits(cues) else None, task.get('title') or '')
         if text:
             a = Path(td) / 's.ass'; a.write_text(text, encoding='utf-8')
             f.append(f'ass={a}:fontsdir=/System/Library/Fonts')
         snd = None
         if cues and fits(cues):
-            from sound import mix
             snd = mix(src if info['audio'] else None, cues, edges, dur, Path(td) / 'mix.wav', td)
         au = ['-map', '1:a', '-c:a', 'aac', '-b:a', '192k'] if snd else ['-map', '0:a?', '-c:a', 'copy']
         _run(['-v', 'error', '-i', str(src), *(['-i', str(snd)] if snd else []), '-vf', ','.join(f + ['format=yuv420p']), '-map', '0:v', *au, '-c:v', 'libx264', '-preset', 'slow' if edge >= LONG_EDGE else 'veryfast', '-crf', str(crf),
               '-profile:v', 'high', '-maxrate', '16M', '-bufsize', '32M', '-movflags', '+faststart', str(out)], timeout=1800)
-    return dict(scope=False, size=f'{W}×{H}', shots=n, plain=True, subs=bool(text) and fits(subs), voiced=bool(snd), sharp=sharp, guessed_cuts=guessed)
+    return dict(scope=False, size=f'{W}×{H}', shots=n, plain=True, subs=bool(text) and fits(subs), voiced=bool(snd), sharp=sharp, guessed_cuts=guessed, over=[[i, round(x, 1), i == n - 1] for i, x in over])
 
 
 def finish(src, out, scope=False, cuts=None, card=None):
@@ -245,7 +252,7 @@ def finish(src, out, scope=False, cuts=None, card=None):
         end = end_filters(card, dur, W, H, td)
         fl.append(''.join(f'[v{i}]' for i in range(len(shots))) + f'concat=n={len(shots)}:v=1:a=0,{GRADE},{LOOK},' + ''.join(x + ',' for x in end) + 'format=yuv420p[v]')
         _run(['-v', 'error', '-y', '-i', str(src), '-filter_complex', ';'.join(fl), '-map', '[v]', '-map', '0:a?',
-              '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-maxrate', '16M', '-bufsize', '32M',
+              '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-maxrate', '16M', '-bufsize', '32M',
               '-c:a', 'copy', '-movflags', '+faststart', str(out)], timeout=1800)
     return dict(scope=bool(cut), size=f'{W}×{H}', shots=len(shots), end=bool(end))
 
@@ -257,6 +264,11 @@ def finish_inplace(path, scope=False, log=print, cuts=None, task=None):
         r = finish_plain(path, tmp, cuts, task) if (task or {}).get('anime') else finish(path, tmp, scope, cuts, (task or {}).get('endcard'))
         if r.get('subs') is False and any((task or {}).get('subs') or []):
             task['warn'] = '字幕没能加上（镜头数和切点对不上），画面是完整的'
+        for i, x, last in r.get('over') or []:
+            from sound import over_note
+            old = task.get('warn') or ''
+            if x >= .3 and f'第 {i + 1} 镜台词比镜头长' not in old:   # 0.3 秒以内听不出来；出片前已经提醒过的不重复
+                task['warn'] = '；'.join(w for w in (old, over_note(i, x, last)) if w)
         if not probe(tmp)['dur']:
             raise RuntimeError('后期输出不是视频')
         tmp.replace(path)

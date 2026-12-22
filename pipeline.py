@@ -334,7 +334,13 @@ def beat_offset(curve, cuts, dur):
     return (best[0], best[1][1]) if best[1][1] > base[1] else (0.0, base[1])
 
 
-MUSIC_LUFS, AMBIENT_LUFS = -16, -24   # 配乐；模型自带的环境声（浪声、风声）比配乐低 8 LU，听得见（以前 -30，几乎听不见）
+MUSIC_LUFS, AMBIENT_LUFS, AMBIENT_VOICED = -16, -24, -17   # 配乐；模型自带的环境声（浪声、风声）比配乐低 8 LU，听得见（以前 -30，几乎听不见）
+# AMBIENT_VOICED：后面还要和台词混一次，sound.mix 会把整条「配乐 + 环境声」再降约 7–8 dB；这里先垫高，最后听到的还是约 -24
+
+
+def has_voice(t):
+    """这条片子后期要不要混台词。"""
+    return any(q.get('voice') for q in t.get('cues') or [])
 
 
 def lufs(path, pre='', start=0.0, dur=None):
@@ -347,12 +353,13 @@ def lufs(path, pre='', start=0.0, dur=None):
     return v if v is not None and v > -70 else None
 
 
-def mix_music(video, music, ext, out, cuts=None):
+def mix_music(video, music, ext, out, cuts=None, voiced=False):
     """给成片配上整条音乐：音乐不够长就循环，按视频长度截断，开头淡入、结尾淡出，响度统一到 -16 LUFS。
     成片自己带声音时（Muse 免费给的浪声、风声、马达声），定在 -24 LUFS 垫在音乐下面当环境声——电影的“声音质感”一半来自它。
     响度是两遍做的：先量（ebur128），再按量出来的差值线性加减音量 + 峰值限制。不用单遍 loudnorm：
     它对几十秒的短片是“动态”模式，会一会儿推一会儿压，听起来忽大忽小。
     cuts（剪辑点秒数）：把音乐往后挪一点（≤0.8 秒），让剪辑点踩在重拍上——专业剪辑“踩点”，不花钱。
+    voiced：后面还要混台词（见 AMBIENT_VOICED）。
     返回 {offset, hits, cuts}：挪了几秒、几个剪辑点踩上了。"""
     info = probe(video); dur = info['dur'] or 10
     fade = min(2.5, dur / 4)
@@ -370,7 +377,7 @@ def mix_music(video, music, ext, out, cuts=None):
         e_l = lufs(video, 'highpass=f=60') if info['audio'] else None
         if e_l is not None:
             fc = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,{trim}atrim=0:{dur:.3f},{mus}[m];'
-                  f'[0:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=60,volume={AMBIENT_LUFS - e_l:.2f}dB,alimiter=limit=0.5:level=0[e];'
+                  f'[0:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=60,volume={(AMBIENT_VOICED if voiced else AMBIENT_LUFS) - e_l:.2f}dB,alimiter=limit=0.5:level=0[e];'
                   f'[m][e]amix=inputs=2:normalize=0:duration=first[a]')
             _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-filter_complex', fc, '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
                   '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
@@ -747,7 +754,7 @@ class Pipeline:
             if audio:
                 try:
                     tmp = final.with_name(final.stem + '_music.mp4')
-                    t['beat'] = mix_music(final, audio[0], audio[1], tmp, t.get('cut_times'))
+                    t['beat'] = mix_music(final, audio[0], audio[1], tmp, t.get('cut_times'), voiced=has_voice(t))
                     tmp.replace(final); t['music'] = 'ok'; t['music_file'] = True
                 except Exception as e:
                     t['warn'] = f'配乐合成出错，先给无声版：{str(e)[:120]}'

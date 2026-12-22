@@ -152,4 +152,36 @@ part = lambda f, s, e: (run('-ss', s, '-t', e - s, '-i', f, td / f'p{s}.wav'), s
 q1, q2 = part(td / 'step_m.mp4', 1, 3.5), part(td / 'step_m.mp4', 4.5, 6)
 check('配乐用线性增益：原来的轻重对比保住（不被动态 loudnorm 抹平）', q2 - q1 > 15, (q1, q2))
 
+# ======================= 复核后补的边界 =======================
+# 最终成片里的环境声：配乐 + 环境声先混，再和台词混一遍，最后量不说话的那段
+def after(amb_on):
+    f = td / f'pre{amb_on}.mp4'; pipeline.mix_music(amb if amb_on else sil, mus, 'wav', f, voiced=True)
+    q = [dict(voice=[dict(f=v[0][0]['f'], at=.5, dur=1.0, text='x')], sfx=[])]
+    return sound.mix(f, q, [0], 8, td / f'post{amb_on}.wav', td)
+def tone_free(f):   # 滤掉 330 Hz 的假配乐，只剩环境声
+    g = td / (Path(f).stem + '_n.wav'); run('-ss', 2.5, '-t', 3, '-i', f, '-af', ','.join(['bandreject=f=330:width_type=h:w=120'] * 4), g); return sound.lufs(g)
+fa = tone_free(after(True))
+check('有台词的成片：最后听到的环境声仍约 -24 LUFS（不会被第二次混音再压下去）', fa is not None and abs(fa + 24) < 3, fa)
+check('有没有台词由 cues 决定', pipeline.has_voice(dict(cues=vq)) and not pipeline.has_voice(dict(cues=[dict(voice=[], sfx=[])])) and not pipeline.has_voice({}))
+
+F = v[0][0]['f']
+V = lambda at, dur, t='x': dict(f=F, at=at, dur=dur, text=t)
+raw = [dict(voice=[V(.3, 2.6)], sfx=[]), dict(voice=[V(.35, 1.0)], sfx=[dict(f=F, at=.5)])]
+got, over = sound.settle(raw, [0, 2.0, 5.0])
+check('实际镜头比计划短：下一句顺延，不和上一句叠着说', got[1]['voice'][0]['at'] >= .9 + sound.GAP - .01 and raw[1]['voice'][0]['at'] == .35, got)
+check('顺延后音效也重新让开台词', got[1]['sfx'][0]['at'] >= got[1]['voice'][0]['at'] + 1.0, got[1])
+check('实际超出多少如实报出来', len(over) == 1 and over[0][0] == 0 and abs(over[0][1] - .9) < .02, over)
+got, over = sound.settle([dict(voice=[V(2.0, 1.5)], sfx=[])], [0, 3.0])
+check('最后一镜说不完：往前挪，不被片尾截掉', got[0]['voice'][0]['at'] + 1.5 <= 3.0 and not over, (got, over))
+_, e1 = S.cues(dict(cast=SB['cast'], shots=[SB['shots'][3]]), td / 'snd')
+check('最后一镜没有下一镜：写片尾会截掉，不写延续到下一镜', len(e1) == 1 and '片尾' in e1[0] and '下一镜' not in e1[0], e1)
+st = ass_times(finishing.subtitles(['a', '旁白'], [0, 2, 6], 640, 360, [dict(voice=[V(.3, 2.6, 'a')], sfx=[]), dict(voice=[], sfx=[])]))
+check('下一镜没配音：它的字幕等上一句说完再出，上一句不被提前顶掉', st[0][1] >= 2.9 - .01 and st[1][0] >= st[0][1], st)
+check('两句挨着说：音效挪到都说完之后，不塞进缝里', sound.sfx_at(.5, [(.3, 1.0), (1.12, 1.8)], 5) >= 1.8)
+tk = dict(anime=True, subs=['a', 'b'], cues=raw, segs=[dict(duration=2), dict(duration=2)], warn='别的提醒')
+four2 = td / 'four2.mp4'; four2.write_bytes(four.read_bytes()); finishing.finish_inplace(four2, False, cuts=[2.0], task=tk)
+check('任务提醒里如实写，原来的提醒不丢', '别的提醒' in tk['warn'] and '第 1 镜台词比镜头长 0.9 秒，会延续到下一镜' in tk['warn'], tk['warn'])
+w1 = tk['warn']; finishing.finish_inplace(four2, False, cuts=[2.0], task=tk); check('重做一次不重复写', tk['warn'] == w1, tk['warn'])
+check('照片版最后一次编码也在 crf 17–18', "'-crf', '18'" in inspect.getsource(finishing.finish))
+
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)
