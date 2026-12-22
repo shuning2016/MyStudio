@@ -61,7 +61,7 @@ PICS = [jpeg(c) for c in ('red', 'green', 'blue')]
 
 def drain(w):
     w.tick()
-    for _ in range(1200):
+    for _ in range(6000):   # 机器忙时 24 秒不够（2026-12-22 并行跑全量时超时），等到 2 分钟
         if not w.active: return
         time.sleep(0.02)
 

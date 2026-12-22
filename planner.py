@@ -96,7 +96,23 @@ LYRIA2_USD = 0.06   # 每次 30 秒（Vertex 标价）
 
 def _shrink(data, edge=1024):
     """发给看图模型的照片缩到最长边 edge，省 token（Claude 按像素计：1600px 约 1600 token/张，1024px 约 790）。
-    先用 Pillow；本机 Pillow 装的是 x86 版、在 M 芯片上加载不了（2026-12-18 发现），退到 ffmpeg。"""
+    先用 Pillow；本机 Pillow 装的是 x86 版、在 M 芯片上加载不了（2026-12-18 发现），退到 ffmpeg。
+    同一张图同一尺寸只缩一次：复核、写提示词每一轮都发同一批分镜图，以前每张每轮开一个 ffmpeg（2026-12-22）。"""
+    import hashlib
+    key = (hashlib.sha1(data).hexdigest(), edge)
+    if key in _SHRUNK:
+        return _SHRUNK[key]
+    out = _shrink_raw(data, edge)
+    if len(_SHRUNK) > 300:
+        _SHRUNK.clear()
+    _SHRUNK[key] = out
+    return out
+
+
+_SHRUNK = {}
+
+
+def _shrink_raw(data, edge):
     try:
         return _shrink_pil(data, edge)
     except Exception:

@@ -66,6 +66,20 @@ def ffmpeg_bin():
     raise RuntimeError('Mac 上没有 ffmpeg：分段拼接需要它（见 README「ffmpeg」）')
 
 
+def limit_ffmpeg(threads=4):
+    """之后启动的 ffmpeg 都走 scripts/ffmpeg_lowcpu.sh：每个最多 threads 个线程、nice 10。
+    ffmpeg 默认按核数开线程，几段同时后期时把 15 核全占满（Shuning 2026-12-22）。已经指定了 FFMPEG_BIN 就不动。"""
+    wrap = Path(__file__).resolve().parent / 'scripts' / 'ffmpeg_lowcpu.sh'
+    if os.environ.get('FFMPEG_BIN') or not wrap.is_file():
+        return
+    os.environ['FFMPEG_REAL'] = ffmpeg_bin()
+    os.environ['FFMPEG_THREADS'] = str(threads)
+    os.environ['FFMPEG_BIN'] = str(wrap)
+
+
+_PROBED = {}
+
+
 def _run(args, timeout=1800):
     r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-y', *args], capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
@@ -74,9 +88,25 @@ def _run(args, timeout=1800):
 
 
 def probe(path):
-    """读宽高、帧率、有没有声音（解析 ffmpeg -i 的输出，不需要 ffprobe）。"""
+    """读宽高、帧率、有没有声音（解析 ffmpeg -i 的输出，不需要 ffprobe）。
+    同一个文件没改过就用上次读的：一条片子里同一段会被问十几次，每次都开一个 ffmpeg。"""
+    try:
+        st = os.stat(path); key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key and key in _PROBED:
+        return dict(_PROBED[key])
     r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-i', str(path)], capture_output=True, text=True)
     err = r.stderr
+    out = _parse_probe(err)
+    if key and out['dur']:
+        if len(_PROBED) > 500:
+            _PROBED.clear()
+        _PROBED[key] = out
+    return dict(out)
+
+
+def _parse_probe(err):
     m = re.search(r'Video:.*?(\d{2,5})x(\d{2,5})', err)
     f = re.search(r'([\d.]+) fps', err)
     d = re.search(r'Duration: (\d+):(\d+):([\d.]+)', err)

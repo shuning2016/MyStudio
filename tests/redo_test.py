@@ -65,7 +65,7 @@ def setup():
 
 def drain(w):
     w.tick()
-    for _ in range(600):
+    for _ in range(2400):   # 机器忙时 30 秒不够（2026-12-22 并行跑全量时超时），和 anime_test 一样等到 2 分钟
         if not w.active: return
         time.sleep(0.05)
 

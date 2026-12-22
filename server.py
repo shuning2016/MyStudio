@@ -350,7 +350,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', '8790'))
-    import worker, planner
+    import worker, planner, pipeline
+    pipeline.limit_ffmpeg(threads=4)   # 出片的 ffmpeg 每个最多 4 线程、低优先级：不把 Mac 占满（2026-12-22）
     threading.Thread(target=LIBRARY.loop, daemon=True).start()
     if RELAY_DB and RELAY_BLOB:
         os.makedirs(os.path.expanduser('~/Movies/MyStudio-Muse'), exist_ok=True)

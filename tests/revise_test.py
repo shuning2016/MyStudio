@@ -96,7 +96,7 @@ class Video(FakeVideo):
     def submit(self, base, token, task, prompt, ratio, images):
         self.full.append(dict(task=task, prompt=prompt, ratio=ratio, images=images)); return super().submit(base, token, task, prompt, ratio, images)
 def drain(w):
-    w.tick(); end = time.time() + 120
+    w.tick(); end = time.time() + 600
     while w.active and time.time() < end: time.sleep(.02)
 uri = lambda b: 'data:image/jpeg;base64,' + base64.b64encode(b).decode()
 tall, wide = jpeg('drawbox=x=300:y=600:w=600:h=300:c=gray:t=fill', '1200x1600'), jpeg('drawbox=x=1250:y=400:w=220:h=260:c=white:t=fill', '1600x1200')
