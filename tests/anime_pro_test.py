@@ -75,7 +75,7 @@ j = T.A(me, op='new', story='x', duration=15); jid = j['id']; T.drain(w)
 p = read_job(me, jid)['params']; b = dict(p['storyboard']); b['cast'] = [dict(x, voice='boy' if x['name'] == '小明' else '') for x in b['cast']]
 b['shots'][0] = dict(b['shots'][0], end='小明手里拿着空盘子', sfx=[dict(name='咚', at=1)])
 T.A(me, op='draw', id=jid, storyboard=b); T.drain(w); j = read_job(me, jid); p = j['params']
-check('结束画面画好了，用开始画面去改', j['status'] == 'drawn' and p['ends']['0']['v'] and 'PREVIOUS VERSION, edit' in ' '.join(x.get('text', '') for x in ai.refs[-1] if isinstance(x, dict)), str(j.get('error')))
+check('结束画面画好了，用开始画面去改', j['status'] == 'drawn' and p['ends']['0']['v'] and any('CLOSING FRAME' in t and 'PREVIOUS VERSION, edit' in t for t in (' '.join(x.get('text', '') for x in r if isinstance(x, dict)) for r in ai.refs)), str(j.get('error')))
 T.A(me, op='animatic', id=jid); T.drain(w); j = read_job(me, jid); a = j['params'].get('animatic') or {}
 check('动态样片做好，时长等于分镜总秒数', j['status'] == 'drawn' and a.get('url') and abs(a['dur'] - sum(s['sec'] for s in j['params']['storyboard']['shots'])) < .5, str(j.get('error')) + str(a))
 check('样片的配乐留下来，正式成片直接用', any(Path(w.out).glob(f'{jid}_music.*')))

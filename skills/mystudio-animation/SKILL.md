@@ -9,8 +9,11 @@ Live-action prompts record something that happens. Animation is designed: every 
 
 ## 1. Story beats and gags
 
+- The user's plot comes first. List the beats of the user's idea in order (who does what to whom) before writing any shot; every person, action and target the user wrote must appear on screen, not only in a line of dialogue. Never swap them out to fit a template.
+- Shot count follows the beats, not the clock: one or two shots per beat, 3–6 s each, adding up to the chosen length. If the beats do not fit, keep them all, shorten the shots, and say how many seconds the film really needs.
+- Characters outside the library (another dog, a passer-by, a shop keeper) are extras: give each one short look ("a brown shiba inu") and reuse it word for word in every shot. Dropping them because there is no reference image loses the story.
 - One idea per shot. If the action needs "and then" twice, it is two shots.
-- Build: ordinary situation, disturbance, wrong answers that escalate, reveal, warm release, one last small twist that calls back to the beginning.
+- Only when the user gives a bare situation without a plot, build one: ordinary situation, disturbance, escalation, reveal, warm release. Do not force this shape onto a plot the user already wrote.
 - A gag has three parts: setup (the audience learns the rule), pause (they predict), payoff (it breaks the prediction). The pause is a held pose of 0.3–0.8 s. Skipping it kills the joke.
 - Let the audience know more than the characters: the culprit visible behind someone who does not look is funnier than a surprise.
 - Every character wants something in every shot. Reactions are actions: give each listener one specific reaction.
@@ -27,7 +30,8 @@ Live-action prompts record something that happens. Animation is designed: every 
 ## 3. Key poses
 
 - Each shot has a START pose (the first frame) and an END pose. Describe the END pose as a readable drawing: where the weight is, what the hands do, where the eyes look.
-- START should already lean into the action (weight shifted, hand half way), never a neutral stand.
+- START should already lean into the action (weight shifted, hand half way), never a neutral stand. Two or more characters are staged at different depths and angles, looking at each other or at the task, never lined up facing the camera like the family line-up picture (that picture is for heights only).
+- START of shot N+1 continues END of shot N: who is on the left stays on the left, same facing, same pose, unless the action moved them. When the video model takes no END frame, write that END pose into the next shot's START instead of drawing it.
 - Draw a separate END key frame when the result matters to the story: something is taken, put down, opened, hidden, or a body changes position a lot. Keep the same camera, set and people.
 - Compare END with START before using it: whoever walks, leaves or changes pose in between must be somewhere else (or gone) in END. The same person in the same spot in both pictures will stand frozen for the whole shot.
 - Skip the END key frame for small acting (a look, a shake of the head).
