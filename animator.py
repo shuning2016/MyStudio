@@ -15,7 +15,7 @@ from pathlib import Path
 
 import requests
 import skillbook
-from _anime import MAX_EXTRAS, MAX_ITEMS, MAX_VERSIONS, SFX, STYLES, UNCHECKED, VOICES, chosen, clean, ends_of, fit, items_in, notes_for, wants_ends
+from _anime import MAX_EXTRAS, MAX_ITEMS, MAX_VERSIONS, SFX, STYLES, UNCHECKED, VOICES, chosen, clean, ends_of, fit, items_in, notes_for, shot_floor, wants_ends
 from sound import Sound
 from maclib import to_jpeg
 from _core import TOOLS
@@ -100,13 +100,14 @@ class Anime:
 - who 只能写素材库里的角色。故事需要素材库以外的人或动物（别的狗、路人、店员、同学）时，写进这一镜的 extras：每个用一句外貌说明（例如「一只棕色柴犬」「穿蓝外套的路人」），同一个配角每一镜都用同一句说明，每镜最多 {MAX_EXTRAS} 个。不能因为素材库里没有，就把他们从故事里去掉。
 - frame 写这一镜**开始那一刻**的静止画面：景别、每个出场角色（含配角）在哪、朝哪边、什么姿势和表情、关键道具的位置和数量。frame 里身体已经在做 action 开头的那个动作（重心已经移过去、手到一半），不要立正站好；两个以上的角色不要排成一排正对镜头，要有前后远近、互相看着或看着要做的事。action 按时间写接下来几秒发生什么：先有一点预备动作，再快速做出主要动作，最后停在一个看得清的姿势上；必须能从 frame 那个画面自然动起来。
 - 左右站位前后要接得上：上一镜结尾谁在左、谁在右、朝哪边，下一镜开头保持一样，除非动作里写了谁走到了另一边。
+- 人不能凭空消失：同一个场景里拍到全场的镜头（全景、远景），前面在场、没交代离开的人都要写进 who（可以在远处、小一点、背对镜头）；有人要离开，在 action 里写他往哪边走出画面。近景、特写只拍一部分人没关系。
 {ends}
 - 要进门、出门的镜头：frame 里让他已经走到门口、身体正对门洞，中间没有家具挡着，一两步就能走出去；不要让他站在离门很远的前景里。
 - 前后要连得上：上一镜留在桌上、地上的东西，下一镜同一个地方还要看得见就在 frame 里写出来；同一个人的鞋子、手里的东西，没有写换掉就一直一样。
 - tone 写这句台词的语气（例如「惊慌，越说越小声」）。sfx 是音效，只能从这些里选：{"、".join([*SFX, *(k for k in ros.get("sfx") or {} if k not in SFX)])}；at 是从这一镜开头算的秒数，放在碰到、发现的那一下；每镜最多 2 个，多数镜头不用。
 - fade 只在时间或地点跳跃时为 true（先黑一下再进来），其余 false。
 - 角色只能做身体做得到的事；动物不说话、不像人一样用手。
-- line 是字幕，最多 14 个字，写成「谁：说什么」；大约一半的镜头不需要，留空。line_at 是这句台词从这一镜开头算第几秒开口（数字，单位秒）：放在主要动作之后、说话的人已经入画站定之后，并留够说完的时间（每秒约 4.5 字）。
+- line 是字幕，最多 14 个字，写成「谁：说什么」；大约一半的镜头不需要，留空。line_at 是这句台词从这一镜开头算第几秒开口（数字，单位秒）：放在主要动作之后、说话的人已经入画站定之后，并留够说完的时间（配音每秒只说约 3 个字，带语气更慢；说完到这一镜结束至少留半秒，台词不能说到下一镜）。
 - locs 是场景，尽量只用 1–2 个。desc 写清楚空场景里有什么家具、颜色、窗户和光从哪边来，不写人物。
 - items 是最要紧的道具（故事围着它转、至少两镜看得见、长什么样不能变的），最多 {MAX_ITEMS} 样，没有就给空数组；会先给每样画一张定稿图，所以 desc 写清楚形状、颜色（每种颜色在哪）、材质、和孩子的手比有多大。name 用最短的叫法（例如「彩钻」），shots 里提到它时都用这个叫法。每一镜的 items 照抄 frame 里看得见的那几样的 name。
 - props 写贯穿全片的道具长什么样（形状、颜色、数量），每一镜都会照着画。给动物吃的东西要安全（狗不能吃巧克力、葡萄、洋葱）。
@@ -187,7 +188,7 @@ class Anime:
         sb.pop('plot_unchecked', None)
         if els is None:
             sb['plot_unchecked'] = True
-        secs, need = fit(sb['shots'], dur)
+        secs, need = fit(sb['shots'], dur, lo=shot_floor(p.get('tools')))   # 已选模型（如 Muse 最短 4 秒）就按它的最短时长排
         sb['shots'] = [dict(s, sec=x) for s, x in zip(sb['shots'], secs)]
         said = int(sb.pop('need_sec', 0) or 0)   # 模型自己说放不下：只在镜头确实挤（平均不到 4 秒）时才信
         need = max(need or 0, said if dur / max(1, len(secs)) < 4 else 0)

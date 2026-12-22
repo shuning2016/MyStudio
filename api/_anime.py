@@ -17,6 +17,7 @@ STYLES = {'C': '手绘', 'A': '精致 3D'}
 SHEETS = r'(\d*(转面图|表情图|脸部特写|动作图|细节图|耳朵尾巴情绪|和家人互动|细节与道具)|正面|侧面|透明底|.*总览)'
 MAX_SHOTS, SEC = 15, (3, 10)   # 一镜最短 3 秒（可灵最短 3 秒；Muse、Seedance 报价时按 4 秒算）
 BEAT_SEC = (3, 6)   # 按节拍定镜头时每镜的常用长度
+SPEECH_CPS, SPEECH_PAD = 3.3, 0.3   # 配音语速（字/秒）和开口前后的空白，见 _need
 MAX_EXTRAS = 3   # 每镜最多几个素材库以外的配角
 UNCHECKED = 'AI 这次没能检查这张图，请自己看一眼（人数、长相、衣服）'   # 检查出错时记成一处问题，animator 也用
 MAX_VERSIONS = 6
@@ -236,6 +237,15 @@ def notes_of(sb):
         who, text = _speech(s['line'])
         if text and who in {c['name'] for c in sb['cast']} and who not in s['who']:
             out.append(f'第 {i + 1} 镜说话的{who}不在画面里，会变成画外音')
+    # 同一个场景里拍到全场的镜头（全景、远景），前面在这个场景出过场的人却不在：观众会以为人凭空消失（2026-12-22 西花那部最后一镜）
+    seen = []
+    for i, s in enumerate(shots):
+        if i and (s['loc'] != shots[i - 1]['loc'] or s.get('fade')):
+            seen = []
+        gone = [w for w in seen if w not in s['who']]
+        if gone and size(s) in ('全景', '远景') and not any(w in s['action'] + s['frame'] for w in gone):
+            out.append(f'第 {i + 1} 镜是{size(s)}，前面在场的{"、".join(gone)}不在画面里，会像凭空消失；把人写进来，或者交代他们去了哪')
+        seen += [w for w in s['who'] if w not in seen]
     if len(shots) >= 5 and sum(s['sec'] for s in shots) / len(shots) > 7:
         out.append('平均每镜超过 7 秒，节奏会偏慢')
     if sb.get('plot_unchecked'):
@@ -262,9 +272,22 @@ def notes_for(notes, who, names):
 
 
 def _need(line):
-    """把这句台词说完要几秒（中文约每秒 4.5 字）。"""
+    """把这句台词说完要几秒。按配音实测定（2026-12-22 量了 19 句：平均每秒 3.4 字，带语气的慢到 2.2 字；
+    开口前后还有约 0.3 秒空白）：每秒按 3.3 字算、再加 0.3 秒，宁可镜头长一点，也别让台词说到下一镜。"""
     text = spoken(line)
-    return len(re.sub(r'\W|_', '', text)) / 4.5 if text else 0
+    return len(re.sub(r'\W|_', '', text)) / SPEECH_CPS + SPEECH_PAD if text else 0
+
+
+def shot_floor(tools):
+    """选好的视频模型一段最短几秒（Muse、Seedance、Veo 是 4 秒）：每镜至少这么长，动作和台词按片子里真实的长度排。
+    2026-12-22：分镜写 3 秒、Muse 出 4 秒，动作 3 秒做完就停着等，剪掉停帧后接缝一停一动。没选模型按 BEAT_SEC。"""
+    return max([BEAT_SEC[0]] + [take_dur(t, 0) for t in tools or [] if t in TOOLS])
+
+
+def floor_shots(sb, tools):
+    """每镜秒数补到所选模型的最短时长（只加不减）；台词时刻不动。返回新分镜。"""
+    lo = shot_floor(tools)
+    return dict(sb, shots=[dict(s, sec=max(s['sec'], lo)) for s in sb['shots']]) if any(s['sec'] < lo for s in sb['shots']) else sb
 
 
 def fit(shots, total, lo=BEAT_SEC[0], hi=BEAT_SEC[1]):
@@ -319,7 +342,7 @@ def clean(sb, ros):
                 who.append(w)
         loc = x.get('loc') if x.get('loc') in locs else next(iter(locs))
         line = _t(x.get('line'), 40); text = spoken(line); talk = _need(line)
-        need = math.ceil(talk + .7) if text else 0   # 中文约每秒 4.5 字：镜头至少够把台词说完
+        need = math.ceil(talk + .7) if text else 0   # 镜头至少够把台词说完（语速见 _need）
         sec = max(SEC[0], min(SEC[1], max(need, int(round(float(x.get('sec') or 5))))))
         extras = [e for e in (_t(e, 30) for e in (x.get('extras') or []) if isinstance(e, str)) if e][:MAX_EXTRAS]
         timing = {}
@@ -466,6 +489,7 @@ def act(db, req, max_usd):
         p['storyboard'] = sb = clean(req.get('storyboard') or p['storyboard'], p['roster'])
         if 'tools' in req or req.get('tool'):   # 先定视频模型再出图：都不收尾帧就不画结束画面
             p['tools'] = _tools_of(req)
+        p['storyboard'] = sb = floor_shots(sb, p.get('tools'))
         ends = wants_ends(p)
         _expect(req, draw_usd(len(sb['shots']) + (n_ends(sb) if ends else 0), to_draw(sb)))
         p['frames'] = [dict(v=[], pick=0, status='todo') for _ in sb['shots']]; p['plates'] = {x['id']: dict(v=[], pick=0, status='todo') for x in sb['locs'] + sb['items']}
@@ -567,6 +591,8 @@ def act(db, req, max_usd):
         p.update(tools=[q['tool']], resolution=q['resolution'], sound=q['sound'], audio=False, duration=q['duration'], n_images=len(q['secs']) + len(ends_of(p)), subs=subs,
                  est_usd=q['usd'], music=p['storyboard'].get('music') or None)
         p['voice'] = q['voice']
+        # 分镜秒数改成这个模型真正出的长度（Muse 最短 4 秒、Veo 只有 4/6/8）：写动作提示词、排台词都按片子里的真实长度
+        p['storyboard'] = dict(p['storyboard'], shots=[dict(s, sec=d) for s, d in zip(p['storyboard']['shots'], q['secs'])])
         tasks = _tasks(p, q, subs, bool(req.get('title')) and req.get('only') is None, bool(req.get('twos'))); new = 'queued'
         if req.get('only') is not None:
             for k in ('ai_usage', 'animatic'):

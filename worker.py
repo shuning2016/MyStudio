@@ -498,7 +498,7 @@ class Worker:
                 continue
             t['reviewing'] = True; self.save(job)
             try:
-                t['review'] = self.planner.review(t['local'], job['prompt'], p.get('storyboard'), t['segs'], images, t.get('cut_times'))
+                t['review'] = self.planner.review(t['local'], job['prompt'], p.get('storyboard'), t['segs'], images, t.get('cut_times'), title=t.get('title') or '')
                 if p.get('mode') != 'anime':
                     self._learn(lambda db: _lessons.note_review(db, t['tool'], t['review'], job=job['id']))
             except Exception as e:

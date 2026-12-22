@@ -685,7 +685,7 @@ Every issue appears in triage exactly once.'''
         return got
 
     # ---- 5 成片复核 ----
-    def review(self, video, idea, sb, segs, photos=None, cut_times=None):
+    def review(self, video, idea, sb, segs, photos=None, cut_times=None, title=''):
         """Claude 不收视频，所以抽帧看：每秒 4 帧（最多 REVIEW_FRAMES 帧，长片自动放稀）+ 每个接缝前后各 1 帧 + 原照片。
         每条问题要写明依据是哪几帧；指不出帧的不收（2026-12-18：每秒 1 帧时把「妈妈咬到冰激凌」看漏、把原图就有的红袖当成问题）。
         返回 {verdict, summary, issues:[{seg,t,severity,type,desc,fix}], limits}。只挑问题，不触发任何重做。"""
@@ -726,6 +726,8 @@ Every issue appears in triage exactly once.'''
 - 角色离不离谱：脸型、眼镜、发长、衣服图案、身高比例有没有偏离分镜图；转头时脸有没有变形。
 - 关键姿势：这一镜的动作有没有做完，笑点或结果看不看得清；道具数量前后对不对。
 - 没有台词的人嘴是不是一直在动；所有人是不是同时乱动；背景有没有跟着晃；画风有没有往写实滑。'''
+        if title:   # 2026-12-22：复核把片头的片名当成了提前出现的台词字幕，触发了修不好的重做
+            content[0]['text'] += f'\n片头约 0.4–2.8 秒，画面左下方那行小字「{title}」是成片自己加的片名字卡，不是台词字幕，不算问题。'
         for i, b in enumerate(photos or []):
             content += [{'type': 'text', 'text': f'【原照片 {i + 1}】'}, img(_shrink(b, 1024))]
         few = dur <= 6.5                                             # 短片看大图，长片看小图，控制费用
@@ -753,6 +755,8 @@ verdict：good=没有明显问题；minor=有小瑕疵但能用；redo=至少一
                 continue
             seen = [x for x in (_num(v) for v in (x.get('frames') if isinstance(x.get('frames'), list) else [])) if x is not None and any(abs(x - y) < .13 for y in shots)]
             if not seen:   # 指不出是哪一帧看到的：不采信
+                dropped += 1; continue
+            if title and len(title) >= 2 and title in str(x.get('desc') or '') and min(seen) < 3.2:   # 说的是片头片名字卡：不是视频的问题，重做也修不了
                 dropped += 1; continue
             if 1 <= seg <= len(segs):
                 issues.append(dict(seg=seg, t=t, frames=seen[:6], severity='high' if x.get('severity') == 'high' else 'low', type=str(x.get('type') or '')[:10],

@@ -143,9 +143,13 @@ class Sound:
     @staticmethod
     def _layout(files, at, sec, spill, text, last=False):
         """一镜里几个人的台词怎么排：[(文件, 秒数)] → [dict(f, at, dur)]。说不完最多加快到 MAX_SPEED 倍，再说不完就让它延续到下一镜；最后一镜没有下一镜，改成早点开始说。"""
-        at = max(at, spill + GAP if spill else 0.0)
-        durs = [x[1] for x in files]; room = max(.3, sec - at - TAIL)
+        floor = spill + GAP if spill else 0.0
+        at = max(at, floor)
+        durs = [x[1] for x in files]
         seq = sum(durs) + GAP * (len(durs) - 1)
+        if seq > sec - at - TAIL:   # 排不下先往前挪（最早到上一句说完），再考虑加快、延续到下一镜（2026-12-22：说到下一镜，字幕挂在别人的镜头上）
+            at = max(floor, min(at, sec - TAIL - seq))
+        room = max(.3, sec - at - TAIL)
         mode = 'seq' if len(durs) == 1 or seq <= room else 'chorus'
         need = seq if mode == 'seq' else max(durs) + STAGGER * (len(durs) - 1)
         sp = min(MAX_SPEED, need / room) if need > room else 1.0
@@ -195,17 +199,17 @@ def sfx_at(at, talk, sec):
 
 def settle(cues, edges):
     """配音是出片前按计划秒数排的，真正的镜头会短一点（剪了段尾停帧、模型给的长度有出入）。按实际切点再理一遍：
-    上一句没说完，下一句顺延；最后一镜超出片尾就往前挪；音效重新让开台词。返回 (新 cues, [(第几镜, 超出秒数)])，不改传进来的。"""
+    上一句没说完，下一句顺延；说过这一镜的切点就往前挪；音效重新让开台词。返回 (新 cues, [(第几镜, 超出秒数)])，不改传进来的。"""
     out, over, busy = [], [], 0.0   # busy：上一句在成片里说到第几秒
     for i, (q, a, b) in enumerate(zip(cues, edges, edges[1:])):
         v = [dict(x) for x in q['voice']]; carry = max(0.0, busy - a)
         if v:
             first = min(x['at'] for x in v); low = carry + GAP if carry else 0.0
             shift = max(0.0, low - first)
-            if i == len(cues) - 1:
-                late = max(x['at'] + x['dur'] for x in v) + shift - (b - a)
-                if late > 0:
-                    shift -= min(late, first + shift - low)
+            # 说过了真正的切点就往前挪（最早到上一句说完）：最后一镜不能超出片尾；别的镜头说完到切点留 TAIL 秒，免得字幕挂到下一镜
+            late = max(x['at'] + x['dur'] for x in v) + shift - (b - a) + (0 if i == len(cues) - 1 else TAIL)
+            if late > 0:
+                shift -= min(late, max(0.0, first + shift - low))
             for x in v:
                 x['at'] = round(x['at'] + shift, 2)
             busy = a + max(x['at'] + x['dur'] for x in v)

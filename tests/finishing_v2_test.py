@@ -169,9 +169,9 @@ F = v[0][0]['f']
 V = lambda at, dur, t='x': dict(f=F, at=at, dur=dur, text=t)
 raw = [dict(voice=[V(.3, 2.6)], sfx=[]), dict(voice=[V(.35, 1.0)], sfx=[dict(f=F, at=.5)])]
 got, over = sound.settle(raw, [0, 2.0, 5.0])
-check('实际镜头比计划短：下一句顺延，不和上一句叠着说', got[1]['voice'][0]['at'] >= .9 + sound.GAP - .01 and raw[1]['voice'][0]['at'] == .35, got)
+check('实际镜头比计划短：先往前挪到开头（0.3→0），还是说不完才延续；下一句顺延，不和上一句叠着说', got[0]['voice'][0]['at'] == 0 and got[1]['voice'][0]['at'] >= .6 + sound.GAP - .01 and raw[1]['voice'][0]['at'] == .35, got)
 check('顺延后音效也重新让开台词', got[1]['sfx'][0]['at'] >= got[1]['voice'][0]['at'] + 1.0, got[1])
-check('实际超出多少如实报出来', len(over) == 1 and over[0][0] == 0 and abs(over[0][1] - .9) < .02, over)
+check('实际超出多少如实报出来（挪过以后还超 0.6 秒）', len(over) == 1 and over[0][0] == 0 and abs(over[0][1] - .6) < .02, over)
 got, over = sound.settle([dict(voice=[V(2.0, 1.5)], sfx=[])], [0, 3.0])
 check('最后一镜说不完：往前挪，不被片尾截掉', got[0]['voice'][0]['at'] + 1.5 <= 3.0 and not over, (got, over))
 _, e1 = S.cues(dict(cast=SB['cast'], shots=[SB['shots'][3]]), td / 'snd')
@@ -181,7 +181,7 @@ check('下一镜没配音：它的字幕等上一句说完再出，上一句不�
 check('两句挨着说：音效挪到都说完之后，不塞进缝里', sound.sfx_at(.5, [(.3, 1.0), (1.12, 1.8)], 5) >= 1.8)
 tk = dict(anime=True, subs=['a', 'b'], cues=raw, segs=[dict(duration=2), dict(duration=2)], warn='别的提醒')
 four2 = td / 'four2.mp4'; four2.write_bytes(four.read_bytes()); finishing.finish_inplace(four2, False, cuts=[2.0], task=tk)
-check('任务提醒里如实写，原来的提醒不丢', '别的提醒' in tk['warn'] and '第 1 镜台词比镜头长 0.9 秒，会延续到下一镜' in tk['warn'], tk['warn'])
+check('任务提醒里如实写，原来的提醒不丢', '别的提醒' in tk['warn'] and '第 1 镜台词比镜头长 0.6 秒，会延续到下一镜' in tk['warn'], tk['warn'])
 w1 = tk['warn']; finishing.finish_inplace(four2, False, cuts=[2.0], task=tk); check('重做一次不重复写', tk['warn'] == w1, tk['warn'])
 check('照片版最后一次编码也在 crf 17–18', "'-crf', '18'" in inspect.getsource(finishing.finish))
 
