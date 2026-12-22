@@ -1,5 +1,6 @@
 """素材库测试：文件夹 / 文件增删改、回收站、分块上传 → Mac 取下、从生成结果存入、生成时引用素材。
 本地 SQLite + 本地 Blob + ffmpeg 现场做的小图小视频，不连外部服务。运行：python3 tests/library_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

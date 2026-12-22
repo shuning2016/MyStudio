@@ -1,5 +1,6 @@
 """真浏览器测素材库页面：新建文件夹、上传、打开详情改名、删除恢复；简单版从素材库选照片。
 本机服务 + 内存数据库 + 临时目录，不连外部服务。截图存 /tmp/mv_lib_*.png。运行：python3 tests/library_ui_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, importlib.util, os, sys, tempfile, threading, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

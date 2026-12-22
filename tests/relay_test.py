@@ -1,5 +1,6 @@
 """方案 B2 队列的本地端到端测试：真 SQLite + 假 Blob + 假 Compass，不连任何外部服务。
 运行：python3 tests/relay_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, sqlite3, sys, tempfile, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'api')); sys.path.insert(0, os.path.join(ROOT, 'tests'))

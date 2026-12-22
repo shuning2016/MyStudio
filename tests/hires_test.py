@@ -1,5 +1,6 @@
 """480p 试片 → 按复核问题重写提示词 → 重做 → 变清晰（放大 / 用草稿正式出片）。假 Compass + ffmpeg 真视频，不花钱。
 运行：python3 tests/hires_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

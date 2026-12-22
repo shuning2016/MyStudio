@@ -1,5 +1,6 @@
 """看图 + 分镜 + 确认 + 配乐 的端到端测试：本地 SQLite + 假 Blob + 假 Compass（对话 / 视频 / 配乐），不连外部服务。
 运行：python3 tests/storyboard_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

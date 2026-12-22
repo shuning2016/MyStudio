@@ -1,5 +1,6 @@
 """分段接力（pipeline.py + _core.segments）测试：假 Compass + ffmpeg 现场生成的真视频，不连任何外部服务。
 运行：python3 tests/pipeline_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

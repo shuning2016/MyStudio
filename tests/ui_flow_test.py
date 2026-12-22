@@ -1,6 +1,7 @@
 """真浏览器走一遍新流程：素材 → AI 看图写分镜 → 改分镜 → 确认 → 生成 → 配乐成片。
 本机服务（server.Handler）+ 内存数据库 + 假 Compass，不花钱。截图存 /tmp/mv_ui_*.png。
 运行：python3 tests/ui_flow_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, importlib.util, os, sys, tempfile, threading, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -1,5 +1,6 @@
 """真浏览器走一遍动画故事页面：写故事 → 改分镜 → 看画面、标记重画 → 选模型生成 → 成片 → 换模型再做。
 本机服务 + 内存数据库，Mac 那边的结果直接写进数据库，不连外部服务。截图 /tmp/mv_anime_*.png。运行：python3 tests/anime_ui_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, importlib.util, json, os, sys, tempfile, threading, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

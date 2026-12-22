@@ -1,6 +1,7 @@
 """后期第二版：台词按 line_at 出现、台词超长如实提示、动画剪段尾停住的帧且每个接缝都记切点、切点对不上不丢字幕、
 片头片名不压第 1 镜、无损中间文件、一拍二默认关、环境声听得见、音效让开台词。本机 ffmpeg 现场做小视频，不调付费接口。
 运行：python3 tests/finishing_v2_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, inspect, math, os, re, subprocess, sys, tempfile
 from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))

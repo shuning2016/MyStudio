@@ -1,5 +1,6 @@
 """Muse Video 2：只收首帧、只有 720p。规划、提交内容、分段生成、重做都按这个来。假服务，不花钱。
 运行：python3 tests/muse_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import os, sys, types, tempfile
 from pathlib import Path
 from unittest import mock

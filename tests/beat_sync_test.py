@@ -1,4 +1,5 @@
 """剪辑点踩音乐重拍 + 分镜按秒数排动作量（2026-12-20，都不花钱）。离线测试，用 ffmpeg 合成的节拍。"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent

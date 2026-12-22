@@ -1,6 +1,7 @@
 """按模型分开的提示词写法（2026-12-22）：Muse / Veo 一段自然英文、可灵短块、Seedance 保留块结构；不要秒级时间表；
 只收首帧的模型（TOOLS[tool]['last'] 为 False）不提尾帧；检查器不再逼写 mm / km/h / Kelvin / HANDOFF；改写不越改越长。
 全部用假模型，不花钱。运行：python3 tests/prompt_style_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import json, os, re, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]

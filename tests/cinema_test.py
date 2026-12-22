@@ -1,5 +1,6 @@
 """电影化后期（finishing.py）+ 环境声垫底（pipeline.mix_music）+ 电影摄影 skill 接进提示词。本机 ffmpeg 现场做小视频，不花钱。
 运行：python3 tests/cinema_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import os, sys, subprocess, tempfile
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

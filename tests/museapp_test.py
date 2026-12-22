@@ -1,5 +1,6 @@
 """自己的 Muse 账号（museapp）：Mac 记交接、Muse 取活交回、Mac 下载拼片。假存储、假 Muse，不花钱、不联网。
 运行：python3 tests/museapp_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import os, sys, tempfile, time, types
 from pathlib import Path
 from unittest import mock

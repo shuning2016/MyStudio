@@ -1,5 +1,6 @@
 """动画故事：认角色 → 写分镜 → 画图（自动复查重画）→ 生成 → 拼接加字幕 → 失败代替、回到画面、重做一镜。
 全部用假接口 + ffmpeg 真视频，不连外部服务。运行：python3 tests/anime_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

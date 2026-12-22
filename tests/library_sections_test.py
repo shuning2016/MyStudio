@@ -1,5 +1,6 @@
 """素材库固定分区（2026-12-20）：角色 / 场景 / 成品（照片视频、动画）。
 做动画可以直接选「场景」里的图（不花钱画），画好的场景能存回「场景」，成品默认进「成品」。离线测试。"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent

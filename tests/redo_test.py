@@ -1,5 +1,6 @@
 """单段重做 + 多版本挑选：先真走一遍生成（假 Compass + ffmpeg 真视频），再只重做一段、换回旧版本、各种出错情况。
 运行：python3 tests/redo_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

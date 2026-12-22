@@ -1,5 +1,6 @@
 """2026-12-20 三个不花钱的质量功能：片尾字卡、经验库、难的一段先拍。离线测试，ffmpeg 真视频 + 假模型接口。
 运行：python3 tests/polish_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent

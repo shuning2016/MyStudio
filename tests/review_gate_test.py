@@ -1,6 +1,7 @@
 """质检闭环（2026-12-22）：成片复核有严重问题就不算「完成」（needs_fix）；Muse 我的账号（不花钱）自动按问题重做最多 2 轮；
 复核和写提示词用不同的模型；verdict 只按保留下来的问题推；动画试拍。假接口 + ffmpeg 真视频，不连外部服务。
 运行：python3 tests/review_gate_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import copy, json, os, sys, tempfile, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent

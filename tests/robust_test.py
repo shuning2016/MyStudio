@@ -1,4 +1,5 @@
 """故障场景：防重复扣费、付费视频不丢、任务不卡死。假服务，不花钱。运行：python3 tests/robust_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import copy, json, os, sys, tempfile, threading, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

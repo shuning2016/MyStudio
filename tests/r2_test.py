@@ -1,4 +1,5 @@
 """云端存储换成 Cloudflare R2（2026-12-19：Vercel Blob 超额度被停用）。离线测试，不连网。"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import os, sys, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent

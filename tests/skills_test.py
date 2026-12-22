@@ -1,5 +1,6 @@
 """导演 skill 接入测试：skill 文件被读进请求、按内容挑 skill、提示词检查与自动修正、生成时真的用上。假 Compass，不花钱。
 运行：python3 tests/skills_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -1,5 +1,6 @@
 """看完图之后改设置 / 分镜文字：报价和生成都用最新的，不重新看图。
 本地 SQLite + 假 Blob + 假 Compass，不连外部服务。运行：python3 tests/live_settings_test.py"""
+import _cleanup  # noqa: F401,E402  跑完删掉测试建的临时目录
 import base64, os, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
