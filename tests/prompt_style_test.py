@@ -120,8 +120,8 @@ for tool in TOOLS:
     check(f'动画·{tool}：一个主动作 + 一个反应，第一帧就在动，结尾停在清楚的姿势', all(x in ask for x in ('ONE main action', 'one reaction', 'already moving in the first frame', 'clear, readable pose')))
     check(f'动画·{tool}：道具开头描述一次，之后用简称', 'once, at the start' in ask and 'SAME phrase' not in ask)
     check(f'动画·{tool}：其他人有自然的小动作', 'small natural movements' in ask and 'only one moves at a time' not in ask)
-    check(f'动画·{tool}：字数上限按模型', f'at most {lim} characters' in ask and lim <= skillbook.BUDGET[tool])
-    check(f'动画·{tool}：提示词写进分镜', t['segs'][0]['prompt_en'] == PARA)
+    check(f'动画·{tool}：字数上限按模型（留出代码加的人数那句）', f'at most {lim - 260} characters' in ask and lim <= skillbook.BUDGET[tool])
+    check(f'动画·{tool}：提示词写进分镜，最后带人数那句', t['segs'][0]['prompt_en'].startswith(PARA) and 'nobody appears twice' in t['segs'][0]['prompt_en'])
     if tool in OPEN:
         check(f'动画·{tool}：不出现 last-frame / LAST FRAME / END STATE / HANDOFF', not END_WORDS.search(ask), END_WORDS.findall(ask))
         check(f'动画·{tool}：结尾写一句主动作完成后的姿势', 'pose after the main action' in ask)

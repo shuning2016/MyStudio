@@ -45,6 +45,16 @@ REAL_TAIL = ('the REAL last frame of the previous shot (from the finished video)
              'Do NOT copy its camera: use the shot size and camera of THIS shot, clearly closer, clearly wider or from a clearly different angle, on the same side of the action. Build the NEW frame that FRAME describes:')
 
 
+def cast_line(s):
+    """每段动作提示词最后都加这句（代码加，不靠模型记得写）：这一镜一共几个角色、都已经在第一帧里、没人再进来、谁都不会出现两次。
+    2026-12-22：第一帧里牵柴犬的路人在远处很小，提示词却写他在近处对峙，Muse 在近处又造了一个，同一画面两个路人两只柴犬。"""
+    n = len(s.get('who') or []) + len(s.get('extras') or [])
+    if not n:
+        return 'Nobody else appears in this shot: no people and no animals enter.'
+    return (f'Exactly {n} character{"s" if n > 1 else ""} (people and animals together) in this whole shot, the same ones as in the first frame. '
+            'Nobody new walks in, and nobody appears twice: anyone who is small or far away in the first frame walks or turns towards the action, a second copy never appears.')
+
+
 class Anime:
     def __init__(self, planner, library, base, token, out, publish, post=requests.post, log=print, retry_s=5):
         """publish(路径)->给页面看的链接（7 天）。"""
@@ -735,7 +745,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
 {form}
 - Name people by their looks (for example "the girl with round glasses and long hair"), since the model does not know names.
 - ACTION: ONE main action and one reaction, in order, joined with "then" / "as"; beats in order, free of seconds and timestamps. The mover is already moving in the first frame (weight shifted, hand on the way), and anybody who walks, runs or leaves covers ground from the start, from where to where. {close[0].upper() + close[1:]}. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them.
-- OTHERS IN FRAME: the main character does the main action; everybody else keeps small natural movements (shifting weight, turning to look, a step closer, a reaction), so nobody stands frozen.
+- SAME CHARACTERS: describe only characters that are in the first frame, by where they are in it. If a character the action needs is small or far away in the image, say they walk closer from there. Never describe a character as if new.\n- OTHERS IN FRAME: the main character does the main action; everybody else keeps small natural movements (shifting weight, turning to look, a step closer, a reaction), so nobody stands frozen.
 - EXITS: when somebody leaves the view, give the path and the way out (which door or frame edge), finish the exit early in the shot, and say the place they left stays empty afterwards.
 - KEY PROPS: each has an approved design image below. Describe each key prop once, at the start of the prompt (shape, colour pattern, size compared with a hand), then call it by a short name ("the gem"), because the model may not see it in the first frame.
 - PERFORMANCE: only what the camera sees: where each person looks, one change of expression, one body reaction. MOTIVE, GOAL and OBSTACLE stay out of the prompt. If the shot has a speaking window, the speaker's lips move while the line is said and rest closed afterwards; the others keep their mouths closed and listen. The dog behaves like a real dog with expressive ears, eyes and tail.
@@ -747,7 +757,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         """把每镜的中文动作写成英文提示词（看着真正的首帧写），存进 prompt_en。only：只重写第几镜。"""
         p = job['params']; sb = p['storyboard']; tool = t['tool']; ambient = TOOLS[tool].get('ambient', False) and p.get('sound') == 'music'; cues = t.get('cues') or []
         todo = [s for s in t['segs'] if only is None or s['i'] == only]
-        top = skillbook.anime_budget(tool); ends = skillbook.ends_locked(tool)
+        top = skillbook.anime_budget(tool) - 260; ends = skillbook.ends_locked(tool)
         ask = f'''Write one image-to-video prompt per shot for an animated family film ({LOOK[p["style_key"]]}). The target model receives ONLY the first-frame image shown for that shot plus your text. Every shot is cut straight to the next one.
 
 Film idea (Chinese): {job["prompt"]}
@@ -797,7 +807,7 @@ Return JSON only: {{"prompts": {{{", ".join(f'"{s["i"]}": "..."' for s in todo)}
         if hard:
             raise PlanError(f'第 {"、".join(str(int(i) + 1) for i in hard)} 镜的动作提示词不合格')
         for s in todo:
-            s['prompt_en'] = got[str(s['i'])]
+            s['prompt_en'] = got[str(s['i'])].rstrip() + ' ' + cast_line(sb['shots'][s['i']])
 
     def cleanup(self, status, days=30):
         """status(任务编号)->状态，不在自己队列里返回 None。30 天没动过、而且已经做完或删掉的动画，清掉分镜图。"""

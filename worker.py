@@ -403,6 +403,15 @@ class Worker:
         images = self.fetch_images(job)   # 首次从云端取，之后（确认分镜、重启）用 Mac 本地缓存
         job['status'] = 'running'
         self.direct(job, images)
+        if p.get('mode') == 'anime' and p.get('voice', True) is not False:   # 有台词却没配音（2026-12-22：拼片时跳过了写提示词那一步，配音也跟着没做，片子只有字幕没声音）
+            for t in job['tasks']:
+                if t['status'] not in TASK_FINAL and not any(q.get('voice') for q in t.get('cues') or []) and any(s.get('line') for s in (p.get('storyboard') or {}).get('shots') or []):
+                    try:
+                        t['cues'], errs = self.anime.voices(job, [x['duration'] for x in t['segs']], True)
+                        if errs:
+                            t['warn'] = '；'.join(x for x in [t.get('warn'), *errs[:4]] if x)
+                    except Exception as e:
+                        t['warn'] = '；'.join(x for x in [t.get('warn'), f'配音没做成：{str(e)[:120]}'] if x); self.log('补配音没做成', job['id'], str(e)[:160])
         music = None
         if p.get('sound') == 'music':
             from _core import DEFAULT_MUSIC

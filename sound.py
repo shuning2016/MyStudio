@@ -239,6 +239,9 @@ def bus(items, dur, out):
 
 
 VOICE_LUFS, BED_LU, DUCK_DB, FINAL_LUFS = -16, -8, -6, -14   # 混音时台词 -16；音乐比台词低 8；说话时再让开 6（以前 10，环境声跟着没了）；最后台词拉到 -14（手机标准）
+# 说话时背景里「人声频段」再多让开：Muse 的原声在说话那几秒会自己生成一段人声（2026-12-22 频谱看到），和配音抢同一个频段，
+# 整体只让 6 dB 时 Shuning 听不清。只压 300–3500 Hz，低音（浪声、脚步）和高音保持只让 6 dB，环境声不会整个没了。
+VOICE_BAND, DUCK_BAND_DB = (300, 3500), -18
 
 
 def duck_expr(wins, depth_db=DUCK_DB, up=.15, down=.35):
@@ -255,7 +258,7 @@ def duck_expr(wins, depth_db=DUCK_DB, up=.15, down=.35):
 
 def mix(program, cues, edges, dur, out, td):
     """program：成片原来的声音（音乐 + 环境声），没有就是 None。
-    台词统一到 -16 LUFS 并加一点清晰度；音乐压在台词下面 8 LU，说话时按台词的确切时间再让开 6 dB；最后台词定在 -14 LUFS，峰值限制在约 -2 dB。
+    台词统一到 -16 LUFS 并加一点清晰度；音乐压在台词下面 8 LU，说话时按台词的确切时间再让开 6 dB，人声频段让开 18 dB；最后台词定在 -14 LUFS，峰值限制在约 -2 dB。
     2026-12-19《饼干失踪案》样片实测：原来台词只比音乐高 2–5 LU、整片 -19.5 LUFS，手机上听不清。没有任何声音返回 None。"""
     v = [(x['f'], a + x['at'], a + x['at'] + x.get('dur', 1.5)) for q, a in zip(cues, edges) for x in q['voice'] if Path(x['f']).is_file()]
     s = [(x['f'], a + x['at']) for q, a in zip(cues, edges) for x in q['sfx'] if Path(x['f']).is_file()]
@@ -266,7 +269,14 @@ def mix(program, cues, edges, dur, out, td):
         p_l = lufs(program)
         gain = (VOICE_LUFS + BED_LU - p_l) if p_l is not None else 0
         args += ['-i', str(program)]
-        fl.append(f"[0:a]aresample={R},aformat=channel_layouts=stereo,volume={gain:.2f}dB,volume='{duck_expr([(a, b) for _, a, b in v])}':eval=frame[p]"); lay = ['[p]']; n = 1
+        w = [(a, b) for _, a, b in v]; lo, hi = VOICE_BAND
+        if w:   # 分三段：人声频段让开 DUCK_BAND_DB，低、高两段只让开 DUCK_DB
+            fl.append(f"[0:a]aresample={R},aformat=channel_layouts=stereo,volume={gain:.2f}dB,acrossover=split={lo} {hi}:order=4th[pl][pm][ph];"
+                      f"[pl]volume='{duck_expr(w)}':eval=frame[ql];[pm]volume='{duck_expr(w, DUCK_BAND_DB)}':eval=frame[qm];[ph]volume='{duck_expr(w)}':eval=frame[qh];"
+                      f"[ql][qm][qh]amix=inputs=3:normalize=0[p]")
+        else:
+            fl.append(f"[0:a]aresample={R},aformat=channel_layouts=stereo,volume={gain:.2f}dB[p]")
+        lay = ['[p]']; n = 1
     if v:
         bus([(f, a) for f, a, _ in v], dur, td / 'v0.wav')   # 先做清晰度处理再量响度：压缩会让声音变小，量在前面就会偏小（2026-12-19 实测差了 5 LU）
         _run(['-y', '-i', str(td / 'v0.wav'), '-af', 'highpass=f=90,equalizer=f=3000:t=q:w=1.2:g=3,acompressor=threshold=0.1:ratio=3:attack=5:release=120', str(td / 'v.wav')], timeout=300)
