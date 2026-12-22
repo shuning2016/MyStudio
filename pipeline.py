@@ -18,6 +18,7 @@ from pathlib import Path
 
 from _core import segments, strip_duration_words, RATIO_VAL
 from _compass import crop_to, image_size, is_draft, is_internal
+from _qc import free as free_tool
 
 TASK_FINAL = ('done', 'failed', 'unknown', 'error', 'timeout')
 SEG_BAD = ('failed', 'unknown')
@@ -25,6 +26,7 @@ SEG_TIMEOUT_S = 90 * 60
 ANIME_PARALLEL = 4        # 动画镜头多：同时最多生成几镜
 # 难的一段先拍：3 段以上、剩下的段还要花 ≥ $1 时，先只拍最可能出错的那段，AI 看过没大问题再拍其余；
 # 有严重问题就停下来（任务状态 held）问用户：继续拍完，还是先不拍（剩下的段不扣钱）。
+# 2026-12-22：动画也先试拍；动画用免费工具（Muse 我的账号）时不看金额；免费工具试拍有严重问题先按问题改提示词自动重拍一次，还不行再停下来问。
 SCOUT_MIN_SEGS = 3
 SCOUT_MIN_REST_USD = 1.0
 
@@ -32,7 +34,7 @@ SCOUT_MIN_REST_USD = 1.0
 def scout_pick(t, photos=()):
     """选最可能出错的一段（段号）；不值得先试的返回 None。风险：画面里人多 > 每秒动作多 > 时长长。"""
     segs = t.get('segs') or []
-    if t.get('anime') or len(segs) < SCOUT_MIN_SEGS or any(s.get('task_id') for s in segs):
+    if len(segs) < SCOUT_MIN_SEGS or any(s.get('task_id') for s in segs):
         return None
     total = sum(float(s['duration']) for s in segs) or 1
     cands = [s for s in segs if s.get('first') != 'prev']
@@ -44,6 +46,8 @@ def scout_pick(t, photos=()):
         acts = len([x for x in re.split(r'[，,。；;、]|然后|接着|随后', s.get('beat') or '') if len(x.strip()) > 1])
         return people * 2 + acts / max(1.0, float(s['duration'])) * 10 + float(s['duration']) * .1
     pick = max(cands, key=risk)
+    if t.get('anime') and free_tool(t.get('tool')):   # 不花钱：省的是 Muse 的额度和时间，不设金额门槛
+        return pick['i']
     rest = float(t.get('usd_est') or 0) * (1 - float(pick['duration']) / total)
     return pick['i'] if rest >= SCOUT_MIN_REST_USD else None
 def seg_timeout(tool):
@@ -400,15 +404,17 @@ def ensure_segs(task, n_img):
 
 class Pipeline:
     def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep,
-                 make_music=None, cine=True, scout=None):
+                 make_music=None, cine=True, scout=None, scout_fix=None):
         """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。
-        scout(job_id, 任务, 段) -> 严重问题列表（空 = 没问题）：难的一段先拍完后由它让 AI 看一眼；None = 不先试。"""
+        scout(job_id, 任务, 段) -> 严重问题列表（空 = 没问题）：难的一段先拍完后由它让 AI 看一眼；None = 不先试。
+        scout_fix(job_id, 任务, 段, 问题) -> 是否已按问题改好这一段的提示词（免费工具试拍有问题时自动重拍一次用）。"""
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
         self.make_music = make_music
         self.out = Path(outdir); self.publish, self.log = publish, log
         self.check_s, self.sleep = check_s, sleep
         self.cine = cine
         self.scout = scout
+        self.scout_fix = scout_fix
 
     def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None):
         """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
@@ -504,12 +510,33 @@ class Pipeline:
             issues = []; self.log('试拍那段没检查成，照常继续', job_id, str(e)[:120])
         if not issues:
             sc['state'] = 'ok'; return False
+        if self._reshoot(job_id, t, s, sc, issues):
+            return False
         sc.update(state='ask', issues=issues[:4], at=time.time())
         for x in t['segs']:
             if x['status'] == 'queued':
                 x['status'] = 'held'
         t['status'] = 'held'; self._sum(t)
         self.log('试拍那段有严重问题，停下来等用户决定', job_id, t['tool'], sc['seg'] + 1, issues[:2])
+        return True
+
+    def _reshoot(self, job_id, t, s, sc, issues):
+        """免费工具（不花钱）试拍有严重问题：按问题改这一段的提示词，重拍一次；改不了、或已经重拍过，就交给用户决定。"""
+        if not (free_tool(t.get('tool')) and self.scout_fix) or sc.get('retried'):
+            return False
+        sc['retried'] = True; sc['first_issues'] = issues[:4]
+        try:
+            fixed = self.scout_fix(job_id, t, s, issues)
+        except Exception as e:
+            fixed = False; self.log('试拍那段按问题改提示词没成', job_id, str(e)[:120])
+        if not fixed:
+            return False
+        if s.get('local') and Path(s['local']).is_file():   # 第一次拍的留一份
+            keep = Path(s['local']).with_name(Path(s['local']).stem + '_scout1.mp4'); Path(s['local']).replace(keep); s['scout_take1'] = str(keep)
+        for k in ('task_id', 'local', 'src', 'submitted_at', 'finished_at', 'error', 'check_errors'):
+            s.pop(k, None)
+        s['status'] = 'queued'; sc['state'] = 'shooting'
+        self.log('试拍那段有严重问题，按问题改了提示词，自动重拍一次', job_id, t['tool'], s['i'] + 1, issues[:2])
         return True
 
     def _still(self, job_id, t, s, images):

@@ -6,6 +6,7 @@ Vercel 和本机共用：这里只报价、改任务记录、排队（status=red
 变清晰：t['hd'] 里每项是一条高清成片，原来的成片不动。
 """
 import json, re, time, uuid
+import _qc
 from _core import TOOLS, locks_end, per_second_usd, review_usd, MUSIC_USD, ENHANCE_USD_MIN
 
 REDO_PROMPT_USD = 0.28   # Opus 5.5 按问题改一段提示词（看抽帧、判断原因、出补丁，含可能的一次返工）
@@ -279,8 +280,10 @@ def _add_hd(t, req, max_usd):
 
 
 def _commit(db, jid, job, read_job, status='redo_queued'):
-    _, n = db.q("UPDATE MyVideoJob SET status=?, tasks=?, updated=? WHERE id=? AND status='done'",
-                [status, json.dumps(job['tasks'], ensure_ascii=False), time.time(), jid])
+    """status=None：不排队，只改记录，整单状态按质检结论重算（定稿后待处理 → 完成）。"""
+    status = status or _qc.job_status(job['tasks'])
+    _, n = db.q("UPDATE MyVideoJob SET status=?, tasks=?, updated=? WHERE id=? AND status=?",
+                [status, json.dumps(job['tasks'], ensure_ascii=False), time.time(), jid, job['status']])
     if n != 1:
         raise PermissionError('任务刚刚有变化，请刷新后再试')
     return read_job(db, jid)
@@ -308,13 +311,21 @@ def scout_answer(db, job, req, read_job):
         t.update(status='failed', error=f'你选了先不拍：剩下的段没有提交、没有扣钱。先拍的第 {k + 1} 段已计费，存在 Mac 的 outputs 里。可以改分镜后重新做。')
         sc['state'] = 'stop'
     left = [x for x in job['tasks'] if x.get('status') == 'held']
-    new = 'held' if left else 'queued' if any(x.get('status') not in ('done', 'failed', 'unknown', 'error', 'timeout') for x in job['tasks']) else (
-        'done' if any(x.get('status') == 'done' for x in job['tasks']) else 'failed')
+    new = 'held' if left else 'queued' if any(x.get('status') not in ('done', 'failed', 'unknown', 'error', 'timeout') for x in job['tasks']) else _qc.job_status(job['tasks'])
     _, k = db.q("UPDATE MyVideoJob SET status=?, tasks=?, updated=? WHERE id=? AND status='held'",
                 [new, json.dumps(job['tasks'], ensure_ascii=False), time.time(), job['id']])
     if k != 1:
         raise PermissionError('任务刚刚有变化，请刷新后再试')
     return read_job(db, job['id'])
+
+
+def queue_redo(job, req, max_usd):
+    """「按问题重做」：报价、核价、把勾选的问题变成修改说明，给要重做的段各加一个排队的版本（只改记录，不提交）。
+    页面上点按钮（request 的 op=redo）和 Mac 上免费工具的自动重做（worker.settle）都走这里。"""
+    q = quote(job, req, max_usd); t, segs = _segs(job, req); _expect(req, q['usd'])
+    notes, full = _notes(t, segs, req)
+    _add_takes(t, segs, q, notes, issues=full); _used(t, req.get('issues')); t.pop('fix', None)
+    return q
 
 
 def request(db, jid, req, max_usd, read_job):
@@ -334,7 +345,7 @@ def request(db, jid, req, max_usd, read_job):
         return {'options': hd_options(_find(job, req.get('n'), 0)[0], max_usd)}
     if job['status'] in ('redo_queued', 'redoing'):
         raise PermissionError('上一个修改还在处理，等它做完再改')
-    if job['status'] != 'done':
+    if job['status'] not in _qc.FINISHED:
         raise ValueError('视频还没生成好')
     if op in ('redo', 'prompts', 'redo_fix', 'pick') and _find(job, req.get('n'), 0)[0].get('final'):
         raise ValueError('这条已经定稿了；要再改，先点「继续修改」')
@@ -363,11 +374,9 @@ def request(db, jid, req, max_usd, read_job):
             if hd is not None and not (isinstance(hd, int) and 0 <= hd < len(t.get('hd') or []) and t['hd'][hd]['status'] == 'done'):
                 raise ValueError('找不到这个高清版本')
             t['saved'] = dict(hd=hd, at=time.time())
-        return _commit(db, jid, job, read_job, 'done')
+        return _commit(db, jid, job, read_job, None)
     elif op == 'redo':
-        q = quote(job, req, max_usd); t, segs = _segs(job, req); _expect(req, q['usd'])
-        notes, full = _notes(t, segs, req)
-        _add_takes(t, segs, q, notes, issues=full); _used(t, req.get('issues')); t.pop('fix', None)
+        queue_redo(job, req, max_usd)
     elif op == 'prompts':
         q = quote(job, req, max_usd); t, segs = _segs(job, req)
         if MODES[req['mode']]['edit']:
@@ -389,7 +398,7 @@ def request(db, jid, req, max_usd, read_job):
         _add_takes(t, segs, q, {x['seg']: x['note'] for x in fx['items']}, texts, ratio=fx.get('ratio')); _used(t, fx.get('mine')); t.pop('fix')
     elif op == 'drop_fix':
         t, _, _ = _find(job, req.get('n'), 0); t.pop('fix', None)
-        return _commit(db, jid, job, read_job, 'done')
+        return _commit(db, jid, job, read_job, None)
     elif op == 'issue_route':   # 只看看该记到哪一段，不写任何东西
         t, i, _ = _find(job, req.get('n'), req.get('seg'))
         return {'parts': route(t, req.get('desc'), i, (job['params'].get('storyboard') or {}).get('photos'), req.get('at'))}
@@ -401,10 +410,10 @@ def request(db, jid, req, max_usd, read_job):
                 t, i, s = _find(job, req.get('n'), x.get('seg')); _add_issue(t, i, s, x)
         else:
             t, i, s = _find(job, req.get('n'), req.get('seg')); _add_issue(t, i, s, req)
-        return _commit(db, jid, job, read_job, 'done')
+        return _commit(db, jid, job, read_job, None)
     elif op == 'issue_del':
         t, _, _ = _find(job, req.get('n'), 0); t['my_issues'] = [x for x in t.get('my_issues') or [] if x['id'] != req.get('issue')]
-        return _commit(db, jid, job, read_job, 'done')
+        return _commit(db, jid, job, read_job, None)
     elif op == 'hd':
         t, _, _ = _find(job, req.get('n'), 0); _add_hd(t, req, max_usd)
     else:

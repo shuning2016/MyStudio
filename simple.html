@@ -632,7 +632,7 @@ let watching=null, SBDONE=null;
 /* ---------- 开始新视频：清空页面，原来的视频留在「我的视频」里（还在做的会在后台继续） ---------- */
 function newVideo(){
   const dirty=$('prompt').value.trim()||S.photos.length;
-  const live=CUR&&!['done','failed','plan_failed','planned'].includes(CUR.status);
+  const live=CUR&&!['done','needs_fix','failed','plan_failed','planned'].includes(CUR.status);
   if((dirty||live)&&!confirm('开始一个新视频？'+(live?'\n当前这条还在处理，会在后台继续，做好后在「我的视频」里找。':'')+'\n页面上的想法、照片和设置会清空。'))return;
   watching=null; clearTimeout(watch.t); CUR=null; SB=null; SBDONE=null; pendingPreview=null;
   SRC={id:null,own:false,photos:[],idea:''};
@@ -654,7 +654,7 @@ async function watch(id,accepted=null){
     try{j=accepted||await api('/api/job?id='+encodeURIComponent(id));}
     catch(e){throw e;}
     if(watching!==id)return;
-    if(j.params?.mode==='anime'&&!['done','redo_queued','redoing'].includes(j.status)){location.replace('anime.html#job='+id);return;}   // 动画没出片之前都在动画页看
+    if(j.params?.mode==='anime'&&!['done','needs_fix','redo_queued','redoing'].includes(j.status)){location.replace('anime.html#job='+id);return;}   // 动画没出片之前都在动画页看
     const previous=CUR;
     if(previous&&previous.id!==id)saveReview();
     if(history.state?.studioJob!==id||location.hash.startsWith('#job=')){
@@ -1174,6 +1174,9 @@ function bindJob(j){ // 结果卡里的勾选、新提示词、变清晰
   each('[data-fixdrop]',b=>b.onclick=async()=>{if(j.tasks[+b.dataset.fixdrop].fix.status==='ready'&&!confirm('不要这份新提示词了？写它的钱不会退。'))return;try{await api('/api/redo',{op:'drop_fix',id:j.id,n:+b.dataset.fixdrop});watch(j.id);}catch(e){alert(e.message);}});
   bindDiff(R);
   each('[data-addiss]',b=>b.onclick=()=>openIssue(j,+b.dataset.addiss));
+  each('[data-qcfix]',b=>{const[ti,i]=b.dataset.qcfix.split(',').map(Number),t=j.tasks[ti],hi=(t.review?.issues||[]).map((x,k)=>({...x,k})).filter(x=>x.severity==='high'&&+x.seg-1===i).map(x=>x.k);
+    api('/api/redo',{op:'quote',id:j.id,n:ti,segs:[i],mode:t.tool,issues:hi}).then(q=>{b.textContent=`按问题重做第 ${i+1} 段 · 约 ${money(q.usd)}`;}).catch(()=>{});   // 每段报价，和重做框同一个接口
+    b.onclick=()=>{hi.forEach(k=>picks(j,ti).add(k));openRedo(j,ti,[i]);};});
   each('[data-deliss]',b=>b.onclick=async e=>{e.preventDefault();const[ti,id]=b.dataset.deliss.split(',');if(!confirm('删掉这条？'))return;try{await api('/api/redo',{op:'issue_del',id:j.id,n:+ti,issue:id});picks(j,+ti).delete(id);watch(j.id);}catch(x){alert(x.message);}});
   each('[data-fix]',box=>{box.querySelectorAll('[data-fixedit]').forEach(b=>b.onclick=()=>{const k=b.dataset.fixedit,a=box.querySelector(`[data-fixp="${k}"]`),d=box.querySelector(`[data-dfbox="${k}"]`);
       a.hidden=!a.hidden;d.hidden=!a.hidden;b.textContent=a.hidden?'编辑提示词':'查看改动';if(a.hidden){const it=j.tasks[+box.dataset.fix].fix.items.find(y=>y.seg===+k);d.innerHTML=diffHtml(it.old??promptOf(j.tasks[+box.dataset.fix].segs[+k]),a.value);bindDiff(d);}else a.focus();});
@@ -1194,8 +1197,12 @@ function reviewHtml(j,t,ti){
   if(t.status!=='done'||!(t.segs||[]).length) return '';
   const r=t.review, iss=allIss(t), ai=iss.filter(x=>!x.mine), my=iss.filter(x=>x.mine), busy=RB(j);
   const[n,c]=VD[r?.verdict]||VD.minor;
+  const hiSegs=[...new Set((r?.issues||[]).filter(x=>x.severity==='high').map(x=>+x.seg-1))].sort((a,b)=>a-b), af=t.auto_fix||{};
+  const qc=t.qc==='needs_fix'?`<div class="warn" style="margin-bottom:6px"><b>AI 检查发现问题，待处理</b>${af.round?`（已自动按问题重做 ${af.round} 轮，还没修好）`:''}<br>${esc(t.qc_note||'')}
+      <div class="bar" style="margin-top:6px">${hiSegs.map(i=>`<button class="btn btn-main btn-s" data-qcfix="${ti},${i}" ${busy||t.final?'disabled':''}>按问题重做第 ${i+1} 段</button>`).join('')}</div></div>`
+    :t.qc==='unreviewed'?'<div class="tiny muted" style="margin-bottom:6px"><span class="pill p-grey">未复核</span> AI 没检查成这条，不影响视频，请自己看一眼</div>':'';
   const li=x=>`<li><label><input type="checkbox" data-iss="${ti},${x.k}" ${picks(j,ti).has(x.k)?'checked':''}><span style="flex:1"><b>第 ${x.seg} 段 ${x.t!=null?x.t+' 秒':'整段'}</b>${x.severity==='high'?' <span class="pill p-red">明显</span>':''} ${esc(x.desc)}${x.used?` <span class="pill p-grey">已交给版本${+x.used}</span>`:''}${x.fix?`<span class="fix" style="display:block">改法：${esc(x.fix)}</span>`:''}${x.frames?.length?`<span class="muted" style="display:block">依据：${x.frames.join('、')} 秒的画面</span>`:''}</span>${x.mine&&!busy?`<button class="linkbtn tiny" data-deliss="${ti},${x.k}">删掉</button>`:''}</label></li>`;
-  return `<div class="rv tiny">${!r?'<b>哪里要改</b>':r.error?`<b>AI 复核</b> <span class="muted">没做成：${esc(r.error)}（不影响视频）</span>`:`<b>AI 复核</b> <span class="pill ${c}">${n}</span><div>${esc(r.summary)}</div>`}
+  return `<div class="rv tiny">${qc}${!r?'<b>哪里要改</b>':r.error?`<b>AI 复核</b> <span class="muted">没做成：${esc(r.error)}（不影响视频）</span>`:`<b>AI 复核</b> <span class="pill ${c}">${n}</span><div>${esc(r.summary)}</div>`}
     ${ai.length?`<details class="pr" ${r.verdict==='redo'||my.length||picks(j,ti).size?'open':''}><summary>选择要修改的问题（${ai.length}）</summary><ul class="ck">${ai.map(li).join('')}</ul></details>`:''}
     ${my.length?`<div class="mine"><b>我看出的问题</b><ul class="ck">${my.map(li).join('')}</ul></div>`:''}
     <div data-issform="${ti}"></div>
@@ -1281,13 +1288,13 @@ function bindDiff(root){
     if(b)b.onclick=tog;d.querySelectorAll('.fold').forEach(f=>f.onclick=tog);});
 }
 const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型','mystudio-transitions':'转场衔接','mystudio-prompt-revision':'按问题改提示词'};
-const HST={held:'等你决定',redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
+const HST={needs_fix:'待处理',held:'等你决定',redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;
   try{const js=await myJobs(); const BUSYJ=['plan_queued','planning','queued','claimed','running','redo_queued','redoing'];
     $('histCard').hidden=!js.length;
     $('history').innerHTML=js.map(j=>{const ts=j.tasks||[],done=ts.filter(t=>t.status==='done').length;
-      const pill=HST[j.status]?`<span class="pill ${['plan_failed','held'].includes(j.status)?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
+      const pill=HST[j.status]?`<span class="pill ${['plan_failed','held','needs_fix'].includes(j.status)?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
       return `<div class="hline"><button class="hrow" data-id="${j.id}">${pill}${ts.some(t=>t.final)?'<span class="pill p-teal">已定稿</span>':''}<span class="p">${esc(j.prompt)}</span><span class="tiny muted">${[...new Set(ts.map(t=>t.name))].join(' / ')} · ${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSYJ.includes(j.status)?'':`<button class="linkbtn tiny" data-hdel="${j.id}" title="从列表里删掉">删除</button>`}</div>`}).join('');
     $('history').querySelectorAll('[data-hdel]').forEach(b=>b.onclick=async()=>{if(!confirm('从「我的视频」里删掉这一条？视频文件不会再显示。'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.hdel});if(CUR?.id===b.dataset.hdel){CUR=null;$('resCard').hidden=true;}loadHistory();}catch(e){alert(e.message);}});
     $('history').querySelectorAll('.hrow').forEach(b=>b.onclick=async()=>{SBDONE=null;await watch(b.dataset.id);$($('sbCard').hidden?'resCard':'sbCard').scrollIntoView({behavior:'smooth'});});
@@ -1358,7 +1365,7 @@ async function connectNow(manual){
   try{
     const form=JSON.parse(sessionStorage.getItem('mv.redoForm')||'null');
     sessionStorage.removeItem('mv.redoForm');
-    if(form?.id===id&&form.updated===CUR.updated&&CUR.status==='done'&&form.segs.every(i=>CUR.tasks[form.ti]?.segs?.[i])){
+    if(form?.id===id&&form.updated===CUR.updated&&['done','needs_fix'].includes(CUR.status)&&form.segs.every(i=>CUR.tasks[form.ti]?.segs?.[i])){
       openRedo(CUR,form.ti,form.segs,form);return;
     }
   }catch{}

@@ -115,7 +115,7 @@ t2 = tasks_for()[0]; t2['segs'][0]['beat'] = '妈妈转身，然后弯腰，接�
 check('人一样多时，动作塞得满的那段更难', scout_pick(t2, [dict(people_count=2)] * 4) == 0)
 check('两段以内不先试', scout_pick(tasks_for(3, 20)[0], ph) is None)
 check('剩下的段不到 $1 不先试', scout_pick(dict(tasks_for()[0], usd_est=0.9), ph) is None)
-check('动画、已经提交过的不先试', scout_pick(dict(tasks_for()[0], anime=True), ph) is None
+check('动画剩下的够 $1 也先试（2026-12-22 放开）；已经提交过的不先试', scout_pick(dict(tasks_for()[0], anime=True), ph) is not None
       and scout_pick(dict(t, segs=[dict(s, task_id='x') if s['i'] == 0 else s for s in t['segs']]), ph) is None)
 
 class Cp:
@@ -164,6 +164,6 @@ check('先不拍了：剩下的段作废不扣钱，说清楚拍好的那段在�
       and '没有扣钱' in j['tasks'][0]['error'] and '第 3 段' in j['tasks'][0]['error'])
 check('不是在等决定的任务不能回答', raises(lambda: _redo.request(jdb, '20261220-100000-bbbbbb', {'op': 'scout', 'n': 0, 'go': True}, 30, read_job), PermissionError))
 check('页面：等你决定的卡片、两个按钮、历史里标红', all(w in src for w in ["held:['等你决定'", 'scoutHtml(t,ti)', 'data-scout=', "op:'scout'", "held:'等你决定'", "t.status==='held'){title='⏸"]))
-check('Mac：停下时不删照片缓存、不做成片复核', "if any(t['status'] == 'held' for t in job['tasks'])" in w_src and w_src.index("t['status'] == 'held'") < w_src.index('self.review(job, images)\n        ok ='))
+check('Mac：停下时不删照片缓存、不做成片复核', "if any(t['status'] == 'held' for t in job['tasks'])" in w_src and w_src.index("t['status'] == 'held'") < w_src.index('self.settle(job, images)'))
 
 print('\n' + ('全部通过' if not fails else f'失败 {len(fails)}')); sys.exit(1 if fails else 0)

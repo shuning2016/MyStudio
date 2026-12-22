@@ -25,8 +25,9 @@ from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_word
 STEP_MODELS = {
     '看图': ['claude-sonnet-5-5', 'claude-opus-5-5'],        # 感知类，Sonnet 视觉够用；失败时升到 Opus
     '写分镜': ['claude-opus-5-5'],                           # Shuning 2026-12-19 定：分镜用 Opus 5.5（原来是 Fable 5.2 优先）
-    # Shuning 2026-12-19 定：写动作提示词（含修正、按问题改）和成片复核先用个人 Codex 账号（PX）的 GPT-6.3 Astra，出错或用满再换 Opus 5.5
-    '成片复核': ['px:gpt-6.3-astra', 'claude-opus-5-5'],
+    # Shuning 2026-12-19 定：写动作提示词（含修正、按问题改）先用个人 Codex 账号（PX）的 GPT-6.3 Astra，出错或用满再换 Opus 5.5
+    # 2026-12-22 质检闭环：成片复核改成 Opus 5.5 优先、PX 后备——不能和写提示词同一个首选（自己检查自己）
+    '成片复核': ['claude-opus-5-5', 'px:gpt-6.3-astra'],
     '导演提示词': ['px:gpt-6.3-astra', 'claude-opus-5-5'],
 }
 CHAT_MODEL = STEP_MODELS['写分镜'][0]   # 兼容旧引用
@@ -228,8 +229,10 @@ class Planner:
             try:
                 if model.startswith('px:'):   # PX 回的不是 JSON 也算失败，换 Claude 再写（这几步都要 JSON）
                     out = self._chat_codex(model[3:], content, step); parse_json(out)
-                    return out
-                return self._chat_once(model, content, max_tokens, step, cache_first)
+                else:
+                    out = self._chat_once(model, content, max_tokens, step, cache_first)
+                self.last_model = model   # 这次实际用的模型（复核结果里记下来）
+                return out
             except PlanError as e:
                 errs.append(f'{model}: {e}')
                 if ACCOUNT_BAD.search(str(e)) and not model.startswith('px:'):   # Claude 账号本身的问题，换模型也没用；PX 出问题就换 Claude
@@ -238,6 +241,7 @@ class Planner:
         raise PlanError('；'.join(errs)[:300])
 
     used = ''      # 订阅模式下这次实际用的账号（PC_16 / PC_26）
+    last_model = ''   # 上一次 chat 实际用的模型
     blocked = ''   # 个人 Claude 账号整体不能用时的原因（到上限、没余额、密钥失效）；恢复后自动清空
 
     def ping(self):
@@ -686,6 +690,9 @@ Every issue appears in triage exactly once.'''
             cuts = [float(x) for x in cut_times] + [dur]
         marks = [(round(c + d, 2), f'，第 {i + w} 段{n}') for i, c in enumerate(cuts[:-1]) for d, w, n in ((-.08, 1, '最后一帧'), (.08, 2, '第一帧'))]
         img = lambda b: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(b).decode()}}
+        anime = bool((sb or {}).get('shots'))   # 动画逐镜硬切：换机位、换景别本来就是剪辑，不算接缝问题
+        jump = '' if anime else '景别或机位有没有突然跳、'
+        same = '' if anime else '相邻两段是不是同样景别、同样机位（景别/跳切）；'
         beats = '\n'.join(f'- 第 {i + 1} 段（{cuts[i - 1] if i else 0:.1f}–{cuts[i]:.1f} 秒）：{s.get("beat") or "（没有分镜文字）"}' for i, s in enumerate(segs))
         content = [{'type': 'text', 'text': f'''你是严格的成片质检。下面是一条 AI 生成视频的抽帧（不是完整视频），请逐帧对照，找出观众会注意到的问题。
 用户的想法：「{idea}」
@@ -694,7 +701,7 @@ Every issue appears in triage exactly once.'''
 {beats}
 
 检查：人物脸部/身份前后是否一致、人数是否变化；手、手指、肢体是否畸形；物体凭空出现或融化；
-接缝（每个接缝前后那两帧逐对比较）：亮度/色温有没有突然变、景别或机位有没有突然跳、人物位置或朝向有没有突然换、镜头运动方向有没有反过来；
+接缝（每个接缝前后那两帧逐对比较）：亮度/色温有没有突然变、{jump}人物位置或朝向有没有突然换、镜头运动方向有没有反过来；
 
 画风、光线、颜色是否前后一致；分镜写的动作有没有演出来；每张原照片的画面有没有出现；有没有乱码文字。
 只写你在画面里确实看到的，并写明是哪几帧；看不清就不写。抽帧看不出动作是否流畅、快慢是否自然，不要猜。
@@ -703,10 +710,10 @@ Every issue appears in triage exactly once.'''
 - 说某个动作“没演出来”，要把那一段时间的每一帧都看过；哪怕只有一两帧做到了，也算演出来了。
 - 说外形、衣服、颜色、道具“不对”，先和原照片比。原照片本来就是这样的，不是问题（画里本来就有的彩光、配色也一样）。两张原照片之间本身不同的，也不算视频的错。
 - fix 里写到人的长相、发型、衣服时，以原照片为准，不要自己编。
-- 也按电影标准看：主体（人头、山顶、船）有没有被画框切掉、画面中间是不是大片空白（构图）；相邻两段是不是同样景别、同样机位（景别/跳切）；镜头是不是自己变焦或无目的地漂（运镜）；前后两段颜色、亮度是不是对不上（调色）。'''}]
-        if (sb or {}).get('shots'):   # 动画故事：原照片就是分镜图
+- 也按电影标准看：主体（人头、山顶、船）有没有被画框切掉、画面中间是不是大片空白（构图）；{same}镜头是不是自己变焦或无目的地漂（运镜）；前后两段颜色、亮度是不是对不上（调色）。'''}]
+        if anime:   # 动画故事：原照片就是分镜图
             content[0]['text'] += '''
-这是动画短片，【原照片】是每一镜的分镜图（前面按镜头顺序是开始画面，后面可能还有结束画面）。再按动画标准看：
+这是动画短片，每一镜之间是逐镜硬切（换机位、换景别是正常剪辑，不算问题）。【原照片】是每一镜的分镜图（前面按镜头顺序是开始画面，后面可能还有结束画面）。再按动画标准看：
 - 角色离不离谱：脸型、眼镜、发长、衣服图案、身高比例有没有偏离分镜图；转头时脸有没有变形。
 - 关键姿势：这一镜的动作有没有做完，笑点或结果看不看得清；道具数量前后对不对。
 - 没有台词的人嘴是不是一直在动；所有人是不是同时乱动；背景有没有跟着晃；画风有没有往写实滑。'''
@@ -741,8 +748,9 @@ verdict：good=没有明显问题；minor=有小瑕疵但能用；redo=至少一
             if 1 <= seg <= len(segs):
                 issues.append(dict(seg=seg, t=t, frames=seen[:6], severity='high' if x.get('severity') == 'high' else 'low', type=str(x.get('type') or '')[:10],
                                    desc=str(x.get('desc') or '')[:200], fix=str(x.get('fix') or '')[:200]))
-        v = d.get('verdict') if d.get('verdict') in ('good', 'minor', 'redo') else ('redo' if any(i['severity'] == 'high' for i in issues) else 'minor' if issues else 'good')
-        return dict(verdict=v, summary=str(d.get('summary') or '')[:200], issues=issues, frames=n, photos=len(photos or []), **({'dropped': dropped} if dropped else {}))
+        from _qc import verdict_of   # 结论只按保留下来的问题推：模型自己给的 verdict 不采信（证据不全的严重问题丢掉后它还说 redo）
+        return dict(verdict=verdict_of(issues), summary=str(d.get('summary') or '')[:200], issues=issues, frames=n, photos=len(photos or []),
+                    model=self.last_model, **({'dropped': dropped} if dropped else {}))
 
     # ---- 4 配乐 ----
     def music(self, prompt, seconds):

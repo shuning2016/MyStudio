@@ -124,7 +124,7 @@ check('价格对不上 → 不提交', '价格有变化' in err(lambda: R(db, ji
 R(db, jid, op='prompts', segs=[0, 1], mode='seedance', issues=[0, 2], note='镜头平稳', expect=.56)
 check('写提示词时不能再点别的', 'PermissionError' in err(lambda: R(db, jid, op='hd', k='up-std')))
 drain(w); j = read_job(db, jid); t = j['tasks'][0]; fx = t['fix']
-check('新提示词写好，没有提交任何视频', fx['status'] == 'ready' and all(x['prompt'].startswith('SCENE') for x in fx['items']) and len(vid.full) == n0 and j['status'] == 'done', fx)
+check('新提示词写好，没有提交任何视频', fx['status'] == 'ready' and all(x['prompt'].startswith('SCENE') for x in fx['items']) and len(vid.full) == n0 and j['status'] == 'needs_fix', fx)   # 复核里有严重问题：待处理（2026-12-22 质检闭环）
 asks = [x for x in ai.texts if '<old_prompt>' in x]
 check('只带选中的问题：第 2 段有「人数突变」、没有没勾的「水柱」', len(asks) == 2 and '人数突变' in asks[1] and '保持十位以上' in asks[1] and '水柱' not in asks[1] and '人数突变' not in asks[0])
 check('带上原来的提示词和补充要求', old[:60] in asks[1] and '镜头平稳' in asks[1])
@@ -137,7 +137,7 @@ check('记下改写时用了哪些 skill', [x['name'] for x in fx['skills_used']
 R(db, jid, op='drop_fix'); n_ai = len(ai.texts)
 R(db, jid, op='issue_add', seg=1, at=2.5, desc='转身太快看不清脸'); jj = R(db, jid, op='issue_add', seg=1, desc='整体偏暗')
 mine = jj['tasks'][0]['my_issues']
-check('加两条（一条有秒数、一条整段），存在任务上、不花钱', [x['at'] for x in mine] == [2.5, None] and read_job(db, jid)['status'] == 'done' and len(ai.texts) == n_ai)
+check('加两条（一条有秒数、一条整段），存在任务上、不花钱', [x['at'] for x in mine] == [2.5, None] and read_job(db, jid)['status'] == 'needs_fix' and len(ai.texts) == n_ai)
 check('空的、超出这段时间的不收', '写一句' in err(lambda: R(db, jid, op='issue_add', seg=1, desc=' ')) and '之内' in err(lambda: R(db, jid, op='issue_add', seg=1, at=99, desc='x')))
 check('自己加的问题不在选中的段 → 拒绝；编号不存在 → 拒绝', '第 2 段' in err(lambda: R(db, jid, op='prompts', segs=[0], mode='seedance', issues=[mine[0]['id']])) and '刷新' in err(lambda: R(db, jid, op='prompts', segs=[1], mode='seedance', issues=['u0'])))
 jj = R(db, jid, op='issue_del', issue=mine[1]['id']); check('可以删掉', [x['id'] for x in jj['tasks'][0]['my_issues']] == [mine[0]['id']])

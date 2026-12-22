@@ -443,9 +443,9 @@ def act(db, req, max_usd):
             raise ValueError('分镜图还没画好')
         _expect(req, animatic_usd(p)); p['want'] = 'animatic'; new = 'draw_queued'
     elif op == 'reopen':
-        if st not in ('failed', 'done') or not p.get('frames'):
+        if st not in ('failed', 'done', 'needs_fix') or not p.get('frames'):
             raise ValueError('这个动画还不能回到画面')
-        if st == 'done':
+        if st in ('done', 'needs_fix'):   # 出过片的（含 AI 检查待处理的）：复制一份，原片不动
             for k in ('ai_usage', 'est_usd'):   # 花费留在原来那条上
                 p.pop(k, None)
             return _insert(db, 'drawn', prompt, p)

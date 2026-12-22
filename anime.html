@@ -77,6 +77,7 @@ dialog{margin:auto;border:2px solid var(--line);border-radius:20px;background:va
 dialog img{width:100%;max-height:56vh;object-fit:contain;border-radius:14px;background:var(--g1);display:block;margin-top:10px}
 #cf{width:min(440px,92vw)}
 .hist button.h{display:flex;gap:10px;align-items:center;width:100%;text-align:left;border:2px solid var(--line);background:#fff;border-radius:14px;padding:10px 12px;margin-top:8px;font-family:var(--body);min-height:48px}.hist .p{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iss{list-style:none;margin-top:8px}.iss li{border:2px solid var(--line);border-radius:14px;background:#fff;padding:8px 12px;margin-top:6px;font-size:14px}.iss label{display:flex;gap:10px;align-items:flex-start}.iss input{margin-top:5px;width:18px;height:18px;flex:none;accent-color:var(--red)}.iss .fx{display:block;color:var(--g6);font-size:13px}
 @media(max-width:640px){.brand{display:none}.wrap{padding-inline:10px}.card{padding:14px}.bar{margin:14px -14px -14px;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}.bar .btn{flex:1}.top .in{padding:9px 10px;gap:6px}.mode a,.mode span{padding:6px 8px;font-size:12.5px}.who{width:calc(20% - 8px);min-width:60px;font-size:13px}.who i{height:70px}.grid{grid-template-columns:1fr}.steps li{font-size:12px}}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 </style>
@@ -284,17 +285,51 @@ async function make(){const q=Q[TOOL],t=TL.find(x=>x[0]===TOOL);const bad=J.para
 /* ---------- ④ 成片 ---------- */
 let lastV='';
 function film(j){const c=$('c4');if(!j||stage(j)!==4||['queued','claimed'].includes(j.status)&&!j.tasks.some(t=>t.segs.some(s=>s.task_id))){c.hidden=true;lastV='';return;}c.hidden=false;const t=j.tasks[0]||{segs:[]},n=t.segs.length,ok=t.segs.filter(s=>s.status==='done').length,p=j.params;
-  const now={stitching:'镜头都好了，正在拼接',mixing:'正在配乐',scoring:'正在配乐'}[t.status];const key=[j.id,j.status,t.video,t.status,ok,t.reviewing,t.error].join();if(key===lastV)return;lastV=key;
+  const now={stitching:'镜头都好了，正在拼接',mixing:'正在配乐',scoring:'正在配乐'}[t.status];const key=[j.id,j.status,t.video,t.status,ok,t.reviewing,t.error,t.qc,t.qc_note,t.round,(t.review?.issues||[]).length,t.review?.error,JSON.stringify(t.auto_fix||{}),t.scout?.state].join();if(key===lastV)return;lastV=key;
   const links=`<button class="btn sub" data-save>存进素材库「成品/动画」</button><a class="btn sub" href="simple.html#job=${j.id}">重做某一镜 / 变清晰</a>`;
   c.innerHTML=`<div class="row sb"><h2>${esc(p.storyboard?.title||'成片')}</h2><span class="mut">${esc(t.name||'')} · ${t.actual_duration||t.duration} 秒</span></div>
-   ${t.video?`<video src="${esc(t.video)}" controls playsinline preload="metadata"></video>${t.warn?`<div class="note bad">${esc(t.warn)}</div>`:''}${t.reviewing?'<div class="note"><span class="spin"></span>AI 正在检查成片</div>':t.review?.summary?`<div class="note">AI 检查：${esc(t.review.summary)}</div>`:''}<div class="row sec">${links}<a class="btn sub" href="${esc(t.video)}" download>下载</a><button class="btn sub" data-back>用这些画面换个模型再做</button>${newBtn}</div>`
+   ${t.video?`<video src="${esc(t.video)}" controls playsinline preload="metadata"></video>${t.warn?`<div class="note bad">${esc(t.warn)}</div>`:''}${qcHtml(j,t)}<div class="row sec">${links}<a class="btn sub" href="${esc(t.video)}" download>下载</a><button class="btn sub" data-back>用这些画面换个模型再做</button>${newBtn}</div>`
+   :t.status==='held'&&t.scout?.state==='ask'?heldHtml(t)
    :t.status==='failed'||t.status==='unknown'||j.status==='failed'?`<div class="note bad">${esc(t.error||j.error||'没有生成成功')}</div><div class="row sec"><button class="btn main" data-back>回到画面，重新生成</button>${newBtn}</div>`
-   :`<p style="margin-top:10px"><span class="spin"></span>${now||`正在生成，已完成 ${ok}/${n} 镜`}</p><p class="mut">一般要 10–30 分钟，可以先离开。</p><div class="row" style="margin-top:10px;gap:6px">${t.segs.map((s,i)=>`<span class="pill ${s.status==='done'?'on':['failed','unknown'].includes(s.status)?'red':''}">第 ${i+1} 镜${s.status==='done'?' ✓':s.status==='running'?' 生成中':''}</span>`).join('')}</div>`}`;}
+   :`<p style="margin-top:10px"><span class="spin"></span>${now||`正在生成，已完成 ${ok}/${n} 镜`}</p><p class="mut">一般要 10–30 分钟，可以先离开。</p><div class="row" style="margin-top:10px;gap:6px">${t.segs.map((s,i)=>`<span class="pill ${s.status==='done'?'on':['failed','unknown'].includes(s.status)?'red':''}">第 ${i+1} 镜${s.status==='done'?' ✓':s.status==='running'?' 生成中':''}</span>`).join('')}</div>`}`;
+  bindQc(j,t);}
+
+/* AI 检查成片：结论、问题清单（镜、时间、描述、建议），勾选后按问题重做（和照片视频页同一个 /api/redo 接口、同一套报价） */
+const VD={good:['没发现明显问题','on'],minor:['有小瑕疵','on'],redo:['有明显问题','red']};
+function qcHtml(j,t){
+  if(t.reviewing)return '<div class="note"><span class="spin"></span>AI 正在检查成片</div>';
+  const r=t.review,af=t.auto_fix||{},redoing=['redo_queued','redoing'].includes(j.status);
+  if(!r||r.error)return t.status==='done'?`<div class="note"><span class="pill">未复核</span> AI 没检查成这条${r?.error?`（${esc(r.error)}）`:''}，不影响视频，请自己看一眼</div>`:'';
+  const iss=r.issues||[],[n,c]=VD[r.verdict]||VD.minor;
+  return `<div class="sec"><div class="row"><h3>AI 检查</h3><span class="pill ${c}">${n}</span>${r.model?`<span class="mut">${esc(r.model)}</span>`:''}${t.round>1?`<span class="mut">第 ${t.round} 轮</span>`:''}</div>
+   ${redoing&&af.state==='running'?`<div class="note"><span class="spin"></span>用 Muse 我的账号自动按问题重做第 ${(af.segs||[]).join('、')} 镜（第 ${af.round} 轮，不花钱）</div>`
+     :t.qc==='needs_fix'?`<div class="note bad"><b>AI 检查发现问题，待处理</b>${af.round?`（已自动按问题重做 ${af.round} 轮，还没修好）`:''}<br>${esc(t.qc_note||'')}</div>`:''}
+   ${r.summary?`<p class="mut" style="margin-top:6px">${esc(r.summary)}</p>`:''}
+   ${iss.length?`<ul class="iss">${iss.map((x,k)=>`<li><label><input type="checkbox" data-aiss="${k}" ${x.severity==='high'?'checked':''} ${redoing||t.final?'disabled':''}><span><b>第 ${+x.seg} 镜 · ${x.t!=null?(+x.t).toFixed(1)+' 秒':'整镜'}</b>${x.severity==='high'?' <span class="pill red">明显</span>':''} ${esc(x.desc)}${x.fix?`<span class="fx">建议：${esc(x.fix)}</span>`:''}</span></label></li>`).join('')}</ul>
+   <div class="mut" id="aq" style="margin-top:8px"></div>
+   <div class="row" style="margin-top:8px"><button class="btn main" data-afix ${redoing||t.final?'disabled':''}>按问题重做</button><span class="mut">AI 每秒看 4 帧，仍可能看错，请播放核对。</span></div>`:''}</div>`;}
+function heldHtml(t){const sc=t.scout;
+  return `<div class="note bad"><b>先拍的第 ${sc.seg+1} 镜有明显问题，等你决定</b>${sc.retried?'（已经按问题自动重拍过一次）':''}<br>${(sc.issues||[]).map(esc).join('<br>')}</div>
+   <p class="mut" style="margin-top:8px">剩下的镜头还没提交。照样拍完，或者先不拍、回到画面改一改。</p><div class="row sec"><button class="btn main" data-scout="1">照样拍完</button><button class="btn sub" data-scout="0">先不拍了</button>${newBtn}</div>`;}
+function bindQc(j,t){const c=$('c4'),iss=t.review?.issues||[],mode=t.tool;
+  c.querySelectorAll('[data-scout]').forEach(b=>b.onclick=()=>doit(async()=>{show(await api('/api/redo',{op:'scout',id:j.id,n:0,go:b.dataset.scout==='1'}));}));
+  const go=c.querySelector('[data-afix]');if(!go)return;
+  const picked=()=>[...c.querySelectorAll('[data-aiss]:checked')].map(x=>+x.dataset.aiss),segsOf=ks=>[...new Set(ks.map(k=>+iss[k].seg-1))].sort((a,b)=>a-b);
+  const req=()=>{const ks=picked();return {id:j.id,n:0,segs:segsOf(ks),mode,issues:ks};};
+  let seq=0;const quote=async()=>{const n=++seq,r=req();go.disabled=!r.segs.length||['redo_queued','redoing'].includes(j.status);
+    if(!r.segs.length){$('aq').textContent='先勾选要改的问题';return;}
+    try{const each=await Promise.all(r.segs.map(i=>api('/api/redo',{op:'quote',...r,segs:[i],issues:r.issues.filter(k=>+iss[k].seg-1===i)}).then(q=>`第 ${i+1} 镜约 ${money(q.usd)}`)));
+      if(n===seq)$('aq').textContent='重做报价：'+each.join('；')+(mode==='museapp'?'（Muse 我的账号，视频不花钱）':'');}
+    catch(e){if(n===seq)$('aq').textContent=e.message;}};
+  c.querySelectorAll('[data-aiss]').forEach(x=>x.onchange=quote);quote();
+  go.onclick=()=>doit(async()=>{const r=req();if(!r.segs.length)return;const q=await api('/api/redo',{op:'quote',...r});
+    if(!await confirmBox('按问题重做？',`重做第 ${r.segs.map(i=>i+1).join('、')} 镜：AI 先按勾选的问题改提示词，再用 ${q.name} 重新生成，拼好后再检查一遍。约 ${money(q.usd)}。${q.notes.join(' ')}`,'重做'))return;
+    show(await api('/api/redo',{op:'redo',...r,expect:q.usd}));});}
 
 /* ---------- 历史 ---------- */
-const HS={plan_queued:'写分镜',planning:'写分镜',planned:'待看分镜',plan_failed:'没写成',draw_queued:'画图中',drawing:'画图中',drawn:'待看画面',queued:'生成中',claimed:'生成中',running:'生成中',redo_queued:'重做中',redoing:'重做中',done:'完成',failed:'失败'};
+const HS={needs_fix:'待处理',held:'等你决定',plan_queued:'写分镜',planning:'写分镜',planned:'待看分镜',plan_failed:'没写成',draw_queued:'画图中',drawing:'画图中',drawn:'待看画面',queued:'生成中',claimed:'生成中',running:'生成中',redo_queued:'重做中',redoing:'重做中',done:'完成',failed:'失败'};
 async function hist(){try{const js=(await api('/api/jobs')).filter(j=>j.params.mode==='anime'&&j.id!==J?.id);$('hist').hidden=!js.length;
-  $('hl').innerHTML=js.map(j=>`<div class="row" style="flex-wrap:nowrap"><button class="h" data-j="${j.id}"><span class="pill ${j.status==='done'?'on':/fail/.test(j.status)?'red':''}">${HS[j.status]||j.status}</span><span class="p">${esc(j.params.storyboard?.title||j.prompt)}</span><span class="mut">${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSY.includes(j.status)?'':`<button class="link" data-rm="${j.id}">删除</button>`}</div>`).join('');
+  $('hl').innerHTML=js.map(j=>`<div class="row" style="flex-wrap:nowrap"><button class="h" data-j="${j.id}"><span class="pill ${j.status==='done'?'on':/fail/.test(j.status)||['needs_fix','held'].includes(j.status)?'red':''}">${HS[j.status]||j.status}</span><span class="p">${esc(j.params.storyboard?.title||j.prompt)}</span><span class="mut">${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSY.includes(j.status)?'':`<button class="link" data-rm="${j.id}">删除</button>`}</div>`).join('');
   $('hl').querySelectorAll('[data-j]').forEach(b=>b.onclick=()=>{J=null;seen='';MARK={};watch(b.dataset.j);scrollTo({top:0});});
   $('hl').querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{if(!confirm('从列表里删掉这个动画？'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.rm});hist();}catch(e){alert(e.message);}});}catch(e){}}
 
