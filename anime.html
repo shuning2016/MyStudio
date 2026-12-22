@@ -124,7 +124,7 @@ async function api(path,body){let r;try{r=await fetch(path,body?{method:'POST',h
   if(!r.ok){const e=new Error(d.error||'请求失败');e.status=r.status;throw e;}return d;}
 const act=(op,x={})=>api('/api/anime',{id:J?.id,op,...x});
 function confirmBox(t,p,yes){return new Promise(ok=>{$('cfT').textContent=t;$('cfP').textContent=p;$('cfY').textContent=yes||'确认';let v=false;$('cfN').onclick=()=>$('cf').close();$('cfY').onclick=()=>{v=true;$('cf').close();};$('cf').onclose=()=>ok(v);$('cf').showModal();});}
-async function doit(fn){if(busy)return;busy=true;document.querySelectorAll('.btn.main').forEach(b=>b.disabled=true);try{return await fn();}catch(e){alert(e.message);if(e.status===409&&J)watch(J.id);}finally{busy=false;document.querySelectorAll('.btn.main').forEach(b=>b.disabled=false);}}
+async function doit(fn){if(busy)return;busy=true;const bs=[...document.querySelectorAll('.btn.main')].filter(b=>!b.closest('dialog'));bs.forEach(b=>b.disabled=true);try{return await fn();}catch(e){alert(e.message);if(e.status===409&&J)watch(J.id);}finally{busy=false;bs.forEach(b=>b.disabled=false);}}   // 弹窗里的确认按钮不能跟着禁用，否则 doit 里等确认就卡死
 
 /* ---------- 声音、音效小组件（分镜页和画面页共用） ---------- */
 const voicesHtml=sb=>sb.cast.map(c=>`<div class="vo" data-vo="${esc(c.name)}"><b>${esc(c.name)}</b><select aria-label="${esc(c.name)}的声音"><option value="">不说话</option>${Object.entries(META.voices).map(([k,n])=>`<option value="${k}" ${k===c.voice?'selected':''}>${esc(n)}</option>`).join('')}</select><input type="text" maxlength="80" value="${esc(c.how||'')}" placeholder="年龄、性格，可不写" aria-label="${esc(c.name)}的声音特点"></div>`).join('');
