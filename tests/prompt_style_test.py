@@ -127,6 +127,13 @@ for tool in TOOLS:
     if skillbook.fmt(tool) == 'paragraph':
         check(f'动画·{tool}：一段话，不分块', 'ONE plain English paragraph' in ask and 'STYLE LOCK' not in ask)
 check('动画·Muse 预算 ≤ 1000', skillbook.anime_budget('museapp') <= 1000)
+# Muse 超过 30 秒：第二段接着上一段拍，不是切到新照片
+asks = []; P = Planner('b', 't', claude_key='x')
+P.chat = lambda c, **k: (asks.append(c[1]['text']), json.dumps({'prompts': {'a': PARA, 'b': PARA}}))[1]
+P.compile('海边', dict(photos=[dict(i=1)]), 'muse', [dict(key='a', duration=30, first=0, last=None), dict(key='b', duration=15, first='prev', last=None)], [], 'music')
+check('Muse 续拍：说明是接着拍，整份要求不提尾帧', 'continues this take' in asks[0] and 'closing picture of the previous segment' in asks[0] and not END_WORDS.search(asks[0]), END_WORDS.findall(asks[0]))
+P.compile('海边', dict(photos=[dict(i=1), dict(i=2)]), 'muse', [dict(key='a', duration=5, first=0, last=None), dict(key='b', duration=5, first=1, last=None)], [], 'music')
+check('Muse 换照片：说明是切过去', 'a cut to the next photo' in asks[-1] and 'continues this take' not in asks[-1])
 texts, _ = direct('seedance', last=1)
 check('有尾帧的模型：照旧给结束画面、落在上面', 'LAST FRAME of shot 0' in texts[0] and 'lands exactly on it' in texts[0])
 texts, t = direct('museapp', reply='SCENE\nA room.\nACTION\n0.0–0.6 s she settles · 0.6–1.0 s she leans · 1.0–1.6 s she grabs. ' + 'x ' * 80)

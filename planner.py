@@ -535,9 +535,9 @@ class Planner:
         slack = skillbook.revise_slack(tool) if revise else 0   # 整段重写时最多多给预算的 10%：以前 +800 字，每重做一次就更长
         ends = skillbook.ends_locked(tool); para = skillbook.fmt(tool) == 'paragraph'
         lines = []
-        for s in segs:
+        for n, s in enumerate(segs):
             k = s.get('key')
-            first = f'image {s["first"] + 1}' if isinstance(s['first'], int) else ('last frame of the previous segment' if s['first'] == 'prev' else 'none (text only)')
+            first = f'image {s["first"] + 1}' if isinstance(s['first'], int) else (('last frame' if ends else 'closing picture') + ' of the previous segment' if s['first'] == 'prev' else 'none (text only)')
             if ends:
                 last = 'Last frame = ' + (f'image {s["last"] + 1}' if s.get('last') is not None else 'none (free ending)')
             else:   # 这个模型只收首帧：别让它以为有结束画面
@@ -547,6 +547,7 @@ class Planner:
                          f'Move through what they show, in order, at an even pace, reaching what image {s["upto"] + 1} shows in the final moment. One unbroken take at one shot size')
             nxt = (' | Followed by another segment: end with a short HANDOFF OUT, still moving.' if ends and not para else
                    ' | Followed by another segment: the closing sentence keeps the camera and the subject moving.' if ends else
+                   ' | Followed by another segment that continues this take: the closing sentence keeps the camera and the subject moving.' if n + 1 < len(segs) and segs[n + 1]['first'] == 'prev' else
                    ' | Followed by another segment (a cut to the next photo): end on the pose after the main action.')
             lines.append(f'- key "{k}": {s["duration"]} seconds. First frame = {first}. {last}. '
                          f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}'

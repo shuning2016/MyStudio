@@ -30,8 +30,8 @@ CHAR_WORDS = r'菩萨|佛|罗汉|观音|神仙|仙女|仙子|天使|神像|人�
 # 每个模型一套写法（2026-12-22）：Muse / Veo 收一段自然英文就够，长的分块提示词它们执行不了（5 秒镜头写 2100 字、切到 0.3 秒一格，成片大段定格）。
 # paragraph = 一段话；compact = 少量块标题的短提示词；blocks = Seedance 的完整块结构。
 FORMAT = {'seedance': 'blocks', 'kling': 'compact', 'veo': 'paragraph', 'muse': 'paragraph', 'museapp': 'paragraph'}
-BUDGET = {'kling': 1200, 'veo': 1000, 'seedance': 3000, 'muse': 1000, 'museapp': 1000}   # 字符上限：可灵接口约 2500 字，但短的更听话；Muse / Veo 一段 600–1000 字
-ANIME_CAP = 1500   # 动画每镜的提示词再短一点（块结构的 Seedance 也一样）：一个主动作 + 一个反应写不了更多
+BUDGET = {'kling': 1200, 'veo': 1000, 'seedance': 6000, 'muse': 1000, 'museapp': 1000}   # 字符上限：可灵接口约 2500 字，但短的更听话；Muse / Veo 一段 600–1000 字
+ANIME_CAP = 2200   # 动画每镜的上限（只对 Seedance 起作用，其他模型的预算本来就更小）
 MODEL_NOTE = {
     'seedance': 'Seedance 2.5 (dreamina-seedance-2-5). Use the block structure from the prompt-writer skill.',
     'kling': 'Kling V4. Short prompt: a few short headings (SCENE, CAMERA, ACTION, LIGHT AND STYLE), dense sentences, within the character budget.',
@@ -156,16 +156,16 @@ def beat_guide():
 
 
 REVISE_RATIO = 1.1   # 按问题改提示词：新的最多比旧的长 10%（或到这个模型的预算），允许删掉失效的句子；以前是 +800 字，每重做一次提示词就更长
-REVISE_SLACK = 300   # 兼容旧引用的上限；整段重写（compile 带 revise）时实际按模型取预算的 10%，见 revise_slack()
+REVISE_SLACK = 300   # 整段重写（compile 带 revise）时最多多给的字数；预算小的模型只给 10%，见 revise_slack()
 
 
 def revise_slack(tool):
-    return int(BUDGET.get(tool, 3000) * (REVISE_RATIO - 1))
+    return min(REVISE_SLACK, BUDGET.get(tool, 3000) // 10)
 
 
 def revise_limit(tool, old):
     """改旧提示词时新提示词的字数上限：max(这个模型的预算, 旧长度 × 1.1)。"""
-    return max(BUDGET.get(tool, 3000), int(len(old or '') * REVISE_RATIO))
+    return max(BUDGET.get(tool, 3000), round(len(old or '') * REVISE_RATIO))
 
 
 def house_rules(tool, sound, slack=0, chained=False):
@@ -190,8 +190,9 @@ def house_rules(tool, sound, slack=0, chained=False):
                 'by another ends on a sentence where the camera and the subject are still moving as they reach the last-frame composition. Keep the same move, direction, '
                 'speed word and light across each join.')
     elif chained:
-        seam = ('\n- The segments are joined into ONE film; each join is a plain cut to the next photo. Keep the camera direction, speed word and light consistent across '
-                'each cut, and end every segment on the pose after the main action while the camera move gently continues.')
+        seam = ('\n- The segments are joined into ONE film. A segment that opens on a photo follows a plain cut; a segment that opens on the closing picture of the previous one '
+                'continues the same take, with its camera move and action already in progress. Keep the camera direction, speed word and light consistent across each join, '
+                'and end every segment on the pose after the main action while the camera move gently continues.')
     if f == 'paragraph':
         form = (f'- FORMAT: ONE plain English paragraph of about 600–{top} characters, free of headings and blocks. In this order: who is in frame and where (one sentence, '
                 'people described by their looks); ONE main action plus at most one reaction, in order, joined with "then" / "as"; the camera (shot size plus one move '
@@ -238,7 +239,7 @@ def house_rules(tool, sound, slack=0, chained=False):
 NEG = re.compile(r"\b(?:(?:do|does|did|is|are|was|were|will|would|can|could|should|must)\s+not|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|won't|can't|cannot|"
                  r"couldn't|shouldn't|mustn't|never)\s+[a-z]+", re.I)
 CHART = re.compile(r'\d+(?:\.\d+)?\s*(?:s|sec)?\s*(?:[–-]|to)\s*\d+(?:\.\d+)?\s*(?:s\b|sec)', re.I)   # 「0.0–0.6 s」「2-4s」这种秒级时间段
-HEADING = re.compile(r'^[A-Z][A-Z /&—–-]{3,}:?\s*$', re.M)
+HEADING = re.compile(r'^[A-Z][A-Z /&—–-]{3,}(?::|\s*$)', re.M)
 END_WORDS = re.compile(r'last[- ]frame|END STATE|HANDOFF', re.I)
 
 
