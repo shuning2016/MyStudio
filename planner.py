@@ -223,7 +223,7 @@ class Planner:
         content 用 OpenAI 写法（text / image_url）。cache_first=True 时第一段文字打缓存标记（放稳定不变的 skill 原文）。"""
         key = next((k for k in STEP_MODELS if step.startswith(k)), '写分镜')
         errs = []
-        for model in STEP_MODELS[key]:
+        for k, model in enumerate(STEP_MODELS[key]):
             if model.startswith('px:') and not self.codex:
                 continue
             try:
@@ -235,7 +235,8 @@ class Planner:
                 return out
             except PlanError as e:
                 errs.append(f'{model}: {e}')
-                if ACCOUNT_BAD.search(str(e)) and not model.startswith('px:'):   # Claude 账号本身的问题，换模型也没用；PX 出问题就换 Claude
+                spare = self.codex and any(m.startswith('px:') for m in STEP_MODELS[key][k + 1:])   # 后面还有 PX（另一个账号）：Claude 用满了也能接着做
+                if ACCOUNT_BAD.search(str(e)) and not model.startswith('px:') and not spare:   # Claude 账号本身的问题，换 Claude 的别的模型没用；PX 出问题就换 Claude
                     raise
                 self.log(f'{step} 用 {model} 失败，换下一个', str(e)[:120])
         raise PlanError('；'.join(errs)[:300])

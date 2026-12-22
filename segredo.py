@@ -42,6 +42,8 @@ class Redo:
             todo = [(i, s, tk) for i, s in enumerate(t['segs']) for tk in s.get('takes') or [] if tk['status'] in BUSY]
             fix = t.get('fix') if (t.get('fix') or {}).get('status') in ('queued', 'writing') else None
             if not todo and not t.get('restitch') and not fix:
+                if t.get('review_due'):   # 新成片拼好了、复核没做完就重启：补上，整单状态要按新成片的结论定
+                    ensure_takes(t); self._review(job, t); save()
                 continue
             ensure_takes(t); self._keep_original(t)
             gone = [i + 1 for i, s in enumerate(t['segs']) if not Path((picked(s) or {}).get('local') or '/nonexistent').is_file()]
@@ -59,7 +61,7 @@ class Redo:
                 if not todo and not t.get('restitch'):
                     continue
             t.pop('redo_error', None)
-            new = False
+            new = bool(t.get('review_due'))
             for i, s, tk in todo:
                 if tk['status'] == 'submitting' and not tk.get('task_id'):
                     tk.update(status='unknown', error='提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提')
@@ -68,7 +70,7 @@ class Redo:
                 if tk['status'] == 'running':
                     self._wait(tk, self.out / f'{job["id"]}_{t["tool"]}_{t.get("n", 1)}_seg{i + 1}_take{tk["k"] + 1}.mp4', save)
                 if tk['status'] == 'done':
-                    s['pick'] = tk['k']; t['restitch'] = True; new = True
+                    s['pick'] = tk['k']; t['restitch'] = True; new = t['review_due'] = True
                     if tk.get('ratio') and len(t['segs']) == len((t.get('last_redo') or {}).get('parts') or []):
                         t['ratio'] = tk['ratio']
                 self._preview(t, s)
@@ -360,6 +362,7 @@ class Redo:
                                        _lessons.note_redo(db, t['tool'], [(i, picked(s)) for i, s in enumerate(t['segs'])], t['review'])))
         except Exception as e:
             t['review'] = dict(error=str(e)[:200])
+        t.pop('review_due', None)
 
 
 def share_with(blob):

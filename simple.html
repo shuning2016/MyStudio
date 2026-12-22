@@ -923,7 +923,7 @@ function renderJob(j,previous=CUR){
   $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`+(ai?`（其中 AI 看图/分镜/提示词/配乐 ${money(ai)}）`:''):'');
   if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 上的生成程序没在运行，任务排队中，启动后自动开始':' · 等 Mac 接单';
   $('results').className='results';
-  $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=ST[t.status]||[t.status,'p-grey'];
+  $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=t.status==='done'&&t.qc==='needs_fix'?['待处理','p-red']:t.status==='done'&&t.qc==='unreviewed'?['完成 · 未复核','p-grey']:ST[t.status]||[t.status,'p-grey'];
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
     const notice=redoNotice(j,t,ti,previous),v=shown(j,t,ti);
     return `<div class="res">${notice}<div class="screen">${t.video?`<video src="${esc(v.url)}" controls playsinline preload="metadata"></video>`
@@ -1106,7 +1106,7 @@ function flowHtml(j,t,ti){
     else if(busy){title=sp+'正在拼接完整视频';desc='用每段选中的版本拼成一条，约半分钟。';}
     else{
       const ai=iss.filter(x=>!x.mine).length, my=iss.filter(x=>x.mine&&!x.used).length, n=ai+my;
-      title=(round>1?`第 ${round} 轮检查：`:'')+(ai?`AI ${round>1?'还有':'找到'} ${ai} 个问题${hi?`（${hi} 个明显）`:''}`:'AI 没发现明显问题')+(my?`，你记了 ${my} 个`:'');
+      title=(round>1?`第 ${round} 轮检查：`:'')+(ai?`AI ${round>1?'还有':'找到'} ${ai} 个问题${hi?`（${hi} 个明显）`:''}`:t.review?.error?'AI 没检查成，请自己看一眼':'AI 没发现明显问题')+(my?`，你记了 ${my} 个`:'');
       desc=n?'勾选要改的问题（也可以加上你自己看出的），AI 会只改那几段的提示词，再重新生成那几段。满意了就定稿。':'自己再看一遍：有不满意的地方就加上问题；满意了就定稿。';
       btns=`${n?`<button class="btn ${hi?'btn-main':'btn-sub'} btn-s" data-flow="${ti},toreview">勾选问题，修改 ↓</button>`:`<button class="btn btn-sub btn-s" data-addiss="${ti}">＋ 加上我看出的问题</button>`}
         <button class="btn ${hi?'btn-sub':'btn-main'} btn-s" data-flow="${ti},final">满意了，定稿 →</button>`;

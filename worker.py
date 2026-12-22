@@ -246,6 +246,8 @@ class Worker:
                 try:
                     job = job or self.load(jid)
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
+                    if job['status'] == 'redoing':   # 出片后的自动重做途中出错：接着按重做处理，成片不能因此变成失败
+                        kind = 'redo'
                     if kind == 'redo':
                         self.redo(job)
                     elif kind == 'draw':
@@ -269,7 +271,7 @@ class Worker:
                 job.update(status='drawn', error=err); self.save_all(job); return
             if kind == 'redo':   # 重做出错：原来的成片不能因此变成失败
                 if job is None:
-                    self._write("UPDATE MyVideoJob SET status='done', error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
+                    self._write("UPDATE MyVideoJob SET status=CASE WHEN tasks LIKE '%\"qc\": \"needs_fix\"%' THEN 'needs_fix' ELSE 'done' END, error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
                 for t in job['tasks']:
                     for s in t.get('segs') or []:
                         for tk in s.get('takes') or []:

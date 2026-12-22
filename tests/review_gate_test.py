@@ -68,6 +68,12 @@ check('照片视频：仍查接缝处的景别/机位跳变', '景别或机位�
 pl.review(v, '想法', {'shots': [{'sec': 5}]}, segs, [])
 check('动画（逐镜硬切）：不把机位/景别跳变算接缝问题', '景别或机位有没有突然跳' not in sent[-1] and '相邻两段是不是同样景别' not in sent[-1] and '逐镜硬切' in sent[-1], sent[-1][:600])
 
+px = Planner('b', 't', claude_key='personal', codex='/x', retry_s=0, log=lambda *a: None)
+def full(*a): raise P.PlanError('用量上限：明天恢复')
+px._chat_once = full; px._chat_codex = lambda m, c, s: '{"issues": []}'
+check('复核时 Claude 用满了：换 PX 后备，并记下是 PX', px.chat([], step='成片复核') == '{"issues": []}' and px.last_model == 'px:gpt-6.3-astra')
+check('看图、写分镜没有后备：Claude 用满了照旧直接报错', raises(lambda: px.chat([], step='看图'), P.PlanError, '用量上限'))
+
 # ======================= 3 接口认识 needs_fix =======================
 db = LocalDB(':memory:')
 def put(jid, status, tasks, mode='storyboard'):
@@ -124,7 +130,7 @@ class RT:
 
     @staticmethod
     def drain(w):
-        w.tick()
+        w.tick(); time.sleep(.05)
         for _ in range(6000):
             if not w.active: return
             time.sleep(0.05)
@@ -193,6 +199,22 @@ check('最多自动 2 轮：2 轮后还有严重问题 → 待处理，写清剩
 n0 = len(vid.full); rv.seq = [R_HIGH]
 RT.R(db, j['id'], op='pick', seg=0, take=0); RT.drain(w); j = read_job(db, j['id'])
 check('之后用户自己换版本：不再自动重做', len(vid.full) == n0 and j['status'] == 'needs_fix', f"{len(vid.full) - n0} {j['status']}")
+
+# Mac 程序中途重启 / 出错
+t = j['tasks'][0]; jid = j['id']
+def reset(status, **k):
+    x = copy.deepcopy(t); x.update(k); db.q('UPDATE MyVideoJob SET status=?, tasks=?, error=NULL WHERE id=?', [status, json.dumps([x]), jid])
+reset('redoing', review_due=True, auto_fix=dict(round=1, state='running')); rv.seq = [R_OK]; c0 = rv.calls; n0 = len(vid.full)
+w.start(jid, 'redo'); RT.drain(w); j = read_job(db, jid)
+check('拼好新成片、还没复核完就重启：先补复核再定结局，不拿旧结论去重做', j['status'] == 'done' and rv.calls == c0 + 1 and len(vid.full) == n0 and not j['tasks'][0].get('review_due'), f"{j['status']} {rv.calls - c0} {len(vid.full) - n0}")
+reset('running', auto_fix={}); keep = w._run_redo
+def boom(job): raise RuntimeError('磁盘满了')
+w._run_redo = boom; w.start(jid, 'gen'); RT.drain(w); w._run_redo = keep; j = read_job(db, jid)
+check('自动重做途中一直出错：片子还在，标待处理，不会变成失败', j['status'] == 'needs_fix' and j['tasks'][0]['status'] == 'done' and not any(x['status'] == 'queued' for s in j['tasks'][0]['segs'] for x in s['takes']), j['status'])
+reset('redoing'); load = w.load
+def noload(i): raise RuntimeError('断网')
+w.load = noload; w.start(jid, 'redo'); RT.drain(w); w.load = load
+check('重做时连任务都读不到：待处理的不会被写成完成', read_job(db, jid)['status'] == 'needs_fix', read_job(db, jid)['status'])
 
 # ======================= 5 动画试拍 =======================
 def anime_task(tool, usd):
