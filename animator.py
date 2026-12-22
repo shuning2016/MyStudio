@@ -742,5 +742,5 @@ Return JSON only: {{"prompts": {{"0": "...", "1": "..."}}}} with every shot numb
         """status(任务编号)->状态，不在自己队列里返回 None。30 天没动过、而且已经做完或删掉的动画，清掉分镜图。"""
         root = self.out / 'anime'
         for d in root.iterdir() if root.exists() else []:
-            if d.is_dir() and time.time() - d.stat().st_mtime > days * 86400 and status(d.name) in ('deleted', 'done', 'failed', 'plan_failed'):
+            if d.is_dir() and time.time() - d.stat().st_mtime > days * 86400 and status(d.name) in ('deleted', 'done', 'needs_fix', 'failed', 'plan_failed'):
                 shutil.rmtree(d, ignore_errors=True)

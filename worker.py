@@ -16,8 +16,10 @@ sys.path.insert(0, str(ROOT / 'api'))
 from _compass import submit as compass_submit, check as compass_check  # noqa: E402
 from pipeline import Pipeline, blob_publisher, TASK_FINAL  # noqa: E402
 import _lessons  # noqa: E402
+import _qc  # noqa: E402
 from planner import Planner, PlanError  # noqa: E402
 from _core import confirm_plan  # noqa: E402
+import _redo  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
 SEG_KEEP_DAYS = 30
@@ -51,7 +53,7 @@ class Worker:
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=self.submit, check=self.check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
-                             make_music=self.make_music, scout=self.scout_check)
+                             make_music=self.make_music, scout=self.scout_check, scout_fix=self.scout_fix)
         self.scout_ctx = {}   # 任务号 → 正在生成的任务（试拍检查要用想法、分镜、照片）
         self.blob_err = ''
         self.lessons = None   # 经验库所在的库（server.py 设置；None = 不记不用）
@@ -210,7 +212,7 @@ class Worker:
                     continue
                 # 两个队列共用一个目录，只清理自己队列里的任务。
                 rows, _ = self.db.q('SELECT status, params FROM MyVideoJob WHERE id=?', [d.name])
-                if not rows or rows[0]['status'] not in ('planned', 'plan_failed', 'done', 'failed'):
+                if not rows or rows[0]['status'] not in ('planned', 'plan_failed', 'done', 'needs_fix', 'failed'):
                     continue
                 row = rows[0]
                 params = json.loads(row['params'])
@@ -244,6 +246,8 @@ class Worker:
                 try:
                     job = job or self.load(jid)
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
+                    if job['status'] == 'redoing':   # 出片后的自动重做途中出错：接着按重做处理，成片不能因此变成失败
+                        kind = 'redo'
                     if kind == 'redo':
                         self.redo(job)
                     elif kind == 'draw':
@@ -267,7 +271,7 @@ class Worker:
                 job.update(status='drawn', error=err); self.save_all(job); return
             if kind == 'redo':   # 重做出错：原来的成片不能因此变成失败
                 if job is None:
-                    self._write("UPDATE MyVideoJob SET status='done', error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
+                    self._write("UPDATE MyVideoJob SET status=CASE WHEN tasks LIKE '%\"qc\": \"needs_fix\"%' THEN 'needs_fix' ELSE 'done' END, error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
                 for t in job['tasks']:
                     for s in t.get('segs') or []:
                         for tk in s.get('takes') or []:
@@ -281,7 +285,8 @@ class Worker:
                     if (t.get('fix') or {}).get('status') in ('queued', 'writing'):
                         t['fix'].update(status='failed', error=err)
                     t['restitch'] = False
-                job.update(status='done', error=None); self.save_all(job); return
+                    (t.get('auto_fix') or {}).update(state='stopped')
+                job.update(status=_qc.job_status(job['tasks']), error=None); self.save_all(job); return
             if job is None:
                 st = 'plan_failed' if kind == 'plan' else 'failed'
                 self._write('UPDATE MyVideoJob SET status=?, error=?, updated=? WHERE id=?', [st, err, time.time(), jid]); return
@@ -380,18 +385,25 @@ class Worker:
             job['status'] = 'held'
             p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage(); self.save_all(job)
             self.log('等用户决定要不要继续', job['id']); return
-        self.review(job, images)
-        ok = [t for t in job['tasks'] if t['status'] == 'done']
-        job['status'] = 'done' if ok else 'failed'
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()   # 配乐
-        self.save_all(job)
         for i, b in enumerate(images or []):   # 原照片在 Mac 上留 30 天（不上传）：重做第一段开头、最后一段结尾时用原图，不用视频截图（Seedance 会把截图当真人拒收）
-            (self.out / f'{job["id"]}_photo{i + 1}.jpg').write_bytes(b)
+            (self.out / f'{job["id"]}_photo{i + 1}.jpg').write_bytes(b)   # 自动重做也要用，所以在复核之前存好
+        self.settle(job, images)
         shutil.rmtree(d, ignore_errors=True)
         self.log('任务结束', job['id'], [(t['name'], t['status'], t.get('actual_duration')) for t in job['tasks']])
 
     def redo(self, job):
-        """单段重做 / 换版本（见 segredo.py）。原成片在新成片拼好之前一直可用。"""
+        """单段重做 / 换版本（见 segredo.py）。原成片在新成片拼好之前一直可用。
+        结束后按复核结论定整单状态；正在自动重做的（重启后接着做）继续走完。"""
+        job['status'] = 'redoing'
+        auto = any((t.get('auto_fix') or {}).get('state') == 'running' for t in job['tasks'])
+        self._run_redo(job)
+        job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
+        job['error'] = None
+        self.settle(job, None, auto=auto)
+        self.log('重做结束', job['id'], job['status'])
+
+    def _run_redo(self, job):
         import hires
         from segredo import Redo, share_with
         r = Redo(base=self.base, token=self.token, submit=self.submit, check=self.check, get=self.get, planner=self.planner,
@@ -399,7 +411,6 @@ class Worker:
                  share=self.share or share_with(self.blob),
                  skills_of=lambda: self.skills_of(job['params']),
                  unshare=self.unshare or (lambda u: self.blob.delete([u])), learn=self._learn, hints=self.hints)
-        job['status'] = 'redoing'
         if job['params'].get('mode') == 'anime':
             pic = lambda k: (lambda f: f.read_bytes() if f.is_file() else None)(self.out / f'{job["id"]}_photo{k + 1}.jpg')
             for t in job['tasks']:
@@ -408,9 +419,40 @@ class Worker:
                     self.anime.vet_ends(job, t, pic, want); self.save(job)
         r.run(job, save=lambda: self.save(job))
         hires.run(r, job, save=lambda: self.save(job))
-        job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
-        job.update(status='done', error=None); self.save_all(job)
-        self.log('重做结束', job['id'])
+
+    def settle(self, job, images, auto=True):
+        """成片复核 → 定结局：有严重问题的成片不算完成（needs_fix）。
+        工具是 Muse 我的账号（不花钱）时，有严重问题的段自动走「按问题改提示词 + 单段重做」（和页面按钮同一套：_redo.queue_redo + segredo），
+        重新拼接、重新复核，最多 _qc.AUTO_ROUNDS 轮；付费工具不自动重做，留给用户在页面上看报价再决定。"""
+        p = job['params']
+        self.review(job, images)
+        while auto:
+            todo = [(t, _qc.auto_request(t, n)) for n, t in enumerate(job['tasks'])]
+            todo = [(t, req) for t, req in todo if req]
+            if not todo:
+                break
+            went = False
+            for t, req in todo:
+                af = t.setdefault('auto_fix', {}); af.update(round=af.get('round', 0) + 1, segs=[i + 1 for i in req['segs']], at=time.time())
+                try:
+                    _redo.queue_redo(job, req, self.max_usd); af['state'] = 'running'; went = True
+                except (ValueError, LookupError, PermissionError, KeyError) as e:   # 版本到上限、段正在重做等：不再自动做，交给用户
+                    af.update(state='stopped', stop=True, error=str(e)[:200]); self.log('自动重做没排上', job['id'], str(e)[:160])
+            if not went:
+                break
+            job['status'] = 'redoing'; self.save_all(job)
+            self.log('免费工具有严重问题，自动按问题重做', job['id'], [(t['tool'], t['auto_fix']) for t, _ in todo])
+            self._run_redo(job)
+            for t, _ in todo:
+                if (t.get('auto_fix') or {}).get('state') == 'running':
+                    t['auto_fix']['state'] = 'done'
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
+        for t in job['tasks']:
+            if (t.get('auto_fix') or {}).get('state') == 'running':   # 用户点的重做结束：自动那一轮不再接着做
+                t['auto_fix']['state'] = 'done'
+        job['status'] = _qc.job_status(job['tasks'])
+        p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
+        self.save_all(job)
 
     def review(self, job, images):
         """成片先给用户看，再让 AI 挑毛病；复核失败不影响成片。"""
@@ -429,16 +471,38 @@ class Worker:
             p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
             self.save_all(job)
 
+    @staticmethod
+    def _own_pics(s, images):
+        """这一段自己的首尾图（动画：这一镜的分镜图），不把别的镜的图拿来比。"""
+        return [images[k] for k in (s.get('first'), s.get('last')) if isinstance(k, int) and not isinstance(k, bool) and images and 0 <= k < len(images)]
+
     def scout_check(self, job_id, t, s):
         """难的一段先拍完：AI 只看这一段，返回严重问题（中文一句一条）；接缝、照片类不算（单段看不出）。"""
         job, images = self.scout_ctx.get(job_id) or (None, None)
         if not job:
             return []
-        p = job['params']
-        r = self.planner.review(s['local'], job['prompt'], p.get('storyboard'), [dict(s, i=0)], images)
-        self._learn(lambda db: _lessons.note_scout(db, t['tool'], r, job=job_id, seg=next((k for k, x in enumerate(t['segs']) if x is s), None), mode=p.get('mode')))
+        p = job['params']; anime = p.get('mode') == 'anime'
+        r = self.planner.review(s['local'], job['prompt'], p.get('storyboard'), [dict(s, i=0)], self._own_pics(s, images) if anime else images)
+        if not anime:   # 动画不写经验库（经验库只给照片视频用）
+            self._learn(lambda db: _lessons.note_scout(db, t['tool'], r, job=job_id, seg=next((k for k, x in enumerate(t['segs']) if x is s), None), mode=p.get('mode')))
         return [f'{x.get("type") or "问题"}：{x.get("desc")}' for x in r.get('issues') or []
                 if x.get('severity') == 'high' and x.get('type') not in ('接缝', '照片', '剧情')]
+
+    def scout_fix(self, job_id, t, s, issues):
+        """免费工具试拍那段有严重问题：用「按问题改提示词」（planner.revise，和单段重做同一个）给这一段打补丁，返回是否改了。
+        改法判断「改文字没用」（一处都没改）就不重拍，免得白等。"""
+        job, images = self.scout_ctx.get(job_id) or (None, None)
+        old = s.get('prompt_en') or ''
+        if not job or len(old) < 80:
+            return False
+        pics = self._own_pics(s, images)
+        seg = dict(key='redo', i=s['i'], first=0, last=1 if len(pics) > 1 else None, duration=s['duration'], beat=s.get('beat') or '', has_prev=False, has_next=False)
+        r = self.planner.revise(job['prompt'], seg, t['tool'], old, [dict(who='ai', at=None, desc=x) for x in issues], pics, s.get('local'), pics,
+                                {}, self.skills_of(job['params']))
+        if not r.get('prompt') or r['prompt'] == old:
+            return False
+        s.update(prompt_en=r['prompt'], scout_prompt1=old, scout_triage=r.get('triage'))
+        return True
 
     def _learn(self, fn):
         """经验库记账：出错只记日志，不影响视频。"""

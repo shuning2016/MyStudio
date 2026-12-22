@@ -91,7 +91,8 @@ check('试拍片做完，带配音', k['status'] == 'done' and t['cine'].get('vo
 nv = len(vid.full)
 mk = T.A(me, op='make', id=jid, tool='kling', resolution='1080p', title=True, twos=True)
 T.drain(w); j = read_job(me, jid); t = j['tasks'][0]
-check('正片：结束画面交给可灵当末帧', len(vid.full[nv]['images']) == 2 and all(len(x['images']) == 1 for x in vid.full[nv + 1:]), str([len(x['images']) for x in vid.full[nv:]]))
+by_seg = [len(x['images']) for x in sorted(vid.full[nv:], key=lambda x: x['task']['seg'])]   # 动画也先试拍最难的一镜（2026-12-22），提交顺序会变
+check('正片：结束画面交给可灵当末帧', by_seg == [2, 1, 1], str(by_seg))
 check('正片带片名、配音、一拍二', j['status'] == 'done' and t['title'] and t['twos'] and t['cine'].get('voiced'), str(t.get('cine')))
 check('动作提示词里写了说话的时间段', ai.direct_asks and 'Speaking window: 0.' in ai.direct_asks[-1])
 

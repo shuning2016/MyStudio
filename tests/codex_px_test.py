@@ -37,7 +37,7 @@ check('提示词从标准输入传，不会一直等输入', c['cmd'][-1] == '-'
 check('只读、不请求批准、不存会话、空目录', all(x in c['cmd'] for x in ('read-only', 'approval_policy="never"', '--ephemeral')) and not os.path.exists(c['cwd']))
 check('用个人 Codex 登录，不带 OpenAI 密钥', c['env']['CODEX_HOME'] == '/x/.codex-personal' and 'OPENAI_API_KEY' not in c['env'])
 u = p.take_usage()[0]; check('记账：PX、不花钱', u['account'] == 'PX' and u['usd'] == 0 and u['tokens_in'] == 900)
-p.chat(content, step='成片复核'); check('成片复核也先走 PX', r.calls[-1]['tool'] == 'codex')
+p.chat(content, step='成片复核'); check('成片复核先走 Claude Opus（2026-12-22：不和写提示词同一个首选）', r.calls[-1]['tool'] == 'claude' and 'claude-opus-5-5' in r.calls[-1]['cmd'] and p.last_model == 'claude-opus-5-5')
 p.chat(content, step='写分镜'); check('写分镜不走 PX，用 Claude Opus', r.calls[-1]['tool'] == 'claude' and 'claude-opus-5-5' in r.calls[-1]['cmd'])
 p.chat(content, step='看图'); check('看图仍是 Claude', r.calls[-1]['tool'] == 'claude')
 
