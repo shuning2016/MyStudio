@@ -7,7 +7,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 import anime_test as T                            # noqa: E402  复用同一套假接口（导入时会先跑一遍它自己的检查）
 from _anime import clean, speakers, spoken, notes_of, handle_post, roster   # noqa: E402
 from _mvqueue import LocalDB, worker_note         # noqa: E402
-from job import read_job                          # noqa: E402
+from _job import read_job                          # noqa: E402
 from pipeline import probe                        # noqa: E402
 from fakes import Resp                            # noqa: E402
 import sound                                      # noqa: E402

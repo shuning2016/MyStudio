@@ -9,9 +9,9 @@ import _library as lib                           # noqa: E402
 import _login, _mvqueue                          # noqa: E402
 from _mvqueue import LocalDB                     # noqa: E402
 from _owner import Owned, migrate                # noqa: E402
-from job import read_job                         # noqa: E402
-from jobs import list_jobs, delete_job           # noqa: E402
-from plan import new_plan_job                    # noqa: E402
+from _job import read_job                         # noqa: E402
+from _jobs import list_jobs, delete_job           # noqa: E402
+from _plan import new_plan_job                    # noqa: E402
 
 ok = True
 def check(name, cond, extra=''):
@@ -60,7 +60,7 @@ check('不是家人 → 403', r2 is None and sent[1][0] == 403)
 check('家人 → 通过', r3 and r3['id'] == 'U2' and len(sent) == 2)
 
 # 1b 核对登录出错 ≠ 没登录：重试，还不行就 503（页面会自己重试），不送去重新输密码
-import requests as _rq, tools as _tools          # noqa: E402
+import requests as _rq, _tools          # noqa: E402
 class _R:
     def __init__(self, code, body=None): self.status_code, self._b = code, body
     def json(self): return self._b

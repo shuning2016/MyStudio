@@ -7,12 +7,12 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 import _library as lib                        # noqa: E402
 import worker                                 # noqa: E402
 from _mvqueue import LocalDB                  # noqa: E402
-from confirm import handle                    # noqa: E402
+from _confirm import handle                    # noqa: E402
 from fakes import FakeCompassAI, FakeVideo    # noqa: E402
-from job import read_job                      # noqa: E402
+from _job import read_job                      # noqa: E402
 from media_fixture import sample_mp4          # noqa: E402
 from pipeline import ffmpeg_bin               # noqa: E402
-from plan import new_plan_job                 # noqa: E402
+from _plan import new_plan_job                 # noqa: E402
 from planner import Planner                   # noqa: E402
 
 ok = True

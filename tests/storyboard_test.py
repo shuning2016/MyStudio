@@ -6,9 +6,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 os.environ['INTERNAL_HOST_SUFFIXES'] = 'corp-internal.example'
 from _mvqueue import LocalDB                  # noqa: E402
-from plan import new_plan_job                 # noqa: E402
-from confirm import confirm                   # noqa: E402
-from job import read_job                      # noqa: E402
+from _plan import new_plan_job                 # noqa: E402
+from _confirm import confirm                   # noqa: E402
+from _job import read_job                      # noqa: E402
 import worker                                 # noqa: E402
 from planner import Planner, PlanError, find_audio  # noqa: E402
 from pipeline import probe, ffmpeg_bin        # noqa: E402
@@ -59,7 +59,7 @@ db, blob, vid, ai, w = setup()
 job = new_plan_job({'prompt': '制作二十秒视频，我们三个在鸭川散步', 'images': PHOTOS, 'duration': 20}, db, blob)
 check('提交分镜：状态 plan_queued，照片进 Blob', job['status'] == 'plan_queued' and len(blob.files) == 1)
 check('默认 480p 试片；看分镜前给出价格区间（可灵 / Seedance）', job['params']['resolution'] == '480p' and job['params']['est_range'] == [2.74, 4.46], str(job['params']['est_range']))
-from plan import plan_estimate
+from _plan import plan_estimate
 check('1080p 时区间仍是可灵 / Veo', plan_estimate({'image_count': 3, 'duration': 20, 'resolution': '1080p', 'ratio': 'adaptive'}) == (4.46, 4.66))
 drain(w)
 j = read_job(db, job['id']); sb = j['params'].get('storyboard') or {}

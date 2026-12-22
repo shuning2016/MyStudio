@@ -1,12 +1,9 @@
-"""POST /api/generate — 校验口令与预算 → 照片存 R2 → 写进队列（status=queued）。真正提交由 Mac 完成。"""
+"""旧的一步下单入队逻辑（原 api/generate.py）。线上页面早已改走 plan + confirm；2026-12-22 删掉网页入口省一个 Vercel 函数，
+只留给 Mac 本机服务的 /api/generate 路由和 relay_test 用。"""
 import base64, json, os, sys, time, uuid
-from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
 from _core import plan, make_tasks, job_total  # noqa: E402
-from _http import send, body  # noqa: E402
-from _auth import require, MAX_JOB_USD  # noqa: E402
-
-LIMIT = int(4.4 * 1024 * 1024)   # Vercel 请求体上限约 4.5MB
+from _auth import MAX_JOB_USD  # noqa: E402
 
 
 def enqueue(req, db, blob):
@@ -40,20 +37,3 @@ def enqueue(req, db, blob):
          [jid, now, now, 'queued', prompt, json.dumps(params, ensure_ascii=False), json.dumps(tasks, ensure_ascii=False), url])
     return {'id': jid, 'created': now, 'status': 'queued', 'prompt': prompt, 'params': params, 'tasks': tasks}
 
-
-class handler(BaseHTTPRequestHandler):
-    def do_POST(self):
-        u = require(self, send)
-        if not u:
-            return
-        try:
-            req = body(self, LIMIT)
-        except ValueError:
-            return send(self, 413, {'error': '照片总大小超过 4MB，请减少张数'})
-        from _mvqueue import turso_from_env, store_from_env
-        try:
-            from _owner import Owned
-            job = enqueue(req, Owned(turso_from_env(), u['id']), store_from_env())
-        except (ValueError, KeyError, TypeError) as e:
-            return send(self, 400, {'error': str(e)})
-        send(self, 200, job)

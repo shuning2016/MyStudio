@@ -25,6 +25,30 @@
   ],
   "rewrites": [
     {
+      "source": "/api/plan",
+      "destination": "/api/order?route=plan"
+    },
+    {
+      "source": "/api/confirm",
+      "destination": "/api/order?route=confirm"
+    },
+    {
+      "source": "/api/job",
+      "destination": "/api/tasks?route=job"
+    },
+    {
+      "source": "/api/jobs",
+      "destination": "/api/tasks?route=jobs"
+    },
+    {
+      "source": "/api/tools",
+      "destination": "/api/info?route=tools"
+    },
+    {
+      "source": "/api/estimate",
+      "destination": "/api/info?route=estimate"
+    },
+    {
       "source": "/",
       "destination": "/simple.html"
     }
@@ -63,25 +87,25 @@
     }
   ],
   "functions": {
-    "api/generate.py": {
+    "api/anime.py": {
       "maxDuration": 30
     },
-    "api/job.py": {
-      "maxDuration": 15
-    },
-    "api/tools.py": {
+    "api/info.py": {
       "maxDuration": 15
     },
     "api/library.py": {
       "maxDuration": 30
     },
+    "api/museapp.py": {
+      "maxDuration": 15
+    },
+    "api/order.py": {
+      "maxDuration": 30
+    },
     "api/redo.py": {
       "maxDuration": 30
     },
-    "api/anime.py": {
-      "maxDuration": 30
-    },
-    "api/museapp.py": {
+    "api/tasks.py": {
       "maxDuration": 15
     }
   },

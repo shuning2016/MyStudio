@@ -9,7 +9,7 @@ from _mvqueue import LocalDB, LocalBlob
 from pipeline import Pipeline, probe, ffmpeg_bin, scout_pick
 from finishing import finish, endcard
 from media_fixture import sample_mp4
-from job import read_job
+from _job import read_job
 
 fails = []
 def check(name, ok, info=''):
@@ -44,7 +44,7 @@ check('确认分镜：字卡跟到每条任务上，开关记在参数里', task
 newp2, tasks2, _ = _core.confirm_plan(params, {'endcard': False})
 check('关掉后任务上没有字卡，再报价也记得是关的', 'endcard' not in tasks2[0] and newp2['endcard'] is False and _core.confirm_plan(newp2, {})[1][0].get('endcard') is None)
 
-from plan import new_plan_job
+from _plan import new_plan_job
 db = LocalDB(':memory:'); blob = LocalBlob(td / 'req', td / 'out')
 img = 'data:image/jpeg;base64,' + __import__('base64').b64encode(sample_mp4 and b'\xff\xd8\xff\xd9').decode()
 j = new_plan_job({'prompt': '海边', 'images': [img, img, img], 'dates': ['2026-04-03', '2026:04:03', 'x'], 'duration': 10}, db, blob)

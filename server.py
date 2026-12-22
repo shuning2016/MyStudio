@@ -98,7 +98,7 @@ def local_get(u):
 
 
 def local_job(jid):
-    from job import read_job
+    from _job import read_job
     j = read_job(LOCAL_DB, jid)
     if j:
         j['worker_online'] = bool(TOKEN and BASE)
@@ -141,7 +141,7 @@ def my_lib():
 
 
 def _lib_job(where, jid):
-    from job import read_job
+    from _job import read_job
     db = LOCAL_DB if where == 'local' else RELAY_DB
     return read_job(db, jid) if db else None
 
@@ -303,10 +303,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if path in ('/api/plan', '/api/confirm', '/api/generate', '/api/anime') and not (TOKEN and BASE):
                 raise ValueError('本机还没配置 Compass：设置 COMPASS_BASE_URL 和 COMPASS_AUTH_TOKEN 后重启')
             if path == '/api/plan':
-                from plan import new_plan_job
+                from _plan import new_plan_job
                 return self._json(200, new_plan_job(req, LOCAL_DB, LOCAL_BLOB, MAX_JOB_USD, lib_db=my_lib()))
             if path == '/api/confirm':
-                from confirm import handle
+                from _confirm import handle
                 try:
                     return self._json(200, handle(LOCAL_DB, req, MAX_JOB_USD, my_lib()))
                 except LookupError as e:
@@ -322,7 +322,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 except PermissionError as e:
                     return self._json(409, {'error': str(e)})
             if path == '/api/jobs':
-                from jobs import delete_job
+                from _jobs import delete_job
                 try:
                     if req.get('op') != 'delete':
                         raise ValueError('不支持的操作')
@@ -333,7 +333,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json(409, {'error': str(e)})
             if path == '/api/redo':
                 import _redo
-                from job import read_job
+                from _job import read_job
                 try:
                     return self._json(200, _redo.request(LOCAL_DB, str(req.get('id') or ''), req, MAX_JOB_USD, read_job))
                 except LookupError as e:
@@ -341,7 +341,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 except PermissionError as e:
                     return self._json(409, {'error': str(e)})
             if path == '/api/generate':
-                from generate import enqueue
+                from _enqueue import enqueue
                 return self._json(200, enqueue(req, LOCAL_DB, LOCAL_BLOB))
         except (ValueError, KeyError, TypeError, LookupError) as e:
             return self._json(400, {'error': str(e)})

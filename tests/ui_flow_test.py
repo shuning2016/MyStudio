@@ -228,7 +228,7 @@ try:
     cdp.ev(ws, "$('useSd').click();1"); check('一键切到 Seedance', cdp.ev(ws, 'S.tools.join()') == 'seedance')
     cdp.ev(ws, "$('tools').scrollIntoView({block:'center'});1"); time.sleep(.5); shot(ws, '12_480p')
     # 刷新页面后打开一单待确认的分镜：设置回到那一单的，仍可随便改
-    from plan import new_plan_job
+    from _plan import new_plan_job
     j = new_plan_job({'prompt': '海边', 'images': [], 'duration': 12, 'ratio': '9:16', 'sound': 'silent', 'tools': ['veo']}, server.LOCAL_DB, server.LOCAL_BLOB)
     ws.call('Page.reload', ignoreCache=True)
     check('有其他待确认分镜时刷新仍回到当前成片', cdp.wait(ws, f"!!document.querySelector('#results video') && CUR.id==='{jid}' && $('sbCard').hidden", 15))

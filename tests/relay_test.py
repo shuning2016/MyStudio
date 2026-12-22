@@ -5,8 +5,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'api')); sys.path.insert(0, os.path.join(ROOT, 'tests'))
 os.environ.setdefault('MAX_JOB_USD', '30')
 os.environ['INTERNAL_HOST_SUFFIXES'] = 'corp-internal.example'
-from generate import enqueue          # noqa: E402  Vercel 端入队逻辑
-from job import read_job               # noqa: E402  Vercel 端查询逻辑
+from _enqueue import enqueue          # noqa: E402  Vercel 端入队逻辑
+from _job import read_job               # noqa: E402  Vercel 端查询逻辑
 import worker                          # noqa: E402  Mac 端取件员
 from _mvqueue import check_tables        # noqa: E402
 

@@ -8,7 +8,7 @@ import _library as lib                        # noqa: E402
 from _mvqueue import LocalDB                  # noqa: E402
 from _owner import Owned                      # noqa: E402
 from _anime import handle_post, cast_view, roster, clean, draw_usd   # noqa: E402
-from job import read_job                      # noqa: E402
+from _job import read_job                      # noqa: E402
 import worker, _redo                          # noqa: E402
 from planner import Planner                   # noqa: E402
 from pipeline import probe, ffmpeg_bin        # noqa: E402

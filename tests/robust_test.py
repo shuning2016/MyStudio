@@ -6,8 +6,8 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 import _compass, _core, worker                    # noqa: E402
 from _mvqueue import LocalDB                       # noqa: E402
 from pipeline import Pipeline, probe               # noqa: E402
-from plan import new_plan_job                      # noqa: E402
-from job import read_job                           # noqa: E402
+from _plan import new_plan_job                      # noqa: E402
+from _job import read_job                           # noqa: E402
 from planner import Planner                        # noqa: E402
 from fakes import FakeCompassAI, FakeVideo, Resp   # noqa: E402
 from media_fixture import sample_mp4               # noqa: E402

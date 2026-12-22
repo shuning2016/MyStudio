@@ -41,6 +41,6 @@ class handler(BaseHTTPRequestHandler):
                 return send(self, 413, {'error': '单块超过 4MB'})
             data = self.rfile.read(n)
             return self._run(lambda: lib.put_part(store_from_env(), data))
-        from job import read_job
+        from _job import read_job
         db = self._db()
         self._run(lambda: lib.handle_post(db, body(self, 1 << 20), find_job=lambda j: read_job(db, j)))

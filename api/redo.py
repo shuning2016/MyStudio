@@ -12,7 +12,7 @@ class handler(BaseHTTPRequestHandler):
         if not u:
             return
         import _redo
-        from job import read_job
+        from _job import read_job
         from _mvqueue import turso_from_env
         from _owner import Owned
         try:

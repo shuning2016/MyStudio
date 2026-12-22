@@ -5,9 +5,9 @@ from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 from _mvqueue import LocalDB                  # noqa: E402
-from plan import new_plan_job                 # noqa: E402
-from confirm import confirm                   # noqa: E402
-from job import read_job                      # noqa: E402
+from _plan import new_plan_job                 # noqa: E402
+from _confirm import confirm                   # noqa: E402
+from _job import read_job                      # noqa: E402
 import worker, _redo                          # noqa: E402
 from planner import Planner                   # noqa: E402
 from pipeline import framed, probe, ffmpeg_bin        # noqa: E402

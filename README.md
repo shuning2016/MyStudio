@@ -30,13 +30,15 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 | 环节 | 在哪里 | 做什么 |
 |---|---|---|
 | 手机 | myvideo.fuofuo.com | 选照片、写提示词、确认费用；输入家庭口令后提交 |
-| Vercel | `api/generate.py` / `job.py` | 校验口令与预算 → 照片存 Cloudflare R2 → 写进队列表 `MyVideoJob` |
+| Vercel | `api/order.py`（/api/plan、/api/confirm）/ `tasks.py`（/api/job、/api/jobs） | 校验登录与预算 → 照片存 Cloudflare R2 → 写进队列表 `MyVideoJob` |
 | Mac | `server.py` 自带的取件员 `worker.py` | 每 5 秒取一次队列 → 用本机 Compass 提交、查询 → 结果写回；成片、分镜图转存到 R2 的 `out/<任务号>/`（长期保留） |
 
 - 队列表 `MyVideoJob` / `MyVideoWorker` 放在 Fuofuo 的 Turso 库里，代码只允许访问这两张表（`api/_mvqueue.py: check_tables`）。
 - Vercel 环境变量：`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`、`R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`、`R2_PUBLIC_URL`、`VIDEO_ACCESS_CODE`、`MAX_JOB_USD`。**不放 Compass 密钥。**
 - Mac 的 `.env.local`：`COMPASS_BASE_URL`、`COMPASS_ENV_FILE`、`R2_*`（同上五项）、`FUOFUO_ENV_FILE`（只读其中的 TURSO_* 两项）。
 - Mac 不在线时，手机仍可提交，任务排队；页面会提示。
+- Vercel 函数（Hobby 最多 12 个，现在 8 个）：同一类接口合在一个函数里，网址不变，靠 `vercel.json` 的 rewrites 转发（`api/_route.py`）。
+  合并的：`order`=plan+confirm、`tasks`=job+jobs、`info`=tools+estimate；独立的：anime、library、lessons、redo、museapp。
 - 测试：`python3 tests/relay_test.py`（真 SQLite + 假存储 + 假 Compass；R2 签名与目录结构见 `tests/r2_test.py`，不连外部服务）；`python3 tests/pwa_check.py <网址>`。
 
 ## 简单版流程（2026-12-18：看图 → 分镜确认 → 生成 → 配乐）

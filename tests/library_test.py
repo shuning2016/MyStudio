@@ -147,7 +147,7 @@ check('取帧位置只能开头或结尾', raises(lambda: lib.check_refs(db, [{'
 check('视频素材取结尾画面', mac.photo(vid['id'], 'last')[:2] == b'\xff\xd8')
 check('音乐素材交出原文件', mac.audio(aud['id'])[1] == 'wav')
 
-from plan import new_plan_job   # noqa: E402
+from _plan import new_plan_job   # noqa: E402
 from _core import estimate      # noqa: E402
 job = new_plan_job({'prompt': '散步', 'images': [{'asset': vid['id'], 'frame': 'first'}, 'data:image/jpeg;base64,' + base64.b64encode(jpeg()).decode()],
                     'music_asset': aud['id'], 'skill_assets': [sk2['id']], 'duration': 10}, db, blob)

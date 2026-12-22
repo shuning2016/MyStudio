@@ -6,7 +6,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
 import anime_test as T                            # noqa: E402  复用假接口
 import animator                                   # noqa: E402
 from _anime import clean, draw_usd, items_in, n_ends, patch, to_draw   # noqa: E402
-from job import read_job                          # noqa: E402
+from _job import read_job                          # noqa: E402
 from fakes import Resp                            # noqa: E402
 
 ok = True
