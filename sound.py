@@ -8,7 +8,7 @@ from pathlib import Path
 
 import requests
 from _anime import SFX, VOICES, speakers, spoken
-from pipeline import _run, ffmpeg_bin, probe
+from pipeline import _run, ffmpeg_bin, lufs, probe
 from planner import PlanError, friendly_http
 
 TTS_MODEL = 'gemini-2.5-pro-tts'
@@ -96,40 +96,124 @@ class Sound:
         finally:
             raw.unlink(missing_ok=True)
 
+    def line(self, s, c, text, d):
+        """一个人念这一镜的台词 → 统一响度后的 wav（同一句、同一个声音只花一次钱）。"""
+        key = hashlib.md5('|'.join((text, c['voice'], c.get('how') or '', s.get('tone') or '')).encode()).hexdigest()[:12]
+        f = d / f'voice_{key}.wav'
+        if not f.is_file():
+            raw = d / f'voice_{key}.pcm'; raw.write_bytes(self.speak(text, c['voice'], c.get('how') or '', s.get('tone') or ''))
+            wav = d / f'voice_{key}.raw.wav'; _run(['-y', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', str(raw), str(wav)], timeout=60)
+            level(wav, f); raw.unlink(missing_ok=True); wav.unlink(missing_ok=True)
+        return f
+
     def cues(self, sb, d, sfx_ids=None, secs=None, voice=True):
-        """按分镜做好每镜的声音。返回 (cues, 出错说明列表)：某一句没配成不影响别的。"""
+        """按分镜做好每镜的声音。返回 (cues, 出错说明列表)：某一句没配成不影响别的。
+        台词时刻：分镜里有 line_at（从本镜开头算的秒数）就用它，没有回退 LEAD。同一镜几个人一起说（「全家：」）就按顺序一个接一个说；
+        排不下才改成错开 STAGGER 秒的齐声。上一镜的台词说过了切点，这一镜的台词等它说完再开始。"""
         d = Path(d); d.mkdir(parents=True, exist_ok=True); out, errs = [], []
         cast = {c['name']: c for c in sb['cast']}
+        spill = 0.0   # 上一镜的台词延续到这一镜开头之后多少秒
         for i, s in enumerate(sb['shots']):
-            sec = (secs or [x['sec'] for x in sb['shots']])[i]; q = dict(voice=[], sfx=[])
-            text = spoken(s['line'])
-            for k, who in enumerate(speakers(sb, s) if voice and text else []):
-                c = cast[who]; key = hashlib.md5('|'.join((text, c['voice'], c.get('how') or '', s.get('tone') or '')).encode()).hexdigest()[:12]
-                f = d / f'voice_{key}.wav'
+            carry = spill; last = i == len(sb['shots']) - 1
+            sec = float((secs or [x['sec'] for x in sb['shots']])[i]); q = dict(voice=[], sfx=[])
+            text = spoken(s['line']); files = []
+            for who in speakers(sb, s) if voice and text else []:
                 try:
-                    if not f.is_file():
-                        raw = d / f'voice_{key}.pcm'; raw.write_bytes(self.speak(text, c['voice'], c.get('how') or '', s.get('tone') or ''))
-                        wav = d / f'voice_{key}.raw.wav'; _run(['-y', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', str(raw), str(wav)], timeout=60)
-                        level(wav, f); raw.unlink(missing_ok=True); wav.unlink(missing_ok=True)
-                    dur = probe_audio(f); room = sec - LEAD - .25; use = f
-                    if dur > room:   # 说不完就稍微加快（最多 1.3 倍），不改镜头长度
-                        sp = min(1.3, dur / room); use = d / f'voice_{key}_{round(sp * 100)}.wav'
-                        if not use.is_file():
-                            _run(['-y', '-i', str(f), '-af', f'atempo={sp:.3f}', str(use)], timeout=60)
-                        dur = probe_audio(use)
-                        if dur > room + .25:
-                            errs.append(f'第 {i + 1} 镜台词有 {dur:.1f} 秒，镜头只有 {sec} 秒，结尾会被切掉')
-                    q['voice'].append(dict(f=str(use), at=round(LEAD + k * .07, 2), dur=round(dur, 2), text=text))
+                    f = self.line(s, cast[who], text, d); files.append((f, probe_audio(f)))
                 except Exception as e:
                     errs.append(f'第 {i + 1} 镜配音没做成：{str(e)[:80]}'); self.log('配音没做成', i + 1, str(e)[:160])
                     break
+            if files:
+                q['voice'] = self._layout(files, line_at(s, sec), sec, spill, text, last)
+                end = max(x['at'] + x['dur'] for x in q['voice'])
+                if end > sec + .05:
+                    errs.append(over_note(i, end - sec, last))
+                spill = max(0.0, end - sec)
+            else:
+                spill = max(0.0, spill - sec)
+            talk = ([(0.0, carry)] if carry else []) + [(x['at'], x['at'] + x['dur']) for x in q['voice']]
             for x in s.get('sfx') or []:
                 try:
-                    q['sfx'].append(dict(f=str(self.effect(x['name'], d, sfx_ids)), at=min(float(x['at']), sec - .1)))
+                    q['sfx'].append(dict(f=str(self.effect(x['name'], d, sfx_ids)), at=sfx_at(float(x['at']), talk, sec)))
                 except Exception as e:
                     errs.append(f'第 {i + 1} 镜音效「{x["name"]}」没做成'); self.log('音效没做成', i + 1, x['name'], str(e)[:160])
             out.append(q)
         return out, errs
+
+    @staticmethod
+    def _layout(files, at, sec, spill, text, last=False):
+        """一镜里几个人的台词怎么排：[(文件, 秒数)] → [dict(f, at, dur)]。说不完最多加快到 MAX_SPEED 倍，再说不完就让它延续到下一镜；最后一镜没有下一镜，改成早点开始说。"""
+        at = max(at, spill + GAP if spill else 0.0)
+        durs = [x[1] for x in files]; room = max(.3, sec - at - TAIL)
+        seq = sum(durs) + GAP * (len(durs) - 1)
+        mode = 'seq' if len(durs) == 1 or seq <= room else 'chorus'
+        need = seq if mode == 'seq' else max(durs) + STAGGER * (len(durs) - 1)
+        sp = min(MAX_SPEED, need / room) if need > room else 1.0
+        v, t = [], at
+        for k, (f, dur) in enumerate(files):
+            use = Path(f)
+            if sp > 1.0:
+                use = Path(f).with_name(Path(f).stem + f'_{round(sp * 100)}.wav')
+                if not use.is_file():
+                    _run(['-y', '-i', str(f), '-af', f'atempo={sp:.3f}', str(use)], timeout=60)
+                dur = probe_audio(use)
+            start = t if mode == 'seq' else at + k * STAGGER
+            v.append(dict(f=str(use), at=round(start, 2), dur=round(dur, 2), text=text))
+            t = start + dur + GAP
+        late = max(x['at'] + x['dur'] for x in v) - sec
+        if last and late > 0:
+            back = min(late, v[0]['at'] - (spill + GAP if spill else 0.0))
+            for x in v:
+                x['at'] = round(x['at'] - max(0.0, back), 2)
+        return v
+
+
+GAP, TAIL, STAGGER, MAX_SPEED = .12, .25, .2, 1.15   # 两人接着说中间停 GAP 秒；说完到切点至少留 TAIL 秒；排不下时齐声错开 STAGGER 秒；最多加快 MAX_SPEED 倍（再快听着赶）
+
+
+def line_at(s, sec):
+    """这一镜台词从第几秒开始说：分镜里的 line_at（另一条线写的），没有或不合理就用 LEAD。"""
+    try:
+        v = float(s.get('line_at'))
+    except (TypeError, ValueError):
+        return LEAD
+    return min(max(0.0, v), max(0.0, sec - .5)) if v == v else LEAD
+
+
+def over_note(i, x, last=False):
+    return f'第 {i + 1} 镜台词比镜头长 {x:.1f} 秒，' + ('超出的部分会被片尾截掉' if last else '会延续到下一镜')
+
+
+def sfx_at(at, talk, sec):
+    """音效落在说话的时间段里：往后挪到说完（不分析画面，不花钱）；挪了就出镜头的，留在原处。两句之间不到 0.3 秒的缝也算在说话。"""
+    at = min(max(0.0, at), max(0.0, sec - .1)); end = None
+    for a, b in sorted(talk):
+        if a - .05 <= at < b or (end is not None and a < end + .3):
+            end = max(end or 0.0, b)
+    return round(end + .05 if end is not None and end + .05 <= sec - .1 else at, 2)
+
+
+def settle(cues, edges):
+    """配音是出片前按计划秒数排的，真正的镜头会短一点（剪了段尾停帧、模型给的长度有出入）。按实际切点再理一遍：
+    上一句没说完，下一句顺延；最后一镜超出片尾就往前挪；音效重新让开台词。返回 (新 cues, [(第几镜, 超出秒数)])，不改传进来的。"""
+    out, over, busy = [], [], 0.0   # busy：上一句在成片里说到第几秒
+    for i, (q, a, b) in enumerate(zip(cues, edges, edges[1:])):
+        v = [dict(x) for x in q['voice']]; carry = max(0.0, busy - a)
+        if v:
+            first = min(x['at'] for x in v); low = carry + GAP if carry else 0.0
+            shift = max(0.0, low - first)
+            if i == len(cues) - 1:
+                late = max(x['at'] + x['dur'] for x in v) + shift - (b - a)
+                if late > 0:
+                    shift -= min(late, first + shift - low)
+            for x in v:
+                x['at'] = round(x['at'] + shift, 2)
+            busy = a + max(x['at'] + x['dur'] for x in v)
+            if busy - b > .05:
+                over.append((i, busy - b))
+        talk = ([(0.0, carry)] if carry else []) + [(x['at'], x['at'] + x['dur']) for x in v]
+        out.append(dict(q, voice=v, sfx=[dict(x, at=sfx_at(float(x['at']), talk, b - a)) for x in q['sfx']]))
+    return out, over
 
 
 def probe_audio(f):
@@ -150,15 +234,7 @@ def bus(items, dur, out):
     return out
 
 
-VOICE_LUFS, BED_LU, DUCK_DB, FINAL_LUFS = -16, -8, -10, -14   # 混音时台词 -16；音乐比台词低 8；说话时再让开 10；最后台词拉到 -14（手机标准）
-
-
-def lufs(path):
-    """整段的响度（LUFS）；静音返回 None。"""
-    r = _run(['-i', str(path), '-af', 'ebur128', '-f', 'null', '-'], timeout=300)
-    m = re.findall(r'I:\s+(-?[\d.]+) LUFS', r.stderr or '')
-    v = float(m[-1]) if m else None
-    return v if v is not None and v > -70 else None
+VOICE_LUFS, BED_LU, DUCK_DB, FINAL_LUFS = -16, -8, -6, -14   # 混音时台词 -16；音乐比台词低 8；说话时再让开 6（以前 10，环境声跟着没了）；最后台词拉到 -14（手机标准）
 
 
 def duck_expr(wins, depth_db=DUCK_DB, up=.15, down=.35):
@@ -175,7 +251,7 @@ def duck_expr(wins, depth_db=DUCK_DB, up=.15, down=.35):
 
 def mix(program, cues, edges, dur, out, td):
     """program：成片原来的声音（音乐 + 环境声），没有就是 None。
-    台词统一到 -16 LUFS 并加一点清晰度；音乐压在台词下面 8 LU，说话时按台词的确切时间再让开 10 dB；最后台词定在 -14 LUFS，峰值限制在约 -2 dB。
+    台词统一到 -16 LUFS 并加一点清晰度；音乐压在台词下面 8 LU，说话时按台词的确切时间再让开 6 dB；最后台词定在 -14 LUFS，峰值限制在约 -2 dB。
     2026-12-19《饼干失踪案》样片实测：原来台词只比音乐高 2–5 LU、整片 -19.5 LUFS，手机上听不清。没有任何声音返回 None。"""
     v = [(x['f'], a + x['at'], a + x['at'] + x.get('dur', 1.5)) for q, a in zip(cues, edges) for x in q['voice'] if Path(x['f']).is_file()]
     s = [(x['f'], a + x['at']) for q, a in zip(cues, edges) for x in q['sfx'] if Path(x['f']).is_file()]

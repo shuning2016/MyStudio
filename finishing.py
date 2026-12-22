@@ -92,7 +92,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: T,Hiragino Sans GB,{big},&H00F8FCFD,&H00F8FCFD,&H0046362A,&H64000000,-1,0,0,0,100,100,6,0,1,{line},0,8,{side},{side},{up},1
+Style: T,Hiragino Sans GB,{big},&H00F8FCFD,&H00F8FCFD,&H0046362A,&H64000000,-1,0,0,0,100,100,3,0,1,{line},0,1,{side},{side},{tup},1
 Style: S,Hiragino Sans GB,{size},&H00F8FCFD,&H00F8FCFD,&H0046362A,&H64000000,-1,0,0,0,100,100,1,0,1,{line},0,2,{side},{side},{up},1
 
 [Events]
@@ -100,21 +100,35 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 '''
 
 
+TITLE_K = .055   # 片名字高（占短边）：下三分之一的小字，不再是压在第 1 镜画面上方 11% 的大字
+
+
 def subtitles(lines, edges, W, H, cues=None, title=''):
-    """每镜一句字幕 → ASS 文本；时间比镜头两头各缩一点，切镜头时字幕不会跨过去。有配音的跟着声音出现，也不再写「谁：」。title：开头打片名。没有内容返回 ''。"""
+    """每镜一句字幕 → ASS 文本；没有配音的，时间比镜头两头各缩一点，切镜头时字幕不会跨过去。
+    有配音的跟着声音出现、显示到声音结束（台词比镜头长、延续到下一镜时字幕也跟过去，不在切点消失），也不再写「谁：」。
+    title：开头在左下（下三分之一、字幕上面）打一行小字片名，不挡第 1 镜的人脸。没有内容返回 ''。"""
     ts = lambda x: f'{int(x // 3600)}:{int(x % 3600 // 60):02d}:{x % 60:05.2f}'
-    ev = []
+    ev = []; busy = 0.0   # busy：上一句配音说到第几秒
     tidy = lambda s: re.sub(r'[{}\\\\\n\r]', ' ', str(s or '')).strip()
     for i, (s, a, b) in enumerate(zip(lines, edges, edges[1:])):
         s = tidy(s); v = cues[i]['voice'] if cues and i < len(cues) else []; t0, t1 = a + .25, b - .15
         if v and s:
-            s = tidy(v[0]['text']); t0, t1 = max(a, a + v[0]['at'] - .08), min(b - .1, a + max(x['at'] + x['dur'] for x in v) + .6)
+            end = a + max(x['at'] + x['dur'] for x in v)
+            s = tidy(v[0]['text']); t0 = max(a, a + v[0]['at'] - .08)
+            t1 = min(b - .1, end + .6) if end <= b - .1 else end + .2   # 说过了切点：显示到声音结束
+        elif busy + .05 > t0 and busy + .55 < t1:   # 上一句还没说完：这一句等它
+            t0 = busy + .05
+        if v:
+            busy = a + max(x['at'] + x['dur'] for x in v)
         if s and b - a > .6:
-            ev.append(f'Dialogue: 0,{ts(t0)},{ts(t1)},S,,0,0,0,,{s}')
+            ev.append([t0, t1, s])
+    for x, y in zip(ev, ev[1:]):   # 前一句延续过来时，下一句出来就让位，不叠两行
+        x[1] = max(x[0] + .3, min(x[1], y[0] - .02))
+    ev = [f'Dialogue: 0,{ts(t0)},{ts(t1)},S,,0,0,0,,{s}' for t0, t1, s in ev]
     if tidy(title):
         ev.insert(0, f'Dialogue: 1,{ts(.35)},{ts(min(2.8, edges[1] - .2))},T,,0,0,0,,{{\\fad(350,350)}}{tidy(title)}')
     k = min(W, H)
-    return ASS_HEAD.format(W=W, H=H, big=round(k * .11), size=round(k * .062), line=round(k * .005, 1), side=round(W * .06), up=round(H * .06)) + '\n'.join(ev) + '\n' if ev else ''
+    return ASS_HEAD.format(W=W, H=H, big=round(k * TITLE_K), size=round(k * .062), line=round(k * .005, 1), side=round(W * .06), up=round(H * .06), tup=round(H * .24)) + '\n'.join(ev) + '\n' if ev else ''
 
 
 END_S = 2.6   # 片尾字卡停留秒数（最后这几秒画面压暗一点，片名淡入，最后 0.6 秒淡出到黑）
@@ -131,7 +145,7 @@ def endcard(card, dur, W, H):
         return ''
     ts = lambda x: f'{int(x // 3600)}:{int(x % 3600 // 60):02d}:{x % 60:05.2f}'
     a, k = max(0.0, dur - end_secs(dur)), min(W, H)
-    head = ASS_HEAD.format(W=W, H=H, big=round(k * .11), size=round(k * .062), line=round(k * .004, 1), side=round(W * .06), up=round(H * .06))
+    head = ASS_HEAD.format(W=W, H=H, big=round(k * .11), size=round(k * .062), line=round(k * .004, 1), side=round(W * .06), up=round(H * .06), tup=round(H * .24))
     head = head.replace('[Events]', f'Style: E,Hiragino Sans GB,{round(k * .085)},&H00F8FCFD,&H00F8FCFD,&H0046362A,&H00000000,-1,0,0,0,100,100,8,0,1,0,{round(k * .004, 1)},5,0,0,0,1\n'
                         f'Style: D,Hiragino Sans GB,{round(k * .042)},&H00E0E8EE,&H00E0E8EE,&H0046362A,&H96000000,0,0,0,0,100,100,4,0,1,{round(k * .002, 1)},{round(k * .003, 1)},5,0,0,0,1\n\n[Events]')
     ev = [f'Dialogue: 2,{ts(a + .2)},{ts(dur)},E,,0,0,0,,{{\\fad(500,500)\\pos({W // 2},{round(H * .78)})}}{title}']
@@ -149,34 +163,57 @@ def end_filters(card, dur, W, H, td):
     return [f"drawbox=c=black@0.35:t=fill:enable='gte(t,{s:.3f})'", f'ass={a}:fontsdir=/System/Library/Fonts', f'fade=t=out:st={max(0, dur - .6):.3f}:d=0.6']
 
 
+SHARPEN = 'unsharp=5:5:0.6:5:5:0'   # 只锐化亮度：720p 放大到 1080p 后线条发软，补回一点；色度不动，不出彩边
+
+
+def shot_edges(cuts, dur, n, secs=None):
+    """镜头边界 [0, 切点..., dur]。切点数和镜头数 n 对不上时（某个接缝没记上切点），按每镜的计划秒数 secs 等比推算；
+    连 secs 都没有就平均分。返回 (edges, 是否推算的)。以前对不上就整片不加字幕和配音。"""
+    cuts = sorted(c for c in cuts or [] if 0 < c < dur)
+    if not n or len(cuts) == n - 1:
+        return [0.0] + cuts + [dur], False
+    secs = [float(x or 0) for x in secs or []]
+    if len(secs) != n or not all(x > 0 for x in secs):
+        secs = [1.0] * n
+    tot, at, out = sum(secs), 0.0, [0.0]
+    for x in secs[:-1]:
+        at += x; out.append(round(at / tot * dur, 3))
+    return out + [dur], True
+
+
 def finish_plain(src, out, cuts=None, task=None, edge=LONG_EDGE, crf=17):
-    """动画用的后期：颜色和画风一点不动，只放大、烧字幕和片名、淡入淡出、混进台词和音效。
-    task：subs 每镜字幕 / cues 每镜声音 / title 片名 / fades 哪几镜从黑里进来 / twos 一拍二（每秒 12 张画，手绘动画的顿挫感）。"""
+    """动画用的后期：颜色和画风一点不动，只放大（放大时轻锐化）、烧字幕和片名、淡入淡出、混进台词和音效。这是整条片子唯一一次有损编码。
+    task：subs 每镜字幕 / cues 每镜声音 / title 片名 / fades 哪几镜从黑里进来 / twos 一拍二（每秒 12 张画，手绘动画的顿挫感；默认关）/ segs 每镜计划秒数（推算切点用）。"""
     task = task or {}; subs = task.get('subs') or []; cues = task.get('cues') or []
     info = probe(src); w, h, dur = info['w'], info['h'], info['dur']
     if not (w and h and dur):
         raise ValueError('读不出视频尺寸')
     k = max(1, edge / max(w, h)); W, H = round(w * k / 2) * 2, round(h * k / 2) * 2
-    edges = [0.0] + sorted(cuts or []) + [dur]
-    n = len(edges) - 1; fits = lambda x: len(x) == n   # 切点数和镜头数对不上就不加，免得字幕和声音错位
-    f = (['fps=12', f'fps={info["fps"] or 24}'] if task.get('twos') else []) + [f'scale={W}:{H}:flags=lanczos', 'setsar=1']
+    n = len(cues) or len(subs) or len(task.get('segs') or []) or len(cuts or []) + 1
+    edges, guessed = shot_edges(cuts, dur, n, [x.get('duration') for x in task.get('segs') or []])
+    n = len(edges) - 1; fits = lambda x: len(x) == n
+    sharp = k > 1.2   # 720p → 1080p 这种放大才锐化；1080p 不动
+    f = (['fps=12', f'fps={info["fps"] or 24}'] if task.get('twos') else []) + [f'scale={W}:{H}:flags=lanczos'] + ([SHARPEN] if sharp else []) + ['setsar=1']
     for i in task.get('fades') or []:
         if 0 < i < n:
             a = edges[i]; f += [f"fade=t=out:st={a - .4:.3f}:d=0.4:enable='between(t,{a - .4:.3f},{a:.3f})'", f"fade=t=in:st={a:.3f}:d=0.4:enable='between(t,{a:.3f},{a + .42:.3f})'"]
     f += ['fade=t=in:st=0:d=0.3', f'fade=t=out:st={max(0, dur - .6):.3f}:d=0.6']
     with tempfile.TemporaryDirectory() as td:
+        over = []
+        if cues and fits(cues):
+            from sound import mix, settle
+            cues, over = settle(cues, edges)
         text = subtitles(subs if fits(subs) else [''] * n, edges, W, H, cues if fits(cues) else None, task.get('title') or '')
         if text:
             a = Path(td) / 's.ass'; a.write_text(text, encoding='utf-8')
             f.append(f'ass={a}:fontsdir=/System/Library/Fonts')
         snd = None
         if cues and fits(cues):
-            from sound import mix
             snd = mix(src if info['audio'] else None, cues, edges, dur, Path(td) / 'mix.wav', td)
         au = ['-map', '1:a', '-c:a', 'aac', '-b:a', '192k'] if snd else ['-map', '0:a?', '-c:a', 'copy']
         _run(['-v', 'error', '-i', str(src), *(['-i', str(snd)] if snd else []), '-vf', ','.join(f + ['format=yuv420p']), '-map', '0:v', *au, '-c:v', 'libx264', '-preset', 'slow' if edge >= LONG_EDGE else 'veryfast', '-crf', str(crf),
-              '-maxrate', '16M', '-bufsize', '32M', '-movflags', '+faststart', str(out)], timeout=1800)
-    return dict(scope=False, size=f'{W}×{H}', shots=n, plain=True, subs=bool(text) and fits(subs), voiced=bool(snd))
+              '-profile:v', 'high', '-maxrate', '16M', '-bufsize', '32M', '-movflags', '+faststart', str(out)], timeout=1800)
+    return dict(scope=False, size=f'{W}×{H}', shots=n, plain=True, subs=bool(text) and fits(subs), voiced=bool(snd), sharp=sharp, guessed_cuts=guessed, over=[[i, round(x, 1), i == n - 1] for i, x in over])
 
 
 def finish(src, out, scope=False, cuts=None, card=None):
@@ -215,7 +252,7 @@ def finish(src, out, scope=False, cuts=None, card=None):
         end = end_filters(card, dur, W, H, td)
         fl.append(''.join(f'[v{i}]' for i in range(len(shots))) + f'concat=n={len(shots)}:v=1:a=0,{GRADE},{LOOK},' + ''.join(x + ',' for x in end) + 'format=yuv420p[v]')
         _run(['-v', 'error', '-y', '-i', str(src), '-filter_complex', ';'.join(fl), '-map', '[v]', '-map', '0:a?',
-              '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-maxrate', '16M', '-bufsize', '32M',
+              '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-maxrate', '16M', '-bufsize', '32M',
               '-c:a', 'copy', '-movflags', '+faststart', str(out)], timeout=1800)
     return dict(scope=bool(cut), size=f'{W}×{H}', shots=len(shots), end=bool(end))
 
@@ -227,6 +264,11 @@ def finish_inplace(path, scope=False, log=print, cuts=None, task=None):
         r = finish_plain(path, tmp, cuts, task) if (task or {}).get('anime') else finish(path, tmp, scope, cuts, (task or {}).get('endcard'))
         if r.get('subs') is False and any((task or {}).get('subs') or []):
             task['warn'] = '字幕没能加上（镜头数和切点对不上），画面是完整的'
+        for i, x, last in r.get('over') or []:
+            from sound import over_note
+            old = task.get('warn') or ''
+            if x >= .3 and f'第 {i + 1} 镜台词比镜头长' not in old:   # 0.3 秒以内听不出来；出片前已经提醒过的不重复
+                task['warn'] = '；'.join(w for w in (old, over_note(i, x, last)) if w)
         if not probe(tmp)['dur']:
             raise RuntimeError('后期输出不是视频')
         tmp.replace(path)
@@ -234,4 +276,9 @@ def finish_inplace(path, scope=False, log=print, cuts=None, task=None):
     except Exception as e:
         log('电影化后期失败，发原片', path.name, str(e)[:160])
         tmp.unlink(missing_ok=True)
+        try:   # 原片如果是拼接留下的无损中间文件，手机放不了：转成普通 H.264 再发
+            from pipeline import deliverable
+            deliverable(path)
+        except Exception as e2:
+            log('无损中间文件转码失败', path.name, str(e2)[:160])
         return None

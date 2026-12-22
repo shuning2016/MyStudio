@@ -40,7 +40,8 @@ r2 = mix_music(vid2, click(0.3).read_bytes(), 'wav', td / 'o2.mp4', [2.0, 4.0, 7
 check('带环境声的成片也踩点、时长不变', r2['hits'] == 3 and abs(probe(td / 'o2.mp4')['dur'] - 10) < 0.1, str(r2))
 check('不给剪辑点就和以前一样', mix_music(vid, click(0.3).read_bytes(), 'wav', td / 'o3.mp4') == dict(offset=0, hits=0, cuts=0))
 src = (ROOT / 'pipeline.py').read_text(encoding='utf-8') + (ROOT / 'segredo.py').read_text(encoding='utf-8')
-check('首次配乐和重拼配乐都把剪辑点传进去', src.count("mix_music(") >= 3 and src.count("t.get('cut_times'))") >= 2)
+import re   # noqa: E402
+check('首次配乐和重拼配乐都把剪辑点传进去', src.count("mix_music(") >= 3 and len(re.findall(r"mix_music\([^\n]*t\.get\('cut_times'\)", src)) >= 2)
 check('页面上显示踩上几个点', 't.beat?.hits' in (ROOT / 'simple.html').read_text(encoding='utf-8'))
 
 # 分镜：每段说明带秒数，提示词里有动作量规则

@@ -14,7 +14,7 @@ from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC, locks_end
 import _framing
 import skillbook
-from pipeline import keeps_sound, cut_seams, frame_at, framed, last_frame, mix_music, probe, stitch
+from pipeline import keeps_sound, cut_seams, frame_at, framed, last_frame, has_voice, mix_music, probe, stitch
 
 SEG_TIMEOUT_S = 90 * 60
 ERROR_TIMEOUT_S = 24 * 3600
@@ -311,7 +311,7 @@ class Redo:
         jid = job['id']; final = Path(t.get('local') or self.out / f'{jid}_{t["tool"]}_{t.get("n", 1)}.mp4')
         tmp = final.with_name(final.stem + '_redo.mp4'); tmp2 = final.with_name(final.stem + '_redo2.mp4')
         try:
-            ct = []; stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct, smooth=not t.get('anime')); t['cut_times'] = ct
+            ct = []; stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct, smooth='trim' if t.get('anime') else True, lossless=True); t['cut_times'] = ct   # 后面一定做后期：中间文件无损
             if t.get('music') == 'ok':
                 self.add_music(job, t, tmp, tmp2)
             from finishing import finish_inplace
@@ -341,7 +341,7 @@ class Redo:
             data, ext = self.planner.music(job['params'].get('music') or DEFAULT_MUSIC, probe(f)['dur'] or 20)
             (self.out / f'{job["id"]}_music.{ext}').write_bytes(data)
         t['music_file'] = True
-        t['beat'] = mix_music(f, data, ext, tmp, t.get('cut_times')); tmp.replace(f)
+        t['beat'] = mix_music(f, data, ext, tmp, t.get('cut_times'), voiced=has_voice(t)); tmp.replace(f)
 
     def _review(self, job, t):
         """换了新片段就是新的一轮：上一轮的结论留个底（第几轮、几个问题），再重新检查。"""

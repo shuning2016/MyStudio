@@ -181,20 +181,49 @@ def cut_seams(segs):
     return [isk(b.get('first')) and a.get('last') != b['first'] for a, b in zip(segs, segs[1:])]
 
 
-def stitch(paths, out, audio=True, smooth=True, cuts=None, times=None):
+LOSSLESS = ['-c:v', 'libx264', '-preset', 'veryfast', '-qp', '0']   # 中间文件：无损（后面还要做后期，只在最后有损编码一次）
+DELIVER = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18']      # 直接给手机看的：可播放的 H.264
+
+
+def is_lossless(path):
+    """是不是 stitch(lossless=True) 出来的无损中间文件（High 4:4:4 Predictive，很多手机放不了）。"""
+    r = subprocess.run([ffmpeg_bin(), '-hide_banner', '-i', str(path)], capture_output=True, text=True)
+    return bool(re.search(r'Video: h264 \(High 4:4:4', r.stderr))
+
+
+def deliverable(path):
+    """无损中间文件 → 就地转成手机能放的 H.264（后期失败、要直接发片时用）。不是无损的不动。"""
+    path = Path(path)
+    if not is_lossless(path):
+        return path
+    tmp = path.with_name(path.stem + '_play.mp4')
+    try:
+        _run(['-v', 'error', '-i', str(path), '-map', '0:v', '-map', '0:a?', *DELIVER, '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', str(tmp)])
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+
+def stitch(paths, out, audio=True, smooth=True, cuts=None, times=None, lossless=False, every=False):
     """按顺序拼接；各段统一成第一段的尺寸和帧率（不同尺寸会等比缩放并补边），声音统一 48k 立体声。
     smooth：多段时按 seam_plan 修接缝（剪停住的帧、补亮度差、0.25 秒极短溶接）；量不出来就退回直接拼。
+    smooth='trim'（动画）：只剪段尾停住的帧，每个接缝都硬切、不溶接、不补亮度；每个接缝都记切点。
     cuts：每个接缝是否真换镜头（cut_seams）；真换镜头的接缝硬切、不补亮度。
-    times：传一个空列表进来，拼完后里面是成片里每一刀硬切的时刻（秒），给电影化后期分镜头用。"""
+    times：传一个空列表进来，拼完后里面是成片里每一刀硬切的时刻（秒），给电影化后期分镜头用。every=True 时每个接缝都记。
+    lossless：后面还要做后期时，中间文件用无损编码（qp 0），只在后期最后有损一次；成片直接发的不要用。"""
+    enc = LOSSLESS if lossless else DELIVER
+    if smooth == 'trim':
+        cuts, every = [True] * len(paths), True
     if smooth and len(paths) > 1:
         try:
-            return _stitch_smooth(paths, out, audio, cuts, times)
+            return _stitch_smooth(paths, out, audio, cuts, times, enc, trim_only=smooth == 'trim')
         except Exception:
             pass
-    return _stitch_plain(paths, out, audio, cuts, times)
+    return _stitch_plain(paths, out, audio, [True] * len(paths) if every else cuts, times, enc)
 
 
-def _stitch_smooth(paths, out, audio, cuts=None, times=None):
+def _stitch_smooth(paths, out, audio, cuts=None, times=None, enc=DELIVER, trim_only=False):
     infos = [probe(p) for p in paths]
     W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
     fps = infos[0]['fps']
@@ -202,8 +231,11 @@ def _stitch_smooth(paths, out, audio, cuts=None, times=None):
     plan = seam_plan(paths, fps)
     cuts = list(cuts or []) + [False] * len(paths)
     for i in range(1, len(paths)):
-        if cuts[i - 1]:
+        if cuts[i - 1] or trim_only:
             plan[i]['gain'] = 0.0   # 两个不同的镜头，不用对齐亮度
+    if trim_only:   # 动画：每镜从自己的首帧开始，段首不剪；只剪段尾停住的帧
+        for s in plan:
+            s['dur'] += s['head'] / fps; s['head'] = 0
     x = min(XFADE, *(s['dur'] * 0.3 for s in plan))
     args, fl = [], []
     for i, (p, s) in enumerate(zip(paths, plan)):
@@ -213,7 +245,7 @@ def _stitch_smooth(paths, out, audio, cuts=None, times=None):
         fl.append(f'[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,'
                   f'setsar=1,fps={fps},format=yuv420p,trim=start={st:.4f}:end={en:.4f},setpts=PTS-STARTPTS{eq},settb=AVTB[v{i}]')
         if use_audio:
-            fl.append(f'[{i}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=start={st:.4f}:end={en:.4f},asetpts=PTS-STARTPTS[a{i}]')
+            fl.append(f'[{i}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=start={st:.4f}:end={en:.4f},asetpts=PTS-STARTPTS,apad=whole_dur={s["dur"]:.4f}[a{i}]')
     v, a, off = '[v0]', '[a0]', plan[0]['dur']   # off：已拼好部分的长度
     for i in range(1, len(paths)):
         if cuts[i - 1]:
@@ -230,12 +262,11 @@ def _stitch_smooth(paths, out, audio, cuts=None, times=None):
         if use_audio:
             a = f'[y{i}]'
     maps = ['-map', v] + (['-map', a, '-c:a', 'aac', '-b:a', '192k'] if use_audio else ['-an'])
-    _run([*args, '-filter_complex', ';'.join(fl), *maps, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
-          '-movflags', '+faststart', str(out)])
+    _run([*args, '-filter_complex', ';'.join(fl), *maps, *enc, '-movflags', '+faststart', str(out)])
     return out
 
 
-def _stitch_plain(paths, out, audio=True, cuts=None, times=None):
+def _stitch_plain(paths, out, audio=True, cuts=None, times=None, enc=DELIVER):
     infos = [probe(p) for p in paths]
     W, H = infos[0]['w'] // 2 * 2, infos[0]['h'] // 2 * 2
     fps = infos[0]['fps']
@@ -251,8 +282,7 @@ def _stitch_plain(paths, out, audio=True, cuts=None, times=None):
             cat += f'[a{i}]'
     fl.append(f'{cat}concat=n={len(paths)}:v=1:a={1 if use_audio else 0}[v]' + ('[a]' if use_audio else ''))
     maps = ['-map', '[v]'] + (['-map', '[a]', '-c:a', 'aac', '-b:a', '192k'] if use_audio else ['-an'])
-    _run([*args, '-filter_complex', ';'.join(fl), *maps, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
-          '-movflags', '+faststart', str(out)])
+    _run([*args, '-filter_complex', ';'.join(fl), *maps, *enc, '-movflags', '+faststart', str(out)])
     if times is not None:
         times.clear(); at = 0.0
         for k, inf in enumerate(infos[:-1]):
@@ -304,10 +334,32 @@ def beat_offset(curve, cuts, dur):
     return (best[0], best[1][1]) if best[1][1] > base[1] else (0.0, base[1])
 
 
-def mix_music(video, music, ext, out, cuts=None):
+MUSIC_LUFS, AMBIENT_LUFS, AMBIENT_VOICED = -16, -24, -17   # 配乐；模型自带的环境声（浪声、风声）比配乐低 8 LU，听得见（以前 -30，几乎听不见）
+# AMBIENT_VOICED：后面还要和台词混一次，sound.mix 会把整条「配乐 + 环境声」再降约 7–8 dB；这里先垫高，最后听到的还是约 -24
+
+
+def has_voice(t):
+    """这条片子后期要不要混台词。"""
+    return any(q.get('voice') for q in t.get('cues') or [])
+
+
+def lufs(path, pre='', start=0.0, dur=None):
+    """整段的响度（LUFS，ebur128 先量一遍）；静音返回 None。pre：量之前先过的滤镜。"""
+    cut = (['-ss', f'{start:.3f}'] if start else []) + (['-t', f'{dur:.3f}'] if dur else [])
+    r = subprocess.run([ffmpeg_bin(), '-hide_banner', *cut, '-i', str(path), '-vn', '-af', (pre + ',' if pre else '') + 'ebur128', '-f', 'null', '-'],
+                       capture_output=True, text=True, timeout=300)
+    m = re.findall(r'I:\s+(-?[\d.]+) LUFS', r.stderr or '')
+    v = float(m[-1]) if m else None
+    return v if v is not None and v > -70 else None
+
+
+def mix_music(video, music, ext, out, cuts=None, voiced=False):
     """给成片配上整条音乐：音乐不够长就循环，按视频长度截断，开头淡入、结尾淡出，响度统一到 -16 LUFS。
-    成片自己带声音时（Muse 免费给的浪声、风声、马达声），压到 -30 LUFS 垫在音乐下面当环境声——电影的“声音质感”一半来自它。
+    成片自己带声音时（Muse 免费给的浪声、风声、马达声），定在 -24 LUFS 垫在音乐下面当环境声——电影的“声音质感”一半来自它。
+    响度是两遍做的：先量（ebur128），再按量出来的差值线性加减音量 + 峰值限制。不用单遍 loudnorm：
+    它对几十秒的短片是“动态”模式，会一会儿推一会儿压，听起来忽大忽小。
     cuts（剪辑点秒数）：把音乐往后挪一点（≤0.8 秒），让剪辑点踩在重拍上——专业剪辑“踩点”，不花钱。
+    voiced：后面还要混台词（见 AMBIENT_VOICED）。
     返回 {offset, hits, cuts}：挪了几秒、几个剪辑点踩上了。"""
     info = probe(video); dur = info['dur'] or 10
     fade = min(2.5, dur / 4)
@@ -319,10 +371,13 @@ def mix_music(video, music, ext, out, cuts=None):
         except Exception:   # 读不出节拍就不挪，照常配乐
             off, hits = 0.0, 0
         trim = f'atrim=start={off:.3f},asetpts=PTS-STARTPTS,' if off else ''
-        mus = f'loudnorm=I=-16:TP=-1.5,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}'
-        if info['audio']:
+        m_l = lufs(m, start=off, dur=dur)
+        mus = (f'volume={MUSIC_LUFS - m_l:.2f}dB,' if m_l is not None else '') + \
+              f'alimiter=limit=0.84:attack=5:release=80:level=0,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}'
+        e_l = lufs(video, 'highpass=f=60') if info['audio'] else None
+        if e_l is not None:
             fc = (f'[1:a]aresample=48000,aformat=channel_layouts=stereo,{trim}atrim=0:{dur:.3f},{mus}[m];'
-                  f'[0:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=60,loudnorm=I=-30:TP=-8[e];'
+                  f'[0:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=60,volume={(AMBIENT_VOICED if voiced else AMBIENT_LUFS) - e_l:.2f}dB,alimiter=limit=0.5:level=0[e];'
                   f'[m][e]amix=inputs=2:normalize=0:duration=first[a]')
             _run(['-i', str(video), '-stream_loop', '-1', '-i', str(m), '-filter_complex', fc, '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
                   '-c:a', 'aac', '-b:a', '192k', '-t', f'{dur:.3f}', '-movflags', '+faststart', str(out)])
@@ -635,7 +690,7 @@ class Pipeline:
                 pass   # 上次已拼好、分段文件已清理：直接用成片
             elif len(segs) > 1:
                 t['status'] = 'stitching'
-                ct = []; stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs), times=ct, smooth=not t.get('anime')); t['cut_times'] = ct
+                ct = []; stitch([s['local'] for s in segs], tmp, audio=keeps_sound(t), cuts=cut_seams(segs), times=ct, smooth='trim' if t.get('anime') else True, lossless=bool(self.cine)); t['cut_times'] = ct
                 tmp.replace(final)
                 # 分段文件留在 Mac 上（worker.cleanup_cache 30 天后清）：以后只重做其中一段时要用
             else:
@@ -699,7 +754,7 @@ class Pipeline:
             if audio:
                 try:
                     tmp = final.with_name(final.stem + '_music.mp4')
-                    t['beat'] = mix_music(final, audio[0], audio[1], tmp, t.get('cut_times'))
+                    t['beat'] = mix_music(final, audio[0], audio[1], tmp, t.get('cut_times'), voiced=has_voice(t))
                     tmp.replace(final); t['music'] = 'ok'; t['music_file'] = True
                 except Exception as e:
                     t['warn'] = f'配乐合成出错，先给无声版：{str(e)[:120]}'
