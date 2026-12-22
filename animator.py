@@ -85,7 +85,7 @@ class Anime:
 
 素材库里的角色（名字必须照抄；故事里的其他叫法要对应到这些名字，例如带姓、昵称、「全家」「女儿」「狗」）：
 {cast}
-{("只让这些角色出场：" + "、".join(p["who"])) if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
+{("素材库的角色里只让这些出场：" + "、".join(p["who"]) + "（故事里素材库以外的人和动物不受这条限制，照样写进 extras）") if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
 {("角色固定特征：" + chr(10) + ros["notes"]) if ros.get("notes") else ""}
 {self._scene_ask(p)}
 
@@ -175,7 +175,10 @@ class Anime:
         p = job['params']; ros = p['roster']; dur = p['duration']
         sb = self._draft(job); els, miss = self._plot(job, sb)
         if miss:
-            sb2 = self._draft(job, miss); els2, miss2 = self._plot(job, sb2, els)
+            try:
+                sb2 = self._draft(job, miss); els2, miss2 = self._plot(job, sb2, els)
+            except Exception as e:   # 重写没成：第一版还能用，漏的照样提示
+                self.log('带着漏掉的情节重写没成，用第一版', job['id'], str(e)[:120]); sb2, els2, miss2 = sb, els, miss
             if miss2 is None or len(miss2) <= len(miss):   # 重写的那版没变差就用它；核对没做成时沿用上一次的清单和漏项
                 sb = sb2
                 if miss2 is not None:
@@ -346,7 +349,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         if base and last and not same:
             head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is the opening frame of this same shot. Keep its camera, set, light and drawing style, and change this:\n' + '\n'.join('- ' + x for x in fixes + ([f'{", ".join(gone)} left the room during the shot: remove them completely and show the empty set behind them'] if gone else []))
         elif base:
-            head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is this same frame. Keep its composition, camera, people, poses, colours and line work as they are, and change only this:\n' + '\n'.join('- ' + x for x in fixes)
+            head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is this same frame. Change what this list asks for, including pose, position or staging when it names them; everything the list does not mention (composition, camera, people, poses, colours, line work) stays as it is:\n' + '\n'.join('- ' + x for x in fixes)
         elif fixes:
             head += '\n\nTHE PREVIOUS ATTEMPT HAD THESE PROBLEMS, fix them:\n' + '\n'.join('- ' + x for x in fixes)
         parts = [{'text': head}]
@@ -354,7 +357,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             parts += [{'text': 'PREVIOUS VERSION, edit this image:'}, self._inline(base)]
         elif plate:
             parts += [{'text': 'SET (empty background plate):'}, self._inline(Path(plate['local']).read_bytes())]
-        if prev and not base:
+        if prev:
             b, label = prev if isinstance(prev, tuple) else (prev, f'PREVIOUS SHOT (shot {i}), for continuity only: who stands on which side, facing which way, pose, clothes and props carry over unless FRAME says otherwise; build the NEW frame that FRAME describes:')
             parts += [{'text': label}, self._inline(b)]
         for x, f in refs:
@@ -459,7 +462,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         """前后对比查出来的硬伤：在现在用的这张上带着问题改一次，再单张检查一遍。改出来的问题更多就还用原来那张。"""
         old = chosen(f); p = job['params']
         fixes = [x[len(CROSS):] if x.startswith(CROSS) else x for x in problems]
-        b, usd = self._image(self._shot_parts(job, i, fixes, Path(old['local']).read_bytes(), last=last, same=True), p['ratio'])
+        b, usd = self._image(self._shot_parts(job, i, fixes, Path(old['local']).read_bytes(), last=last, prev=None if last else self._prev(job, i), same=True), p['ratio'])
         bad, off = self._look(job, i, b, last); keep = f['pick']
         self._save_version(job, f'{"end" if last else "shot"}_{i + 1:02d}', f, b, usd, bad, off, save)
         own = lambda v: [x for x in v.get('problems') or [] if not x.startswith(CROSS)]

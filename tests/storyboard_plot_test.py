@@ -87,6 +87,20 @@ check('超过一镜上限的秒数不会超过 10', max(fit([dict(sec=4, line=''
 c = clean(dict(sb, need_sec=25), r)
 check('放不下时分镜页提示「建议加到 N 秒」', c['need_sec'] == 25)
 
+ask = []; keep = w.anime.planner.chat; w.anime.planner.chat = lambda c, **k: ask.append(c[0]['text']) or json.dumps(DOGFIGHT, ensure_ascii=False)
+w.anime._draft(dict(id='x', prompt='阿花和别的狗吵架', params=dict(duration=15, ratio='16:9', style_key='C', who=['阿花'], roster=r))); w.anime.planner.chat = keep
+check('用户点选了角色，也不压掉素材库以外的配角', '素材库以外的人和动物不受这条限制' in ask[0])
+kd, kp = w.anime._draft, w.anime._plot
+def once(job, missing=()):
+    if missing: raise animator.PlanError('模拟重写失败')
+    return clean(DOGFIGHT, r)
+w.anime._draft = once; w.anime._plot = lambda job, s, given=None: ([dict(who='阿花', does='吵架', to='别的狗', ok=False, shots=[])], ['阿花对别的狗：吵架'])
+got = w.anime.write(dict(id='x', prompt='x', params=dict(duration=15, roster=r)))
+check('重写失败：保住第一版，照样提示漏项', len(got['shots']) == 3 and got['plot_missing'] == ['阿花对别的狗：吵架'])
+long_ = clean(dict(DOGFIGHT, shots=[dict(DOGFIGHT['shots'][0]) for _ in range(10)]), r); w.anime._draft = lambda job, missing=(): long_
+got = w.anime.write(dict(id='x', prompt='x', params=dict(duration=15, roster=r))); w.anime._draft, w.anime._plot = kd, kp
+check('10 个镜头塞不进 15 秒：一个不删，建议 30 秒', len(got['shots']) == 10 and got.get('need_sec') == 30)
+
 # ---------- 8 台词时刻 ----------
 s1 = sb['shots'][1]
 check('台词带说话时刻 line_at（秒）', s1['line_at'] == 2.5 and 'line_at' not in sb['shots'][0])
@@ -146,10 +160,13 @@ ai.found = [[{'shot': 3, 'end': False, 'problem': '小明在上一镜结尾站�
 A(me, op='redraw', id=jid, items=[dict(i=1, note='阿花尾巴翘起来')]); drain(w); p = read_job(me, jid)['params']
 f2 = p['frames'][2]
 check('对比有硬伤：带着问题在原图上改一次，再对比一次', len(ai.compares) == nc + 2 and 'PREVIOUS VERSION, edit' in text_of(ai.refs[-1]) and '跑到右边' in text_of(ai.refs[-1]) and f2['pick'] == len(f2['v']) - 1, f'{ai.img_calls - n}')
+check('改站位时给模型看上一镜', 'PREVIOUS SHOT' in text_of(ai.refs[-1]))
 check('改好后问题清掉', not [x for x in f2['v'][f2['pick']]['problems'] if x.startswith(animator.CROSS)])
 ai.found = [[{'shot': 3, 'end': False, 'problem': '还是不对'}], [{'shot': 3, 'end': False, 'problem': '还是不对'}]]
 A(me, op='redraw', id=jid, items=[dict(i=0, note='x')]); drain(w); p = read_job(me, jid)['params']
 check('改一次还不对：留在那张图上，make 前列出来', any('还是不对' in x for x in open_problems(p)))
+fake_p = dict(frames=[dict(v=[dict(problems=[])], pick=0)], ends={'0': dict(v=[dict(problems=['手画错'])], pick=0)})
+check('模型不收结束画面：结束画面的问题不拦', open_problems(fake_p) and open_problems(fake_p, ends=False) == [])
 k = A(me, op='make', id=jid, tool='kling', expect=A(me, op='quote', id=jid, tool='kling')['usd'], accept_problems=True)
 check('用户确认后才继续', k['status'] == 'queued')
 db.q("UPDATE MyVideoJob SET status='deleted' WHERE id=?", [jid])

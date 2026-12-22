@@ -375,13 +375,13 @@ def n_ends(sb):
     return sum(1 for s in sb['shots'] if s.get('end'))
 
 
-def open_problems(p, only=None):
-    """还在用的分镜图上没解决的问题：[「第 2 镜：…」]。only=第几镜（单镜试拍只看这一镜）。花视频的钱之前用它拦一下。"""
+def open_problems(p, only=None, ends=True):
+    """还在用的分镜图上没解决的问题：[「第 2 镜：…」]。only=第几镜（单镜试拍只看这一镜）；ends=False：模型不收结束画面，不看它们。花视频的钱之前用它拦一下。"""
     out = []
     for i, f in enumerate(p.get('frames') or []):
         if only is not None and i != only:
             continue
-        for what, g in (('', f), (' 结束画面', (p.get('ends') or {}).get(str(i)))):
+        for what, g in (('', f), (' 结束画面', (p.get('ends') or {}).get(str(i)) if ends else None)):
             v = chosen(g)
             if v and (v.get('problems') or []):
                 out.append(f'第 {i + 1} 镜{what}：' + '；'.join(v['problems']))
@@ -496,14 +496,14 @@ def act(db, req, max_usd):
                 i = x.get('i')
                 if type(i) is not int or not 0 <= i < len(sb['shots']):
                     raise LookupError('找不到这一镜')
-                f = p['frames'][i]; what = f'第 {i + 1} 镜'; old = {k: sb['shots'][i][k] for k in ('frame', 'who')}
+                f = p['frames'][i]; what = f'第 {i + 1} 镜'; old = {k: sb['shots'][i].get(k) or [] for k in ('frame', 'who', 'extras')}
                 if isinstance(x.get('shot'), dict):   # 画面、动作、台词、出场的人都可以在这里改
                     test = dict(sb, shots=[patch(s, {k: x['shot'][k] for k in ('frame', 'action', 'line', 'line_at', 'who', 'extras', 'sec', 'cam', 'tone', 'sfx') if k in x['shot']} if n == i else {}) for n, s in enumerate(sb['shots'])])
                     sb = p['storyboard'] = clean(test, p['roster'])
             if not f:
                 raise LookupError('找不到这个场景或道具')
             if not x.get('loc') and x.get('end') is None:   # 只写了意见、画面内容没变：在上一版上改，别处不动；内容变了就重新画
-                f['touch'] = bool(_t(x.get('note'), 400)) and all(sb['shots'][i][k] == v for k, v in old.items())
+                f['touch'] = bool(_t(x.get('note'), 400)) and all((sb['shots'][i].get(k) or []) == v for k, v in old.items())
                 e = (p.get('ends') or {}).get(str(i))
                 if e and not any(y.get('end') == i for y in items) and len(e['v']) < MAX_VERSIONS:   # 开始画面变了，结束画面跟着重画，免得前后对不上
                     e.update(status='todo', note='', error=None); cost += 1
@@ -555,7 +555,7 @@ def act(db, req, max_usd):
             if type(i) is not int or not 0 <= i < len(p['frames']):
                 raise LookupError('找不到这一镜')
             p = _one_shot(p, i)
-        q = video_plan(p, req); bad = open_problems(job['params'], req.get('only'))
+        q = video_plan(p, req); bad = open_problems(job['params'], req.get('only'), locks_end(q['tool']))
         if q['usd'] > max_usd:
             raise ValueError(f'预估 ${q["usd"]} 超过单次上限 ${max_usd}')
         if op == 'quote':
