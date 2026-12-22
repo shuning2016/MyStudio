@@ -40,7 +40,8 @@ def smtp_send(sender, password, to, subject, body):
 class Waker:
     def __init__(self, db, env, send=smtp_send, log=print):
         self.db, self.log, self.send = db, log, send
-        self.to, self.sender, self.pw = env.get('MUSE_MAIL', ''), env.get('MUSE_SENDER', ''), env.get('MUSE_SENDER_PASSWORD', '')
+        self.to, self.sender = env.get('MUSE_MAIL', ''), env.get('MUSE_SENDER', '')
+        self.pw = (env.get('MUSE_SENDER_PASSWORD') or '').replace(' ', '')   # Gmail 显示的应用专用密码带空格
         self.sent = []   # 最近发出的时间（总量保护）
 
     @property

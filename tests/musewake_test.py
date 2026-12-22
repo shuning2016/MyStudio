@@ -21,6 +21,7 @@ db = LocalDB(':memory:'); M.ensure(db); r2 = R2(); br = M.Bridge(db, r2)
 mails = []
 w = W.Waker(db, ENV, send=lambda *a: mails.append(a), log=lambda *a: None)
 check('三项都配了：自动发', w.on)
+check('应用专用密码带空格：去掉再用', W.Waker(db, dict(ENV, MUSE_SENDER_PASSWORD='abcd efgh ijkl mnop'), log=lambda *a: None).pw == 'abcdefghijklmnop')
 check('少配一项：不自动发', not W.Waker(db, dict(ENV, MUSE_SENDER_PASSWORD=''), log=lambda *a: None).on)
 check('收件人不是 @muse.ai：不自动发', not W.Waker(db, dict(ENV, MUSE_MAIL='someone@gmail.com'), log=lambda *a: None).on)
 try:
