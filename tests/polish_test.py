@@ -73,34 +73,35 @@ _lessons.note_review(ldb, 'kling', rev((1, '人物', 'high', '妈妈的脸变了
 check('记一次：还不够格写进提示词（偶发一次不算）', _lessons.hints(ldb, 'kling') == '')
 _lessons.note_review(ldb, 'kling', rev((1, '人物', 'high', '爸爸转身后脸变了')))
 h = _lessons.hints(ldb, 'kling')
-check('同类出现 2 次：写进这个模型的提示词，带最近的例子', '人物：出现 2 次' in h and '爸爸转身后脸变了' in h and '运镜' not in h, h)
+check('同类在 2 部片出现：写进这个模型的提示词（只写类别和通用规则，不带具体例子）', '人物' in h and _lessons.RULES['人物'] in h and '爸爸转身后脸变了' not in h and '运镜' not in h, h)
 check('别的模型不受影响', _lessons.hints(ldb, 'veo') == '')
 check('复核出错的不记', (_lessons.note_review(ldb, 'kling', {'error': 'x', 'issues': [{'type': '人物'}]}), _lessons.view(ldb)[0]['n'])[1] == 2)
 tk = dict(issues=[dict(who='ai', type='人物', desc='脸变了'), dict(who='user', desc='佛珠太大')],
           triage=[dict(edits=[dict(zh='原来写「turns around」→ 现在「turns head slightly, face stays to camera」')])])
 _lessons.note_redo(ldb, 'kling', [(0, tk)], rev((2, '运镜', 'low', 'x')))
 v = {x['type']: x for x in _lessons.view(ldb) if x['tool'] == 'kling'}
-check('重做后这类问题在那一段消失了：记下当时的改法', 'turns head slightly' in v['人物']['fix'][0], str(v['人物']))
+check('重做后这类问题在那一段消失了：记下当时的改法', 'turns head slightly' in v['人物']['fix'][0]['text'], str(v['人物']))
 check('用户自己指出的问题也记（算严重）', v[_lessons.USER]['n'] == 1 and v[_lessons.USER]['high'] == 1 and v[_lessons.USER]['eg'] == ['佛珠太大'])
 _lessons.note_redo(ldb, 'kling', [(0, tk)], rev())
 check('同一版只算一次', {x['type']: x for x in _lessons.view(ldb)}[_lessons.USER]['n'] == 1 and tk['lesson'])
 tk2 = dict(issues=[dict(who='ai', type='运镜', desc='推近')], triage=[dict(edits=[dict(zh='改成固定机位')])])
 _lessons.note_redo(ldb, 'kling', [(1, tk2)], rev((2, '运镜', 'high', '还是在推')))
 check('问题还在就不记这条改法', {x['type']: x for x in _lessons.view(ldb)}['运镜']['fix'] == [])
-check('有效改法也写进提示词', 'turns head slightly' in _lessons.hints(ldb, 'kling'))
+check('改法原文不写进提示词（只给页面看）', '人物' in _lessons.hints(ldb, 'kling') and 'turns head slightly' not in _lessons.hints(ldb, 'kling'))
 _lessons.toggle(ldb, 'kling', '人物', True)
 check('专业版停用一条：不再写进提示词', '人物' not in _lessons.hints(ldb, 'kling') and {x['type']: x for x in _lessons.view(ldb)}['人物']['off'])
 check('停用不存在的条目报错', raises(lambda: _lessons.toggle(ldb, 'kling', '不存在', True), LookupError))
 _lessons.toggle(ldb, 'kling', '人物', False)
 for k in range(9):
-    _lessons.note_review(ldb, 'kling', rev(*[(1, f'类{k}', 'low', 'x')] * 2))
+    for j in 'ab':
+        _lessons.note_review(ldb, 'kling', rev((1, f'类{k}', 'low', 'x')), job=f'T{k}{j}')
 check('每个模型最多提醒 3 条', _lessons.hints(ldb, 'kling').count('\n- ') == 3)
 check('存在 MyVideoWorker 的 lessons 行（不新建表），心跳行不受影响', ldb.q("SELECT id FROM MyVideoWorker")[0] == [{'id': 'lessons'}])
 from lessons import handle as lessons_api
 check('接口：看清单、停用', lessons_api(ldb)['min'] == 2 and lessons_api(ldb, {'op': 'toggle', 'tool': 'kling', 'type': '运镜', 'off': True})['items'])
 check('重做时问题带上类型（才知道修好的是哪类）', "type=x.get('type')" in (ROOT / 'api/_redo.py').read_text(encoding='utf-8'))
 w_src = (ROOT / 'worker.py').read_text(encoding='utf-8'); r_src = (ROOT / 'segredo.py').read_text(encoding='utf-8'); p_src = (ROOT / 'planner.py').read_text(encoding='utf-8')
-check('首次写提示词和重做都带经验；复核、重做后都记账；动画不记', "lessons=self.hints(tool)" in w_src and "lessons=self.hints(tool)" in r_src and 'note_redo' in r_src
+check('首次写提示词和重做都带经验；复核、重做后都记账；动画不记', "lessons=self.hints(tool)" in w_src and "lessons=self.hints(tool, job['params'].get('mode'))" in r_src and 'note_redo' in r_src
       and "if p.get('mode') != 'anime'" in w_src and "{(chr(10) + lessons + chr(10)) if lessons else ''}" in p_src)
 check('专业版有经验库页', all(w in (ROOT / 'studio.html').read_text(encoding='utf-8') for w in ['data-page="lessons"', "fetch('/api/lessons'"]))
 
