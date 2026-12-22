@@ -98,7 +98,7 @@ def cmd_status(a):
     if not r:
         sys.exit('找不到这个任务号')
     ev = sorted(r['events'], key=lambda e: e['t'])
-    print(f'{r["id"]}  状态={r["status"]}  测试={bool(r.get("test"))}  取过 {r.get("tries") or 0} 次  {r.get("label") or ""}')
+    print(f'{r["id"]}  状态={r["status"]}  测试={M._is_test(r)}  取过 {r.get("tries") or 0} 次  {r.get("label") or ""}')
     print('\n时间线（新加坡时间）')
     t0 = ev[0]['t'] if ev else None
     for e in ev:
@@ -146,7 +146,7 @@ def cmd_list(a):
 def cmd_clean(a):
     db, r2, _ = _conn()
     r = M._row(db, a.id)
-    if not r or not r.get('test'):
+    if not r or not M._is_test(r):
         sys.exit('只清理测试任务')
     keys = [k for k in [r.get('result_key')] + [M.part_key(a.id, n) for n in range(1, int((r['deliveries'].get('parts') or {}).get('parts') or 0) + 1)] if k]
     urls = [M.public_of(r2, k) for k in keys] + [d['verified']['url'] for d in r['deliveries'].values() if (d.get('verified') or {}).get('url')]

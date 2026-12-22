@@ -249,5 +249,6 @@ check('Muse 账号那条：交给 Muse、拼出成片、不花钱', by['museapp'
       and int(rows[0]['n']) == len(by['museapp']['segs']) and not by['museapp'].get('usd_actual'), (by['museapp'].get('status'), by['museapp'].get('error')))
 check('可灵那条照常走 Compass', by['kling']['status'] == 'done' and all(c['tool'] == 'kling' for c in cp.calls), cp.calls)
 
+check('云端读回字符串 \'0\'：不是测试任务', not M._is_test({'test': '0'}) and M._is_test({'test': '1'}) and M._is_test({'test': 1}) and not M._is_test({}))
 print('全部通过' if ok else '有失败')
 sys.exit(0 if ok else 1)

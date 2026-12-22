@@ -328,6 +328,14 @@ GUIDE = ('Each job is one short video clip. Generate it ONCE with Muse Video 2 f
          'After one job, call next again until it returns job: null.')
 
 
+def _is_test(r):
+    """云端库把整数读回成字符串（'0' 也是真），所以按数字判断。"""
+    try:
+        return int(r.get('test') or 0) == 1
+    except (TypeError, ValueError):
+        return False
+
+
 def _payload(db, r2, r, now):
     """把一行变成给 Muse 的任务说明。上传地址每次都是同一个键：重复交只会覆盖同一个文件。"""
     ways = list(r['flags'].get('ways') or []) or ['put', 'parts', 'mac', 'link']
@@ -335,7 +343,7 @@ def _payload(db, r2, r, now):
     hb = (['ALL of these, one after another, using the SAME file: ' + ', '.join(ways)] if r['flags'].get('ways')
           else ['the FIRST of these that works: put, parts, mac, link'])
     return {'job': dict(id=r['id'], prompt=r['prompt'], image_url=r['image_url'], duration=int(r['duration']), aspect_ratio=r['ratio'],
-                        resolution='720p', model='Muse Video 2', title=r.get('label') or '', test=bool(r.get('test')),
+                        resolution='720p', model='Muse Video 2', title=r.get('label') or '', test=_is_test(r),
                         upload_url=presign_put(r2, r['result_key']), upload_method='PUT',
                         parts_url=f'/api/museapp?op=part&id={r["id"]}&n=<n>', mac_path=f'~/Movies/MyStudio-Muse/{r["id"]}.mp4',
                         hand_back=hb[0], ways=ways, already_delivered=sorted(r['deliveries'])),
