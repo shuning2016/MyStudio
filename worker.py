@@ -514,7 +514,7 @@ class Worker:
                     x['prompt_en'] = prompts[x['key']]
                     if problems.get(x['key']):
                         x['prompt_lint'] = problems[x['key']]
-                t['skills_used'] = self.planner.skills_for(job['prompt'], sb.get('photos'), len(images or []), self.skills_of(p), len(t['segs']) > 1)
+                t['skills_used'] = self.planner.skills_for(job['prompt'], sb.get('photos'), len(images or []), self.skills_of(p), len(t['segs']) > 1, tool=tool)
                 t['skills'] = [d['name'] for d in t['skills_used']]
             self.log('导演提示词写好', job['id'], tool, f'{len(prompts)} 段', f'{len(problems)} 段仍有小问题' if problems else '全部过检')
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()

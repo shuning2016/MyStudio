@@ -54,10 +54,10 @@ class FakeCompassAI:
                     return Resp(200, {'content': [{'type': 'text', 'text': '抱歉，写不出来'}], 'stop_reason': 'end_turn'})
                 bad = self.direct == 'fix' and 'Fix ONLY these problems' not in text
                 out = {'prompts': {}}
-                for k, dur, last, rest in re.findall(r'- key "(\S+)": (\d+) seconds\..*?Last frame = (image \d+|none)(.*)', text):
+                for k, dur, last, rest in re.findall(r'- key "(\S+)": (\d+) seconds\..*?(?:Last frame = |Ending = )(image \d+|none|)(.*)', text):
                     body = ('SCENE CONTEXT\nA family walks along a river path at golden hour.\n\nACTIVE REFERENCES\n'
                             'First-frame image = the opening frame: the people, faces, clothes and place, 100% matching the reference.'
-                            + (' Last-frame image = the closing frame the shot lands on.' if last != 'none' else '') +
+                            + (' Last-frame image = the closing frame the shot lands on.' if last not in ('none', '') else '') +
                             '\n\nCAMERA\nEye-level 47° tracking shot moving at 3 km/h beside them; the lens stays at 50 mm for the whole shot.\n\nACTION\nThey walk forward together; '
                             f'END STATE at {dur}s: the frame holds the closing composition.\n\nLIGHTING\nLow sun from camera left, 4000K.\n\n'
                             'POSITIVE LOCKS\nSame three people, same clothes, clean frame throughout.'

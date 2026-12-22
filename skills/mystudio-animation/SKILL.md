@@ -1,17 +1,17 @@
 ---
 name: mystudio-animation
-description: How an animation director plans and prompts a short character animation - story beats and gags, key poses, timing charts, the twelve principles turned into words an image-to-video model can follow, acting for children and animals, staging, sound. Use for every MyStudio animated story (storyboard, key frames, motion prompts, review).
+description: How an animation director plans and prompts a short character animation - story beats and gags, key poses, beat order (one main action plus a reaction), the twelve principles turned into words an image-to-video model can follow, acting for children and animals, staging, sound. Use for every MyStudio animated story (storyboard, key frames, motion prompts, review).
 ---
 
 # MyStudio Animation Direction
 
-Live-action prompts record something that happens. Animation is designed: every second has a pose, a reason and a duration. A studio decides these things before anyone animates (script, storyboard, timed animatic, key poses, then motion), because motion is the expensive step. MyStudio follows the same order.
+Live-action prompts record something that happens. Animation is designed: every beat has a pose and a reason. A studio decides these things before anyone animates (script, storyboard, timed animatic, key poses, then motion), because motion is the expensive step. MyStudio follows the same order.
 
 ## 1. Story beats and gags
 
 - One idea per shot. If the action needs "and then" twice, it is two shots.
 - Build: ordinary situation, disturbance, wrong answers that escalate, reveal, warm release, one last small twist that calls back to the beginning.
-- A gag has three parts: setup (the audience learns the rule), pause (they predict), payoff (it breaks the prediction). The pause is a held pose of 0.3–0.8 s. Skipping it kills the joke.
+- A gag has three parts: setup (the audience learns the rule), pause (they predict), payoff (it breaks the prediction). The pause is a short held pose, one beat long. Skipping it kills the joke.
 - Let the audience know more than the characters: the culprit visible behind someone who does not look is funnier than a surprise.
 - Every character wants something in every shot. Reactions are actions: give each listener one specific reaction.
 - Clues seen in the reveal must be planted earlier with the same prop, count and position.
@@ -21,7 +21,7 @@ Live-action prompts record something that happens. Animation is designed: every 
 - One silhouette per pose: the action must read if the figure were filled in black. Put the acting hand, the prop or the paw clear of the body.
 - Keep screen direction: who is on the left stays on the left until a shot shows them crossing. Two people facing each other look at each other across the cut.
 - Change shot size or angle clearly between neighbouring shots. Use close-ups for thinking, wides for geography and physical comedy.
-- Four or more characters in frame: only one moves at a time, the others hold with blinks and breathing. Keep such shots under a third of the film.
+- Several characters in frame: the main character does the main action; the others keep small natural movements (shifting weight, walking a step, turning to look, reacting), never frozen in place. Keep shots with four or more characters under a third of the film.
 - Track props like a script supervisor: how many, where, in whose hand, at the start and the end of each shot.
 
 ## 3. Key poses
@@ -32,17 +32,18 @@ Live-action prompts record something that happens. Animation is designed: every 
 - Compare END with START before using it: whoever walks, leaves or changes pose in between must be somewhere else (or gone) in END. The same person in the same spot in both pictures will stand frozen for the whole shot.
 - Skip the END key frame for small acting (a look, a shake of the head).
 
-## 4. Timing chart
+## 4. Beat order
 
-Write each shot as a chart in seconds that fills the whole duration. For a 5 s shot:
+Write each shot as a short order of beats, joined with "then" / "as", without seconds. Image-to-video models cannot follow a per-second chart: a 5 s shot cut into 0.3 s cells comes back mostly frozen. For a 5 s shot:
 
-`0.0–0.6 settle in the start pose, blink · 0.6–1.0 anticipation (leans back) · 1.0–1.6 main action, fast · 1.6–2.2 overshoot and settle, hair follows · 2.2–4.4 hold with small life, the reaction lands · 4.4–5.0 eyes shift, lead-out`
+`The older girl is already reaching under the sofa as the shot opens, then pulls out the gem and lifts it high; as she does, her little sister runs over and leans in, eyes wide. They end close together, the gem held up between them.`
 
-- Somebody who walks or leaves is on the move from 0.0 s; settle and anticipation never take more than the first fifth of the shot.
-- One main action per 4–5 s. Two only when the second is a small reaction.
-- Contrast speeds: slow anticipation, fast action, long hold. Even speed is what makes generated motion look like drifting.
-- Comic snap: the action takes 0.2–0.4 s. Weight and sadness: 1 s or more.
-- Spoken lines: the mouth opens only inside the given speaking window. A gesture leads the word by about 0.2 s.
+- One main action and one reaction per shot. Two main actions means two shots.
+- The mover is already moving in the first frame: weight shifted, hand on the way, a walker mid-stride. Somebody who walks or leaves covers ground from the start.
+- End on a clear, readable pose (the result of the main action), described in one sentence.
+- Contrast speeds with words: a slow lean, then a quick grab, then a still pose. Even speed is what makes generated motion look like drifting.
+- Comic snap: "snaps", "in a flash". Weight and sadness: "slowly", "heavily".
+- Spoken lines: the mouth moves only while the line is said. A gesture leads the word.
 
 ## 5. Principles as prompt words
 
@@ -55,13 +56,14 @@ Write each shot as a chart in seconds that fills the whole duration. For a 5 s s
 | Overlap | "eyes turn first, then the head, then the shoulders" |
 | Arcs | "the arm swings in a curve" |
 | Secondary action | "while he shakes his head, his fingers tighten on the phone" |
-| Exaggeration | "jaw drops wide, eyebrows jump up" (one feature at a time, on model) |
+| Exaggeration | "eyebrows jump up" (one feature at a time, on model; it is the one change of expression for that beat) |
 | Moving hold | "holds the pose; only breathing, one blink and a slight ear twitch" |
 
 Name body parts and directions. Adjectives like "lively", "smooth" or "dynamic" give the model nothing to draw.
 
 ## 6. Acting
 
+- In the prompt write only what the camera sees, per character: where the eyes look, one change of expression, one body reaction. Motive, goal and obstacle are for the director's own thinking; they stay out of the video prompt (this overrides the acting-director skill).
 - Thought comes before action: eyes, then brow, then head, then body.
 - Children: quick changes, whole-body reactions, imperfect balance. Adults: fewer, weightier moves. Keep each person's own rhythm through the film.
 - Dogs act with ears, eyes, brows, tail and weight. Guilt: ears back, head low, eyes up, small low tail sweep. Innocence: frozen body, eyes sliding away. Alert: ears up, head tilt. Four feet on the ground or front paws resting on something; paws do not grip.
@@ -80,7 +82,7 @@ Name body parts and directions. Adjectives like "lively", "smooth" or "dynamic" 
 
 ## 9. Failure modes to check
 
-Morphing faces on turns; extra fingers or paws; a prop that changes count; feet sliding; everyone moving at the same time; motion at one even speed; drifting camera; mouths moving without a line; the end pose missing so the joke does not land; a walker frozen in mid-step because the prompt says "walking pose" or both key frames show the same stance; style sliding towards photo-realism.
+Morphing faces on turns; extra fingers or paws; a prop that changes count; feet sliding; everyone doing a big action at once, or side characters standing frozen; motion at one even speed; a long prompt with a per-second chart that comes back mostly still; drifting camera; mouths moving without a line; the end pose missing so the joke does not land; a walker frozen in mid-step because the prompt says "walking pose" or both key frames show the same stance; style sliding towards photo-realism.
 
 ## Sources
 

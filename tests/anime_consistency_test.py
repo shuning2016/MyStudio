@@ -103,7 +103,7 @@ ai.bad = [['小明还站在原地']]; n = ai.img_calls
 k = A(me, op='reopen', id=jid)['id']; A(me, op='redraw', id=k, items=[dict(end=1)]); drain(w); p = read_job(me, k)['params']; e = p['ends']['1']
 check('结束画面有硬伤：自动重画一次，带着问题，用好的那张', ai.img_calls == n + 2 and '小明还站在原地' in text_of(ai.refs[-1]) and not pr(e) and e['pick'] == len(e['v']) - 1)
 check('检查结束画面时带上开始画面，比对该动的人动没动', '【同一镜的开始画面】' in ai.checks[-1] and '定在原地' in ai.checks[-1])
-check('每个模型的老毛病、起步要快，都写进要求', all(x in ai.directs[-1] for x in ('START FAST', animator.HABITS['muse'])))
+check('每个模型的老毛病、第一帧就在动，都写进要求', all(x in ai.directs[-1] for x in ('already moving in the first frame', animator.HABITS['muse'])))
 
 OKP = 'SCENE\nA room.\nFIRST FRAME\nShe is in a walking pose.\nACTION\n' + 'The girl walks from the sofa to the door and leaves. ' * 5; ICE = OKP + 'She maintains her rightward walking pose.'
 ai.prompts = [ICE, OKP]; ai.conflict = '小明在首尾两张图里站在同一处'; v = len(ai.vets); d = len(ai.directs); sent = len(vid.full)

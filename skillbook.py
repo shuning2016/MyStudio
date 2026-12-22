@@ -27,17 +27,43 @@ PEOPLE_WORDS = r'我们|我和|家人|全家|孩子|女儿|儿子|爸|妈|爷|�
 
 CHAR_WORDS = r'菩萨|佛|罗汉|观音|神仙|仙女|仙子|天使|神像|人物|人像|僧|卡通|动漫|玩偶|小猫|小狗|bodhisattva|buddha|figure|character|person|people|deity|angel|monk|cartoon'
 
-FOV_STEPS = {180, 107, 84, 63, 47, 29, 18, 12, 8}
-BUDGET = {'kling': 2200, 'veo': 3500, 'seedance': 6000, 'muse': 6000, 'museapp': 6000}   # 字符上限（可灵接口约 2500 字；Veo/Seedance 留余量），待实测校准
+# 每个模型一套写法（2026-12-22）：Muse / Veo 收一段自然英文就够，长的分块提示词它们执行不了（5 秒镜头写 2100 字、切到 0.3 秒一格，成片大段定格）。
+# paragraph = 一段话；compact = 少量块标题的短提示词；blocks = Seedance 的完整块结构。
+FORMAT = {'seedance': 'blocks', 'kling': 'compact', 'veo': 'paragraph', 'muse': 'paragraph', 'museapp': 'paragraph'}
+BUDGET = {'kling': 1200, 'veo': 1000, 'seedance': 3000, 'muse': 1000, 'museapp': 1000}   # 字符上限：可灵接口约 2500 字，但短的更听话；Muse / Veo 一段 600–1000 字
+ANIME_CAP = 1500   # 动画每镜的提示词再短一点（块结构的 Seedance 也一样）：一个主动作 + 一个反应写不了更多
 MODEL_NOTE = {
-    'seedance': 'Seedance 2.5 (dreamina-seedance-2-5). Use the full block structure from the prompt-writer skill.',
-    'kling': 'Kling V4. Its prompt field is short: keep only the blocks that matter (SCENE CONTEXT, ACTIVE REFERENCES, FIRST FRAME, CAMERA, ACTION with END STATE, PERFORMANCE if people, LIGHTING, POSITIVE LOCKS, plus HANDOFF IN / HANDOFF OUT when the segment is chained), dense sentences, within the character budget.',
-    'veo': 'Google Veo 3.1. Use the block structure, compact; Veo follows camera and lighting language well.',
-    'muse': 'Meta Muse Video 2. Use the block structure. It takes a FIRST-FRAME image only and has no last-frame input, so describe the END STATE fully in words. A segment that covers several images is ONE continuous take: travel through what those images show, in order, with one camera move and no cut. When the next segment opens on a different photo, that join is a plain cut between two pictures: match the camera direction, speed and light across it, and keep the new photo\'s own content intact.',
+    'seedance': 'Seedance 2.5 (dreamina-seedance-2-5). Use the block structure from the prompt-writer skill.',
+    'kling': 'Kling V4. Short prompt: a few short headings (SCENE, CAMERA, ACTION, LIGHT AND STYLE), dense sentences, within the character budget.',
+    'veo': 'Google Veo 3.1. One plain paragraph; Veo follows camera and lighting language well.',
+    'muse': 'Meta Muse Video 2. One plain paragraph. It takes the first-frame image only, so describe how the shot ends in words. A segment that covers several images is ONE continuous take: travel through what those images show, in order, with one camera move from start to end. When the next segment opens on a different photo, that join is a plain cut between two pictures: keep the camera direction, speed and light consistent across it, and keep the new photo\'s own content intact.',
 }
-
-
 MODEL_NOTE['museapp'] = MODEL_NOTE['muse']   # 自己账号里的也是 Muse Video 2
+
+
+def fmt(tool):
+    return FORMAT.get(tool, 'compact')
+
+
+def ends_locked(tool):
+    """这个模型收不收尾帧：按 api/_core.py 的 TOOLS[tool]['last']，不写死名字。不认识的工具当作收。"""
+    try:
+        from _core import TOOLS, locks_end
+    except ImportError:
+        return True
+    return locks_end(tool) if tool in TOOLS else True
+
+
+def anime_budget(tool):
+    return min(BUDGET.get(tool, 3000), ANIME_CAP)
+
+
+def writer_core():
+    """不是 Seedance 时只给 WRITER 里「只写看得见的、正面说法」几条：30 秒时间线、HARD CUT、v2v、拼接空镜、km/h、FOV 这些不给。"""
+    w = load(WRITER)
+    core = '\n\n'.join(x for x in section(w, 'CORE PRINCIPLE').split('\n\n') if not x.startswith('**Lean on'))
+    rules = '\n'.join(x for x in section(w, 'PROMPTING RULES').splitlines() if not re.search(r'km/h|percent|meters|Atmosphere|human-height', x))
+    return '\n\n'.join(x for x in (core, rules) if x)
 
 
 def _strip_frontmatter(text):
@@ -77,11 +103,12 @@ def has_characters(photos):
                                    re.search(CHAR_WORDS, f'{p.get("caption", "")} {p.get("composition", "")}', re.I)) for p in photos or [])
 
 
-def pick(idea, photos, n_img, chained=False):
-    """这一单要用哪些 skill：返回 [(名字, 原因)]。chained：有两段以上要拼接。"""
+def pick(idea, photos, n_img, chained=False, tool=None):
+    """这一单要用哪些 skill：返回 [(名字, 原因)]。chained：有两段以上要拼接。
+    tool：写给哪个模型。名单不变，但 skill_text 按模型只取需要的部分（WRITER 全文只给 Seedance）。"""
     idea = idea or ''
     people = has_characters(photos) or (not n_img and re.search(PEOPLE_WORDS + '|' + CHAR_WORDS, idea, re.I))
-    out = [(WRITER, '提示词写法（所有工具）'), (CINEMA, '电影摄影：景别、镜头运动、焦段、构图')]
+    out = [(WRITER, '提示词写法（Seedance 用全文，其他模型只取「只写看得见的、正面说法」几条）' if tool and tool != 'seedance' else '提示词写法（所有工具）'), (CINEMA, '电影摄影：景别、镜头运动、焦段、构图')]
     if people:
         out.append((ACTING, '画面里有角色：给每个角色表演任务，眼神不发直'))
     if n_img:
@@ -95,8 +122,12 @@ def pick(idea, photos, n_img, chained=False):
     return [(n, why) for n, why in out if (SKILLS_DIR / n / 'SKILL.md').exists()]
 
 
-def skill_text(name, n_img, idea=''):
-    """某个 skill 交给模型的内容：只放跟“写视频提示词”有关的部分。"""
+def skill_text(name, n_img, idea='', tool=None):
+    """某个 skill 交给模型的内容：只放跟“写视频提示词”有关的部分。tool 为空 = 不按模型裁剪（分镜页显示用）。"""
+    if name == WRITER and tool and tool != 'seedance':
+        return writer_core()
+    if name == TRANSITIONS and tool and not ends_locked(tool):   # 不收尾帧的模型没有 HANDOFF 可接：只给「什么时候切」
+        return section(load(name), 'Cutting between photos')
     if name == LOCATIONS and n_img:
         return section(load(name), 'Using the location in a video')
     if name == CREATURE:
@@ -110,8 +141,8 @@ def skill_text(name, n_img, idea=''):
     return load(name)
 
 
-def bundle(picked, n_img, idea=''):
-    return '\n\n'.join(f'<skill name="{n}">\n{skill_text(n, n_img, idea)}\n</skill>' for n, _ in picked)
+def bundle(picked, n_img, idea='', tool=None):
+    return '\n\n'.join(f'<skill name="{n}">\n{skill_text(n, n_img, idea, tool)}\n</skill>' for n, _ in picked)
 
 
 def beat_guide():
@@ -124,29 +155,103 @@ def beat_guide():
     return '\n\n'.join(x for x in parts if x)
 
 
-REVISE_SLACK = 800   # 修改旧提示词时多给一点字数：否则为了塞进上限会顺手压缩没问题的句子，用户看不出真正改了哪里
+REVISE_RATIO = 1.1   # 按问题改提示词：新的最多比旧的长 10%（或到这个模型的预算），允许删掉失效的句子；以前是 +800 字，每重做一次提示词就更长
+REVISE_SLACK = 300   # 兼容旧引用的上限；整段重写（compile 带 revise）时实际按模型取预算的 10%，见 revise_slack()
+
+
+def revise_slack(tool):
+    return int(BUDGET.get(tool, 3000) * (REVISE_RATIO - 1))
+
+
+def revise_limit(tool, old):
+    """改旧提示词时新提示词的字数上限：max(这个模型的预算, 旧长度 × 1.1)。"""
+    return max(BUDGET.get(tool, 3000), int(len(old or '') * REVISE_RATIO))
 
 
 def house_rules(tool, sound, slack=0, chained=False):
-    seam = ('''
-- The segments are joined into ONE film, so the seams must be invisible (see the mystudio-transitions skill). Every segment that follows another starts with a HANDOFF IN block; every segment that is followed by another ends with a HANDOFF OUT block. '''
-            '''A HANDOFF OUT and the next HANDOFF IN describe the same camera move, direction and km/h speed and the same subject action in progress, and repeat the same Kelvin and light direction. '''
-            '''A segment that has a next one keeps moving through its final second: it reaches the last-frame composition while still moving, it never settles or comes to rest. '''
-            '''Use the planned seam type for each join.''') if chained else ''
-    return f'''HOUSE RULES FOR THIS PIPELINE (these override the skills above where they differ):
-- Target model: {MODEL_NOTE.get(tool, tool)} Each prompt must stay within {BUDGET.get(tool, 3000) + slack} characters.
-- There is no Higgsfield connector and no Elements: never write @tags. The photos are passed through the API as the FIRST-FRAME image and, when present, the LAST-FRAME image. In ACTIVE REFERENCES say what each one defines, e.g. "First-frame image = the opening frame: the people, their faces, clothes and the place. Last-frame image = the closing frame the shot must land on."
-- Each segment is generated separately and then stitched. Treat every segment as one continuous shot; the camera does not cut on its own. Describe only what happens inside this segment, no story summary of the others.{seam}
-- If you mention seconds, stay inside this segment's own duration; never state a longer total length.
-- These are real family photos: keep every person exactly as in the images, add no people, invent no events that the idea and photos do not support.
-- {"The video is generated silent and music is added afterwards: omit the AUDIO block." if sound != "native" else "Native audio is generated: an AUDIO block with ambient sound only is allowed."}
-- Resolution, aspect ratio and duration are set by the system: skip OUTPUT SETTINGS.
-- Cinematography (mystudio-cinematography skill): every segment names its shot size, ONE camera move with direction and km/h, and ONE focal length in mm that stays the same for the whole shot (write it positively, e.g. "the lens stays at 85 mm for the whole shot"); a dolly move changes the framing, a zoom never does. Horizon on a third, subject on a third with lead room, a foreground layer when the photo has one, every key subject whole in frame throughout.
-- English, positive phrasing only, FOV only from the anchor table, white balance in Kelvin, speeds in km/h.
-- Output JSON only, no code fences: {{"prompts": {{"<segment key>": "<prompt text>"}}}}'''
+    """管线自己的规则（放在 skill 之后，优先级更高）。按模型分：一段话 / 短块 / Seedance 块结构；不收尾帧的模型不提尾帧。
+    这里的文字会被模型照抄进提示词，所以自己也只用正面说法。"""
+    f, ends, top = fmt(tool), ends_locked(tool), BUDGET.get(tool, 3000) + slack
+    close = 'the closing sentence names the composition the shot reaches' if ends else 'one closing sentence with the pose after the main action'
+    if ends:
+        refs = ('The photos are passed through the API as the FIRST-FRAME image and, when present, the LAST-FRAME image. Say in a short phrase what each one defines, '
+                'e.g. "First-frame image = the opening frame: the people, their faces, clothes and the place. Last-frame image = the closing frame the shot reaches."')
+    else:
+        refs = ('ONE photo is passed through the API, as the FIRST-FRAME image. Say in a short phrase what it defines, e.g. "The first-frame image sets the people, '
+                'their faces, clothes and the place." This model receives the opening picture only: describe how the shot ends in words, with one sentence on the pose after the main action.')
+    seam = ''
+    if chained and ends and f != 'paragraph':
+        seam = ('\n- The segments are joined into ONE film, so the seams must be invisible (see the mystudio-transitions skill). A segment that follows another may open with a short '
+                'HANDOFF IN block, and one that is followed by another may end with a short HANDOFF OUT block: the pair describes the same camera move, direction and speed word, '
+                'the same subject action in progress and the same light. A segment that has a next one keeps moving through its final moment: it reaches the last-frame '
+                'composition while still moving. Use the planned seam type for each join.')
+    elif chained and ends:
+        seam = ('\n- The segments are joined into ONE film. A segment that follows another opens with the camera move and the action already in progress; one that is followed '
+                'by another ends on a sentence where the camera and the subject are still moving as they reach the last-frame composition. Keep the same move, direction, '
+                'speed word and light across each join.')
+    elif chained:
+        seam = ('\n- The segments are joined into ONE film; each join is a plain cut to the next photo. Keep the camera direction, speed word and light consistent across '
+                'each cut, and end every segment on the pose after the main action while the camera move gently continues.')
+    if f == 'paragraph':
+        form = (f'- FORMAT: ONE plain English paragraph of about 600–{top} characters, free of headings and blocks. In this order: who is in frame and where (one sentence, '
+                'people described by their looks); ONE main action plus at most one reaction, in order, joined with "then" / "as"; the camera (shot size plus one move '
+                f'or locked-off, with words like slow, steady, gentle); light and style in one sentence; {close}.')
+    elif f == 'compact':
+        form = ('- FORMAT: a few short headings (SCENE, CAMERA, ACTION, LIGHT AND STYLE) with dense sentences. ACTION holds ONE main action plus at most one reaction, '
+                f'in order, joined with "then" / "as"; {close}.')
+    else:
+        form = ('- FORMAT: the block structure of the prompt-writer skill. ACTION holds 2–3 beats in order, joined with "then" / "as": one main action, the rest are reactions. '
+                'These segments are short, so the 30-SECOND TIMELINES (timed stages), HARD CUT and v2v sections of that skill are out of scope here.')
+    if sound == 'native':
+        audio = 'Native audio is generated: ' + ('one short sentence on ambient sound only is allowed.' if f == 'paragraph' else 'an AUDIO block with ambient sound only is allowed.')
+    else:
+        audio = 'The video is generated silent and music is added afterwards: ' + ('leave sound out of the prompt.' if f == 'paragraph' else 'omit the AUDIO block.')
+    lines = [
+        'HOUSE RULES FOR THIS PIPELINE (these override the skills above where they differ):',
+        f'- Target model: {MODEL_NOTE.get(tool, tool)} Each prompt must stay within {top} characters.',
+        form,
+        '- Order of beats, not a clock: write the action as beats joined with then / as / while, and leave out timestamps and per-second charts. '
+        'Whoever moves is already moving in the first moment.',
+        f'- There is no Higgsfield connector and no Elements, so @tags are unavailable. {refs}',
+        '- Each segment is generated separately and then stitched. Treat every segment as one continuous shot from its first moment to its last. '
+        'Describe only what happens inside this segment, with no story summary of the others.' + seam,
+        '- These are real family photos: keep every person exactly as in the images, only the people the images show, only events the idea and photos support.',
+        f'- {audio}',
+    ]
+    if f != 'paragraph':
+        lines.append('- Resolution, aspect ratio and duration are set by the system: skip OUTPUT SETTINGS.')
+    lines += [
+        '- Cinematography (mystudio-cinematography skill): name the shot size and ONE camera behaviour (locked-off, slow dolly in or out, steady lateral track, '
+        'slow pan or tilt, gentle crane) with its direction, described with plain speed words (slow, steady, gentle, brisk). Move the camera physically (dolly) '
+        'instead of zooming; a lens in mm is optional. Horizon on a third, subject on a third with lead room, a foreground layer when the photo has one, '
+        'every key subject whole in frame throughout.',
+        '- Acting (this overrides the acting skills): write only what the camera sees: where each person looks, one change of expression, one body reaction. '
+        'MOTIVE, GOAL and OBSTACLE are for your own thinking; they stay out of the prompt.',
+        '- English, positive phrasing: describe what is there and what holds (e.g. "stays upright, feet planted"). Plain words for speed and light '
+        '(slow, steady; warm late-afternoon sun from the left) instead of numbers such as speeds, colour temperatures, percentages or FOV degrees.',
+        '- Output JSON only, no code fences: {"prompts": {"<segment key>": "<prompt text>"}}',
+    ]
+    return '\n'.join(lines)
 
 
-NEG = re.compile(r"\b(no|not|don't|doesn't|never|without|avoid|isn't|aren't|nothing)\b", re.I)
+# 只拦「does not / doesn't / never + 动词」这类句式：模型会照着否定句把那件事画出来。普通的 no / without 不算（误报太多，逼着改好句子）。
+NEG = re.compile(r"\b(?:(?:do|does|did|is|are|was|were|will|would|can|could|should|must)\s+not|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|won't|can't|cannot|"
+                 r"couldn't|shouldn't|mustn't|never)\s+[a-z]+", re.I)
+CHART = re.compile(r'\d+(?:\.\d+)?\s*(?:s|sec)?\s*(?:[–-]|to)\s*\d+(?:\.\d+)?\s*(?:s\b|sec)', re.I)   # 「0.0–0.6 s」「2-4s」这种秒级时间段
+HEADING = re.compile(r'^[A-Z][A-Z /&—–-]{3,}:?\s*$', re.M)
+END_WORDS = re.compile(r'last[- ]frame|END STATE|HANDOFF', re.I)
+
+
+def style_issues(prompt, tool):
+    """按模型的写法查：秒级时间表、不收尾帧却写了尾帧、一段话的模型写成了分块。lint 和动画提示词共用。"""
+    out = []
+    if len(CHART.findall(prompt or '')) >= 2:
+        out.append('write the action as beats in order joined with then / as, without a per-second timing chart')
+    if not ends_locked(tool) and END_WORDS.search(prompt or ''):
+        out.append('this model takes the first-frame image only: drop the last-frame / END STATE / HANDOFF wording and end with one sentence on the pose after the main action')
+    if fmt(tool) == 'paragraph' and HEADING.search(prompt or ''):
+        out.append('write one paragraph without block headings')
+    return out
 
 
 STOP = re.compile(r"\b(settl\w*|comes? to (a )?(rest|stop|halt)|slows? (down )?to (a )?(stop|halt|standstill)|holds? (still|steady|on)|freez\w*|paus\w*|stops?|stands? still|motionless|static)\b", re.I)
@@ -158,7 +263,7 @@ def block(prompt, name):
     return m.group(1).strip() if m else ''
 
 
-REVISE_MAX = {'kling': 2490, 'veo': 4300, 'seedance': 6800, 'muse': 6800, 'museapp': 6800}   # 改旧提示词时的字数上限：接近接口上限，免得为了省字去动没问题的句子
+REVISE_MAX = {'kling': 2490, 'veo': 4300, 'seedance': 6800, 'muse': 6800, 'museapp': 6800}   # 接口能收的硬上限（动画提示词超过它就不交）；改写的字数上限见 revise_limit()
 CAUSES = ('prompt', 'too_much', 'image', 'not_real')
 
 
@@ -204,9 +309,9 @@ def check_revision(old, d, issues, seg, tool):
         elif not e['zh']:
             bad.append(f'edit for issue {e["issue"]}: "zh" is empty')
     new, b2 = apply_edits(old, edits); bad += b2
-    top = max(REVISE_MAX.get(tool, 4000), len(old))
+    top = revise_limit(tool, old)
     if len(new) > top:
-        bad.append(f'the patched prompt is {len(new)} characters, limit {top}: shorten inside the passages you replace')
+        bad.append(f'the patched prompt is {len(new)} characters, limit {top}: shorten inside the passages you replace, or delete sentences that did not work')
     had = set(lint(old, seg, tool, 10 ** 6))      # 旧提示词本来就有的小毛病不算，免得逼它去改没问题的句子
     bad += [x for x in lint(new, seg, tool, 10 ** 6) if x not in had]
     triage = [dict(n=n, who=it.get('who', 'ai'), at=it.get('at'), desc=it.get('desc', ''), cause=(by.get(n) or {}).get('cause'),
@@ -216,7 +321,8 @@ def check_revision(old, d, issues, seg, tool):
 
 
 def lint(prompt, seg, tool, slack=0):
-    """按 skill 的硬规则查一条提示词，返回问题列表（空 = 通过）。"""
+    """按硬规则查一条提示词，返回问题列表（空 = 通过）。只查模型真的执行得了的东西：
+    不再逼写 mm、FOV 锚点、km/h、Kelvin、HANDOFF 块（2026-12-22：模型执行不了，反而挤掉正事）。"""
     issues = []
     if not prompt or len(prompt) < 80:
         return ['prompt is empty or too short']
@@ -228,29 +334,21 @@ def lint(prompt, seg, tool, slack=0):
         issues.append(f'too long: {len(prompt)} characters, limit {top}')
     negs = sorted({m.group(0).lower() for m in NEG.finditer(prompt)})
     if negs:
-        issues.append('rewrite negative phrasing positively (found: ' + ', '.join(negs) + ')')
-    bad = sorted({int(x) for x in re.findall(r'(\d+)\s*°', prompt)} - FOV_STEPS)
-    if bad:
-        issues.append('FOV must be one of 180/107/84/63/47/29/18/12/8 degrees (found: ' + ', '.join(map(str, bad)) + ')')
+        issues.append('rewrite negative phrasing positively, say what happens instead (found: ' + ', '.join(negs) + ')')
     if re.search(r'\bzoom(s|ed|ing)?\b', prompt, re.I):
         issues.append('replace the zoom with a physical camera move (dolly in/out) and keep the focal length fixed')
-    if not re.search(r'\b\d{2,3}\s?mm\b', prompt):
-        issues.append('state the focal length in mm (e.g. 35 mm, 85 mm) and keep it for the whole shot')
     if '@' in prompt:
-        issues.append('remove @tags; refer to the first-frame / last-frame image instead')
+        issues.append('remove @tags; refer to the first-frame / last-frame image instead' if ends_locked(tool) else 'remove @tags; refer to the first-frame image instead')
     secs = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?)\s*(?:s\b|sec|seconds?)', prompt)]
     if secs and max(secs) > seg['duration'] + 0.01:
         issues.append(f'times go past this segment\'s {seg["duration"]} seconds')
+    issues += style_issues(prompt, tool)
     if isinstance(seg.get('first'), int) and not re.search(r'first[- ]frame', prompt, re.I):
         issues.append('say what the first-frame image defines')
-    if seg.get('last') is not None and not re.search(r'last[- ]frame', prompt, re.I):
-        issues.append('say what the last-frame image defines and land the END STATE on it')
-    if seg.get('has_prev') and not re.search(r'^HANDOFF IN\b', prompt, re.M):
-        issues.append('add a HANDOFF IN block: this segment starts with the previous segment\'s camera move and action already in progress, same direction and km/h')
-    if seg.get('has_next'):
+    if ends_locked(tool) and seg.get('last') is not None and not re.search(r'last[- ]frame', prompt, re.I):
+        issues.append('say what the last-frame image defines and land the ending on it')
+    if seg.get('has_next'):   # HANDOFF OUT 不再强制；写了的话，里面别停住
         out = block(prompt, 'HANDOFF OUT')
-        if not out:
-            issues.append('add a HANDOFF OUT block: through the final second the camera move and action continue at the same speed into the next segment')
-        elif STOP.search(out):
+        if out and STOP.search(out):
             issues.append('in HANDOFF OUT keep the motion alive through the final second; reach the composition while still moving (found: ' + ', '.join(sorted({m.group(0).lower() for m in STOP.finditer(out)})) + ')')
     return issues

@@ -175,7 +175,7 @@ class Redo:
         caps = [dict(i=1, caption='首帧：上一段的结尾画面' if prev else '首帧：这一段原来的开头画面', people=ppl, characters=chars),
                 dict(i=2, caption='末帧：下一段的开头画面' if nxt else '末帧：这一段原来的结尾画面', people=ppl, characters=chars)]
         sb = dict(sb0, photos=caps[:len(imgs)], seams={'redo': (sb0.get('seams') or {}).get(s.get('key'), '')})
-        self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra, prev or nxt)
+        self.used = self.planner.skills_for(job['prompt'], sb['photos'], len(imgs), extra, prev or nxt, tool=tool)
         prompts, _ = self.planner.compile(job['prompt'], sb, tool, [seg], imgs, 'silent', extra, revise={'redo': dict(prompt=old[:7000], note=note)}, neighbors=nb, lessons=self.hints(tool))
         item.update(prompt=prompts['redo'], full=True)
 

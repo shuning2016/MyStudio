@@ -18,26 +18,26 @@ The fixes below are taken from editing practice (match on action, invisible cuts
 
 Cut in the middle of a movement, never after it settles. The famous bone-to-satellite cut in *2001* happens in the middle of the bone's rotation. For chained AI segments this means:
 
-- **Segment B starts already moving.** Write "the camera continues its slow push-in at 2 km/h", not "the camera pushes in". A generation starts from a still image and will otherwise start from rest.
-- **Segment A ends still moving.** The last second keeps the same speed: "through the final second the camera keeps gliding forward at 2 km/h, passing the composition of the last-frame image without stopping". Never "settles", "comes to rest", "holds", "slows to a stop", "pauses" at the end of a segment that has a next segment.
-- **Same move, same direction, same speed across the seam.** If A ends pushing forward at 2 km/h, B begins pushing forward at 2 km/h. State the speed in km/h in both prompts, with the same number.
+- **Segment B starts already moving.** Write "the camera continues its slow, steady push-in", not "the camera pushes in". A generation starts from a still image and will otherwise start from rest.
+- **Segment A ends still moving.** The last second keeps the same speed: "through the final second the camera keeps gliding forward at the same slow, steady pace, passing the composition of the last-frame image without stopping". Never "settles", "comes to rest", "holds", "slows to a stop", "pauses" at the end of a segment that has a next segment.
+- **Same move, same direction, same speed across the seam.** If A ends with a slow, steady push forward, B begins with a slow, steady push forward. Use the same speed words in both prompts; video models follow words better than numbers.
 - **One camera move per segment.** Finish a move inside the segment, and change move type only at a planned transition (below), never by drifting into it.
 - **Subject motion carries over too.** A walker mid-stride at the end of A is mid-stride at the start of B, in the same screen direction (keep the 180° line: left-to-right stays left-to-right).
 
 ## The two blocks every chained prompt carries
 
-Add these blocks to each segment prompt (short: one or two sentences each).
+Add these blocks to each segment prompt (short: one or two sentences each) when the model takes a last-frame image and the prompt uses blocks (Seedance, Kling). For a one-paragraph prompt (Veo) use one opening sentence and one closing sentence that say the same. A model that takes the first frame only (Muse) has nothing to hand off to: its joins are cuts between photos (see below), and each segment ends on the pose after its main action.
 
 ```
 HANDOFF IN
-Picks up exactly where the previous segment left off: <camera move + direction + km/h already in progress>; <subject action already in progress>.
+Picks up exactly where the previous segment left off: <camera move + direction + speed word, already in progress>; <subject action already in progress>.
 HANDOFF OUT
-Through the final second: <same camera move + direction + km/h, still moving>; <subject action still in progress>; light stays <Kelvin, direction>.
+Through the final second: <same camera move + direction + speed word, still moving>; <subject action still in progress>; light stays <same light phrase, direction>.
 ```
 
 - First segment: HANDOFF OUT only. Last segment: HANDOFF IN only (it may end on a gentle hold, because nothing follows).
-- HANDOFF OUT of segment N and HANDOFF IN of segment N+1 describe the same motion with the same numbers. Write them as a pair.
-- The light line repeats the exact Kelvin value and light direction. Wording drift ("morning light" vs "soft daylight") is the biggest single cause of colour jumps.
+- HANDOFF OUT of segment N and HANDOFF IN of segment N+1 describe the same motion with the same words. Write them as a pair.
+- The light line repeats the exact same light phrase and direction. Wording drift ("morning light" vs "soft daylight") is the biggest single cause of colour jumps.
 
 ## Choosing the transition for each seam
 

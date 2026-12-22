@@ -516,9 +516,9 @@ class Planner:
         fixed = {k: v for k, v in (sb.get('beats') or {}).items() if v and k not in keys}
         return self.write_beats(idea, sb, [(k, key_desc(k, len(sb.get('photos') or []))) for k in keys], extra, fixed=fixed)
 
-    def skills_for(self, idea, photos, n_img, extra=(), chained=False):
-        """compile 实际会交给模型的 skill，给页面显示用：[{name, why, chars}]。"""
-        return [dict(name=k, why=w, chars=len(skillbook.skill_text(k, n_img, idea))) for k, w in skillbook.pick(idea, photos, n_img, chained)] + \
+    def skills_for(self, idea, photos, n_img, extra=(), chained=False, tool=None):
+        """compile 实际会交给模型的 skill，给页面显示用：[{name, why, chars}]。tool：按模型裁剪后的字数（和 compile 发出去的一致）。"""
+        return [dict(name=k, why=w, chars=len(skillbook.skill_text(k, n_img, idea, tool))) for k, w in skillbook.pick(idea, photos, n_img, chained, tool=tool)] + \
                [dict(name=k, why='你从素材库选的', chars=min(30000, len(t))) for k, t in extra or []]
 
     # ---- 3b 转成模型提示词（确认分镜后、生成前）----
@@ -531,24 +531,31 @@ class Planner:
         segs = [dict(s, has_prev=s.get('has_prev', i > 0 or s.get('first') == 'prev'), has_next=s.get('has_next', i < len(segs) - 1)) for i, s in enumerate(segs)]
         chained = any(s['has_prev'] or s['has_next'] for s in segs)
         seams = sb.get('seams') or {}
-        picked = skillbook.pick(idea, photos, len(images or []), chained)
-        slack = skillbook.REVISE_SLACK if revise and tool != 'kling' else 0   # 可灵接口本身只收约 2500 字
+        picked = skillbook.pick(idea, photos, len(images or []), chained, tool=tool)
+        slack = skillbook.revise_slack(tool) if revise else 0   # 整段重写时最多多给预算的 10%：以前 +800 字，每重做一次就更长
+        ends = skillbook.ends_locked(tool); para = skillbook.fmt(tool) == 'paragraph'
         lines = []
         for s in segs:
             k = s.get('key')
             first = f'image {s["first"] + 1}' if isinstance(s['first'], int) else ('last frame of the previous segment' if s['first'] == 'prev' else 'none (text only)')
-            last = f'image {s["last"] + 1}' if s.get('last') is not None else 'none (free ending)'
+            if ends:
+                last = 'Last frame = ' + (f'image {s["last"] + 1}' if s.get('last') is not None else 'none (free ending)')
+            else:   # 这个模型只收首帧：别让它以为有结束画面
+                last = 'Ending = in words only: one sentence on the pose after the main action (this model takes the first-frame image only)'
             if s.get('upto') is not None:
                 last += (f'. ONE CONTINUOUS TAKE covering images {s["first"] + 1}–{s["upto"] + 1}: only image {s["first"] + 1} is sent to the video model; the others show where the take goes. '
-                         f'Move through what they show, in order, at an even pace, reaching what image {s["upto"] + 1} shows in the final second. No cut, no change of shot size')
-            lines.append(f'- key "{k}": {s["duration"]} seconds. First frame = {first}. Last frame = {last}. '
+                         f'Move through what they show, in order, at an even pace, reaching what image {s["upto"] + 1} shows in the final moment. One unbroken take at one shot size')
+            nxt = (' | Followed by another segment: end with a short HANDOFF OUT, still moving.' if ends and not para else
+                   ' | Followed by another segment: the closing sentence keeps the camera and the subject moving.' if ends else
+                   ' | Followed by another segment (a cut to the next photo): end on the pose after the main action.')
+            lines.append(f'- key "{k}": {s["duration"]} seconds. First frame = {first}. {last}. '
                          f'Storyboard beat (Chinese, approved by the user): {s.get("beat") or ""}'
                          + (f' | Seam INTO this segment (planned, Chinese): {seams.get(k) or "continuous camera move"}' if s['has_prev'] else '')
-                         + (' | Followed by another segment: end with HANDOFF OUT, still moving.' if s['has_next'] else ' | Last segment of the film.'))
+                         + (nxt if s['has_next'] else ' | Last segment of the film.'))
         caps = '\n'.join(f'image {p["i"]}: {p.get("caption", "")} | composition: {p.get("composition", "")} | light: {p.get("light", "")}'
                           for p in photos) or '(no photos)'
         prefix = ('You are the director of a short family video. Use the skills below to write one video-generation prompt per segment.\n\n'
-                  + skillbook.bundle(picked, len(images or []), idea))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
+                  + skillbook.bundle(picked, len(images or []), idea, tool))   # 只含 skill 原文：同一组 skill 每次完全一样，才能命中缓存
         ask = f'''{own_skills(extra)}
 
 {skillbook.house_rules(tool, sound, slack, chained)}
@@ -562,9 +569,9 @@ Segments to write (each one becomes its own generation; keep people, wardrobe, l
 {chr(10).join(lines)}'''
         nb = neighbors or {}
         if nb.get('prev'):
-            ask += '\n\nThe PREVIOUS segment (kept as it is) ends like this. Your HANDOFF IN must pick up exactly this motion, direction, speed and light:\n<previous_segment_end>\n' + (skillbook.block(nb['prev'], 'HANDOFF OUT') or nb['prev'][-900:]) + '\n</previous_segment_end>'
+            ask += '\n\nThe PREVIOUS segment (kept as it is) ends like this. The opening of this segment continues exactly this motion, direction, speed and light:\n<previous_segment_end>\n' + (skillbook.block(nb['prev'], 'HANDOFF OUT') or nb['prev'][-900:]) + '\n</previous_segment_end>'
         if nb.get('next'):
-            ask += '\n\nThe NEXT segment (kept as it is) starts like this. Your HANDOFF OUT must lead into exactly this motion, direction, speed and light:\n<next_segment_start>\n' + (skillbook.block(nb['next'], 'HANDOFF IN') or nb['next'][:900]) + '\n</next_segment_start>'
+            ask += '\n\nThe NEXT segment (kept as it is) starts like this. The ending of this segment leads into exactly this motion, direction, speed and light:\n<next_segment_start>\n' + (skillbook.block(nb['next'], 'HANDOFF IN') or nb['next'][:900]) + '\n</next_segment_start>'
         for k, r in (revise or {}).items():
             ask += f'''
 
@@ -576,7 +583,7 @@ Prompt that produced the flawed result:
 {r.get("prompt") or "(not available)"}
 </previous_prompt>
 Edit the previous prompt so that it fixes every point above. Turn each fix into concrete, visible, positive direction (who, how many, pose, proportions, where things come from and go) placed at the right moment.
-This is an EDIT, not a rewrite: the user will compare the two versions word by word. Keep the same blocks in the same order and copy every sentence that is not affected by a fix exactly, character for character. Change only the sentences a fix needs (plus anything that breaks a house rule, the character budget, or contradicts the attached first/last frames). If an acting skill is included above and the previous prompt gives the characters no acting task, add one short block for the characters involved. If there is no previous prompt, write a full new one.'''
+This is an EDIT, not a rewrite: the user will compare the two versions word by word. Keep the same structure in the same order and copy every sentence that is not affected by a fix exactly, character for character. Change only the sentences a fix needs (plus anything that breaks a house rule, the character budget, or contradicts the attached images); delete sentences that did not work rather than stacking new ones on top. If the characters have nothing visible to do, add one short sentence with where they look and one reaction. If there is no previous prompt, or it is far over the character budget or in another format than the house rules ask for, write a full new one in that format and keep what worked.'''
         content = [{'type': 'text', 'text': prefix}, {'type': 'text', 'text': ask}]
         for b in images or []:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}})
@@ -626,7 +633,7 @@ Prompt that produced the flawed segment:
 {old}
 </old_prompt>
 
-The patched prompt stays within {max(skillbook.REVISE_MAX.get(tool, 4000), len(old))} characters (the old one has {len(old)}). English; write "why", "todo" and "zh" in plain Chinese for a parent who does not read the prompt.
+The patched prompt stays within {skillbook.revise_limit(tool, old)} characters (the old one has {len(old)}); make room by deleting sentences that did not work (an edit with an empty "replace" deletes its passage). English; write "why", "todo" and "zh" in plain Chinese for a parent who does not read the prompt.
 Return JSON only:
 {{"triage": [{{"issue": 1, "cause": "prompt|too_much|image|not_real", "why": "依据：第几秒看到什么 / 照片里是什么样", "todo": "cause 是 image 时：要换什么图、改什么画幅或时长；其他留空"}}],
  "edits": [{{"issue": 1, "find": "exact passage copied from the old prompt, matches exactly once", "replace": "the corrected passage", "zh": "原来写的是什么 → 现在改成什么"}}]}}
@@ -658,7 +665,7 @@ Every issue appears in triage exactly once.'''
         new, triage, bad = best
         if bad:
             self.log('按问题改提示词：仍有没过的检查', '；'.join(bad)[:300])
-            if len(new) > max(skillbook.REVISE_MAX.get(tool, 4000), len(old)) or any('occurs' in x or 'triage' in x for x in bad):
+            if len(new) > skillbook.revise_limit(tool, old) or any('occurs' in x or 'triage' in x for x in bad):
                 raise PlanError('AI 改了三次仍没通过检查（' + bad[0][:120] + '）')
         return dict(prompt=new, triage=triage, missed=bad)
 

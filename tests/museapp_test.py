@@ -31,7 +31,7 @@ mine, comp = p
 check('Muse 账号：视频不花钱，720p，分段和 Compass 的 Muse 一样', mine['usd'] == 0 and mine['resolution'] == '720p' and
       [(s['first'], s['duration']) for s in mine['segs']] == [(s['first'], s['duration']) for s in comp['segs']], (mine['usd'], mine['segs']))
 check('报价说明写清楚：用账号额度、要等 Muse 来取', any('每周额度' in n for n in mine['notes']), mine['notes'])
-check('提示词按 Muse Video 2 写（字数、写法、老毛病）', skillbook.MODEL_NOTE['museapp'] == skillbook.MODEL_NOTE['muse'] and skillbook.BUDGET['museapp'] == 6000
+check('提示词按 Muse Video 2 写（字数、写法、老毛病）', skillbook.MODEL_NOTE['museapp'] == skillbook.MODEL_NOTE['muse'] and skillbook.BUDGET['museapp'] == skillbook.BUDGET['muse'] <= 1000
       and animator.HABITS['museapp'] == animator.HABITS['muse'] and _redo.PROMPT_MAX['museapp'] >= skillbook.BUDGET['museapp'] + skillbook.REVISE_SLACK)
 check('不锁结尾画面（Muse 只收首帧）', not _core.locks_end('museapp'))
 check('重做也能选 Muse 账号', _redo.MODES['museapp']['tool'] == 'museapp')
