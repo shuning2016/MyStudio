@@ -1,6 +1,6 @@
 """动画专业功能：配音/音效规则、分镜自查、结束画面、动态样片、单镜试拍、混音、状态提示。假接口 + ffmpeg，不连外部服务。
 运行：python3 tests/anime_pro_test.py"""
-import base64, json, os, sys, tempfile, time, wave
+import base64, json, os, re, sys, tempfile, time, wave
 from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'api'), os.path.join(ROOT, 'tests')]
@@ -94,7 +94,7 @@ T.drain(w); j = read_job(me, jid); t = j['tasks'][0]
 by_seg = [len(x['images']) for x in sorted(vid.full[nv:], key=lambda x: x['task']['seg'])]   # 动画也先试拍最难的一镜（2026-12-22），提交顺序会变
 check('正片：结束画面交给可灵当末帧', by_seg == [2, 1, 1], str(by_seg))
 check('正片带片名、配音、一拍二', j['status'] == 'done' and t['title'] and t['twos'] and t['cine'].get('voiced'), str(t.get('cine')))
-check('动作提示词里写了说话的时间段', ai.direct_asks and 'Speaking window: 0.' in ai.direct_asks[-1])
+check('动作提示词里写了说话的时间段（按分镜的 line_at，不再固定从 0.35 秒开始）', ai.direct_asks and bool(re.search(r'Speaking window: \d+\.\d-\d+\.\d s', ai.direct_asks[-1])), ai.direct_asks[-1][-300:] if ai.direct_asks else '')
 
 # Mac 端自查网络和账号（真跑 health，网络请求换成假的）
 import worker as W
