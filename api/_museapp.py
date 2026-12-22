@@ -276,7 +276,8 @@ class Bridge:
         for r in rows:
             ev = _j(r.get('events'), [])
             open_ways = [d for d in _j(r.get('deliveries'), {}).values() if not (d.get('verified') or d.get('failed'))]
-            if r['status'] in ('working', 'done') and (open_ways or os.path.isfile(os.path.join(INBOX, r['id'] + '.mp4'))):
+            unplayed = r['status'] == 'done' and not any(e['what'] == 'playable' for e in ev)   # 最后一条路是「报失败」收尾时也要记可播放
+            if r['status'] in ('working', 'done') and (open_ways or unplayed or os.path.isfile(os.path.join(INBOX, r['id'] + '.mp4'))):
                 try:
                     self.verify(r['id'])
                 except Exception as e:

@@ -184,6 +184,13 @@ rf, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=5, ratio='16
 M.next_job(db, r2); M.progress(db, dict(id=rf, stage='upload_failed', way='put', note='403 from host'))
 M.put_part(db, r2, rf, 1, MP4); M.finish(db, dict(op='done', id=rf, way='parts', parts=1, sha256=SHA), r2)
 check('一条路失败、另一条成功：任务完成，失败原因留着', M._row(db, rf)['status'] == 'done' and '403' in M._row(db, rf)['deliveries']['put']['failed'])
+br.watch()
+check('一条路失败收尾：巡查照样记「可播放」', 'playable' in [e['what'] for e in M._row(db, rf)['events']])
+rg, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=5, ratio='16:9'), 'P', '16:9', [], test=dict(ways=['put', 'mac']))
+M.next_job(db, r2); r2.at(M._row(db, rg)['result_key'], MP4)
+M.finish(db, dict(op='done', id=rg, way='put', sha256=SHA), r2); br.watch()
+M.progress(db, dict(id=rg, stage='upload_failed', way='mac', note='no Mac access')); br.watch()
+check('先交成功、最后报失败收尾：也记「可播放」', M._row(db, rg)['status'] == 'done' and 'playable' in [e['what'] for e in M._row(db, rg)['events']])
 P.stop()
 
 rb, _, _ = br.submit('b', 't', dict(tool='museapp', seg=0, duration=4, ratio='1:1'), 'P', '1:1', []); M.next_job(db, r2)
