@@ -26,12 +26,12 @@ IN = '\nHANDOFF IN\nPicks up exactly where the previous segment left off: slow d
 OUT_OK = '\nHANDOFF OUT\nThrough the final second: slow dolly forward at 2 km/h, still moving; the family mid-stride; light stays 5600K from camera left.\n'
 OUT_BAD = '\nHANDOFF OUT\nThe camera slows to a stop and settles on the final frame.\n'
 seg = lambda p, n: dict(duration=10, first=0, last=1, has_prev=p, has_next=n)
-L = lambda txt, s: skillbook.lint(txt, s, 'veo')
-check('中间段缺 HANDOFF IN / OUT：两条都报', len([x for x in L(BASE, seg(True, True)) if 'HANDOFF' in x]) == 2, L(BASE, seg(True, True)))
+L = lambda txt, s: skillbook.lint(txt, s, 'kling')
+check('中间段没写 HANDOFF 块：不再强制（2026-12-22）', not [x for x in L(BASE, seg(True, True)) if 'HANDOFF' in x], L(BASE, seg(True, True)))
 check('中间段两块齐全且一直在动：不报', not [x for x in L(BASE + IN + OUT_OK, seg(True, True)) if 'HANDOFF' in x], L(BASE + IN + OUT_OK, seg(True, True)))
 bad = L(BASE + IN + OUT_BAD, seg(True, True))
 check('HANDOFF OUT 里写“停住 / settle”：报出来', any('keep the motion alive' in x for x in bad), bad)
-check('第一段只要 OUT，最后一段只要 IN', not [x for x in L(BASE + OUT_OK, seg(False, True)) + L(BASE + IN, seg(True, False)) if 'HANDOFF' in x])
+check('第一段只写 OUT、最后一段只写 IN：都不报', not [x for x in L(BASE + OUT_OK, seg(False, True)) + L(BASE + IN, seg(True, False)) if 'HANDOFF' in x])
 check('ACTION 里的 stop 不算（只查 HANDOFF OUT 块）', not [x for x in L(BASE + 'The child stops to wave.\n' + IN + OUT_OK, seg(True, True)) if 'HANDOFF' in x])
 
 

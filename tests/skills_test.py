@@ -39,7 +39,7 @@ check('分镜要点直接取自 skill 原文', 'WRITE THE VISIBLE' in skillbook.
 seg = {'duration': 10, 'first': 0, 'last': 1}
 good = FakeCompassAI()  # 借它的合格模板
 lint = skillbook.lint
-check('检查器：中文、否定、FOV、超时、@ 标签都能查出', len(lint('不要回头 do not 50° 0s to 12s @img ' + 'x' * 90, seg, 'kling')) >= 5)
+check('检查器：中文、否定、超时、@ 标签、漏写首帧都能查出', len(lint('不要回头 do not look 0s to 12s @img ' + 'x' * 90, seg, 'kling')) >= 5)
 check('检查器：漏写首尾帧会提示', any('last-frame' in x for x in lint('First-frame image ok. ' + 'x' * 90, seg, 'kling')))
 check('检查器：可灵超长会提示', any('too long' in x for x in lint('first-frame last-frame ' + 'y' * 3000, seg, 'kling')))
 
@@ -75,7 +75,7 @@ t = j['tasks'][0]
 check('生成完成', j['status'] == 'done', f"{j['status']} {t.get('error')} {t.get('warn')}")
 req = next(x for x in ai.texts if 'Segments to write' in x)
 check('写提示词的请求里带着 skill 原文（Prompt Writer + 表演）', 'WRITE THE VISIBLE' in req and 'ACTING TASK' in req and '<skill name="higgsfield-acting-director">' in req)
-check('请求里带着我们的规则（无 @ 标签、只写本段、接缝交接、无声）', 'never write @tags' in req and 'Describe only what happens inside this segment' in req and 'HANDOFF OUT' in req and 'omit the AUDIO block' in req)
+check('请求里带着我们的规则（无 @ 标签、只写本段、接缝交接、无声）', '@tags are unavailable' in req and 'Describe only what happens inside this segment' in req and 'HANDOFF OUT' in req and 'omit the AUDIO block' in req)
 check('请求里带着用户改写的分镜', '我改的：三人在桥上回头挥手' in req)
 check('第一次不合格 → 按问题清单自动修正一次', sum('Fix ONLY these problems' in x for x in ai.texts) == 1)
 check('发给视频模型的是修正后的英文提示词', all(c['prompt'].startswith('SCENE CONTEXT') and '不要' not in c['prompt'] for c in v.calls), v.calls[0]['prompt'][:60])
@@ -114,7 +114,7 @@ j, v, ai = run(FakeCompassAI())
 u = j['params'].get('ai_usage') or []
 su = j['tasks'][0].get('skills_used') or []
 sent = next(b for b in ai.bodies if 'Segments to write' in str(b))['messages'][0]['content'][0]['text']
-check('页面显示的 skill = 真正发给模型的：每个的原文都在请求里', len(su) == 5 and all(x['chars'] > 500 and skillbook.skill_text(x['name'], 3) in sent for x in su), str([(x['name'], x['chars']) for x in su]))
+check('页面显示的 skill = 真正发给模型的：每个的原文都在请求里', len(su) == 5 and all(x['chars'] > 500 and skillbook.skill_text(x['name'], 3, tool='kling') in sent and x['chars'] == len(skillbook.skill_text(x['name'], 3, tool='kling')) for x in su), str([(x['name'], x['chars']) for x in su]))
 check('用量分账：Claude 记个人，配乐记 Compass', [x['account'] for x in u] == ['personal'] * 3 + ['compass', 'personal'], str([(x['step'], x['account']) for x in u]))
 check('Claude 请求全部直连官方', sum(c == 'https://api.anthropic.com/v1/messages' for c in ai.calls) == 4)
 check('成片做了 AI 复核，模型是 Opus 5.5', j['tasks'][0].get('review', {}).get('verdict') in ('good', 'minor', 'redo') and u[-1]['model'] == 'claude-opus-5-5', str(j['tasks'][0].get('review')))
@@ -134,7 +134,8 @@ m, us = ask('k', [Resp(529, {}), Resp(429, {}), OK]); check('繁忙 / 限流：�
 check('出错时也没有请求 Compass', all('compass' not in x for x in us))
 
 j, v, ai = run(FakeCompassAI(), tools=['kling', 'veo'])
-check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT') for c in v.calls))
+check('对比模式：每个工具各写一次（可灵、Veo 段数不同）', sum('Segments to write' in x for x in ai.texts) == 2 and all(c['prompt'].startswith('SCENE CONTEXT' if c['tool'] == 'kling' else 'The first-frame image') for c in v.calls)
+      and all(not s.get('prompt_lint') for t in j['tasks'] for s in t['segs']))
 check('预估含导演提示词费用', _core.estimate({'tools': ['kling'], 'image_count': 3, 'resolution': '1080p', 'duration': 20, 'ratio': '3:4'})['total'] == 4.46)
 
 print('\n全部通过' if ok else '\n有失败'); sys.exit(0 if ok else 1)
