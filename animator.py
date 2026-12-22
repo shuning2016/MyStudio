@@ -23,7 +23,7 @@ PARALLEL = 4
 # 提示词里叫人「保持走路的姿势」，模型就真的定在原地（2026-12-20 Seedance《彩钻》第 4 镜：王珈 5 秒没动）
 FROZEN = re.compile(r'\b(walking|running|striding|jogging|stepping|mid-?\s?(?:step|stride))\s+(?:\w+\s+)?(pose|position|stance)\b', re.I)
 # 三个模型拍同一个剧本时各自的偏差（2026-12-20 逐 0.25 秒量动作量）：写提示词时先防着
-HABITS = {'seedance': 'It tends to open almost frozen and squeeze the action into the last second. Give the mover a visible change of place inside the first beat (0.0 s), with speed words such as quick or swift.',
+HABITS = {'seedance': 'It tends to open almost frozen and squeeze the action into the last second. Give the mover a visible change of place right from the first frame, with speed words such as quick or swift.',
           'muse': 'It tends to creep towards the subject even when the shot is locked off. For a locked shot also say that at the last second the window edges, floor line and headroom sit exactly where they are in the first frame. For a backward move say that more of the room is visible at the end than at the start.',
           'kling': 'It tends to melt hands, ribbons and lids when several things are handled at once. Keep one hand-and-prop action per beat, and say where each piece of the prop rests afterwards.'}
 HABITS['museapp'] = HABITS['muse']
@@ -475,29 +475,46 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         v = cues[i]['voice'] if i < len(cues) else []
         return f'Speaking window: {v[0]["at"]:.1f}-{max(x["at"] + x["dur"] for x in v):.1f} s.' if v else 'Speaking window: none, mouths stay closed or react without words.'
 
+    @staticmethod
+    def _direct_rules(tool, top, ambient):
+        """写动作提示词的规则，按模型分：一段话（Muse / Veo）或少量块标题（可灵 / Seedance）。不收尾帧的模型不提结束画面。
+        2026-12-22 起不再要秒级时间表：5 秒镜头写成 0.3 秒一格、2100 字，成片大段定格。改成一个主动作 + 一个反应。"""
+        ends = skillbook.ends_locked(tool); para = skillbook.fmt(tool) == 'paragraph'
+        close = ('end on a clear, readable pose; when a LAST FRAME image is shown, the action lands exactly on it' if ends else
+                 'end with ONE sentence on the pose after the main action: a clear, readable pose')
+        if para:
+            form = ('- FORMAT: ONE plain English paragraph, free of headings and blocks, in this order: the first-frame image sets the characters, their faces, clothes, '
+                    'the room and the drawing style, and who stands where (described by looks); the action; the camera; light and drawing style in one sentence'
+                    + (', plus the natural sounds of the action' if ambient else '') + '; the closing pose.')
+        else:
+            form = ('- Short blocks with these headings on their own lines: FIRST FRAME, ACTION, CAMERA, STYLE LOCK' + (', SOUND' if ambient else '') + '. '
+                    'FIRST FRAME says the first-frame image defines the characters, their faces, clothes, the room and the drawing style, then who stands where.')
+        return f'''Rules for every prompt:
+- English, plain sentences, at most {top} characters, positive phrasing (say what is there and what happens; leave out phrasing like "does not" or "never").
+{form}
+- Name people by their looks (for example "the girl with round glasses and long hair"), since the model does not know names.
+- ACTION: ONE main action and one reaction, in order, joined with "then" / "as"; beats in order, free of seconds and timestamps. The mover is already moving in the first frame (weight shifted, hand on the way), and anybody who walks, runs or leaves covers ground from the start, from where to where. {close[0].upper() + close[1:]}. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them.
+- OTHERS IN FRAME: the main character does the main action; everybody else keeps small natural movements (shifting weight, turning to look, a step closer, a reaction), so nobody stands frozen.
+- EXITS: when somebody leaves the view, give the path and the way out (which door or frame edge), finish the exit early in the shot, and say the place they left stays empty afterwards.
+- KEY PROPS: each has an approved design image below. Describe each key prop once, at the start of the prompt (shape, colour pattern, size compared with a hand), then call it by a short name ("the gem"), because the model may not see it in the first frame.
+- PERFORMANCE: only what the camera sees: where each person looks, one change of expression, one body reaction. MOTIVE, GOAL and OBSTACLE stay out of the prompt. If the shot has a speaking window, the speaker's lips move while the line is said and rest closed afterwards; the others keep their mouths closed and listen. The dog behaves like a real dog with expressive ears, eyes and tail.
+- CAMERA: one behaviour only, usually locked-off or a slow, steady dolly; shot size in words. A lens in mm is optional.
+- THIS MODEL'S HABIT: {HABITS.get(tool, 'none known')}
+- STYLE: the same drawing style, line quality, colours, faces, clothes and character count from start to end; a clean picture free of text.{chr(10) + '- SOUND: only quiet room tone and the natural sounds of the action (name them: steps, plate, paws, cloth). Voices and music are added later, so every character acts silently.' if ambient else ''}'''
+
     def direct(self, job, t, images):
         """把每镜的中文动作写成英文提示词（看着真正的首帧写），存进 prompt_en。"""
-        p = job['params']; sb = p['storyboard']; tool = t['tool']; ambient = TOOLS[tool].get('ambient', False) and p.get('sound') == 'music'; cues = t.get('cues') or []; top = skillbook.BUDGET.get(tool, 3000); top = min(top, 2200)
+        p = job['params']; sb = p['storyboard']; tool = t['tool']; ambient = TOOLS[tool].get('ambient', False) and p.get('sound') == 'music'; cues = t.get('cues') or []
+        top = skillbook.anime_budget(tool); ends = skillbook.ends_locked(tool)
         ask = f'''Write one image-to-video prompt per shot for an animated family film ({LOOK[p["style_key"]]}). The target model receives ONLY the first-frame image shown for that shot plus your text. Every shot is cut straight to the next one.
 
 Film idea (Chinese): {job["prompt"]}
 Light and colour (Chinese): {sb["style"]}
 Props (Chinese): {sb["props"]}
 
-Rules for every prompt:
-- English, plain sentences, at most {top} characters, positive phrasing only (say what is there; skip words like no, not, never, without).
-- Blocks with these headings on their own lines: SCENE, FIRST FRAME, CAMERA, ACTION, PERFORMANCE, STYLE LOCK{', SOUND' if ambient else ''}.
-- FIRST FRAME: say the first-frame image defines the characters, their faces, clothes, the room and the drawing style, then name who stands where, described by looks (for example "the girl with round glasses and long hair"), since the model does not know names.
-- CAMERA: one behaviour only, usually locked-off or a very slow dolly; one focal length in mm, "the lens stays at NN mm for the whole shot".
-- THIS MODEL'S HABIT: {HABITS.get(tool, 'none known')}
-- START FAST: settle and anticipation together take at most the first fifth of the shot. Anybody who walks, runs or leaves is already moving at 0.0 s and keeps covering ground until the goal is reached; say from where to where. Several characters act in parallel, nobody waits in mid-step for somebody else's beat.
-- ACTION: a timing chart in seconds that fills the whole shot (settle, anticipation, fast main action, overshoot and settle, moving hold), one clear main action, ending on a readable pose. When a LAST FRAME image is shown, the chart lands exactly on it. Keep it physically simple, so that hands, paws and props stay consistent. State how many cookies, cups etc. there are when the image shows them. Characters who are waiting still breathe, blink and react a little.
-- EXITS: when somebody leaves the view, give the path and the way out (which door or frame edge), finish the exit in the first part of the shot, and say the place they left stays empty until the end.
-- KEY PROPS: each has an approved design image below. Whenever one is visible or appears during a shot, describe it with the SAME short English phrase in every shot (shape, colour pattern, size compared with a hand), because the model may not see it in the first frame.
-- PERFORMANCE: what the faces show. If the shot has a speaking window, the speaker's mouth opens and closes with the syllables only inside that window and rests closed outside it; the others keep their mouths closed and listen. The dog behaves like a real dog with expressive ears, eyes and tail.
-- STYLE LOCK: the same drawing style, line quality, colours, faces, clothes and character count from the first frame to the last; a clean picture free of text.{chr(10) + '- SOUND: the soundtrack holds only quiet room tone and the natural sounds of the action (name them: steps, plate, paws, cloth). Voices and music are added later, so every character acts silently.' if ambient else ''}
+{self._direct_rules(tool, top, ambient)}
 
-ANIMATION DIRECTION (follow it when choosing timing, poses and wording):
+ANIMATION DIRECTION (follow it when choosing poses, order and wording):
 {skillbook.sections(skillbook.ANIMATION, '3.', '4.', '5.', '6.', '7.')}
 
 CAMERA CRAFT:
@@ -513,17 +530,17 @@ Return JSON only: {{"prompts": {{"0": "...", "1": "..."}}}} with every shot numb
             stay, gone = self._staying(x)
             content += [{'type': 'text', 'text': f'Shot {s["i"]}: {s["duration"]} seconds. Characters: {", ".join(x["who"]) or "none"}. Opening frame: {x["frame"]} Action: {x["action"]} Camera: {x["cam"]} Spoken line: {x["line"] or "none"}. ' + self._window(cues, s['i'])},
                         {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, 768)).decode()}}]
-            if isinstance(s.get('last'), int):
+            if ends and isinstance(s.get('last'), int):
                 content += [{'type': 'text', 'text': f'LAST FRAME of shot {s["i"]} (the model receives it too and must land on it): {x.get("end")}'}, {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(images[s['last']], 768)).decode()}}]
             elif x.get('end'):
-                content += [{'type': 'text', 'text': f'Shot {s["i"]} should end like this (text only, describe it in ACTION): {x["end"]}'}]
+                content += [{'type': 'text', 'text': f'Shot {s["i"]} should end like this (text only, one closing sentence on the pose after the main action): {x["end"]}'}]
             if gone:
                 content += [{'type': 'text', 'text': f'By the end of shot {s["i"]} these have left the view and stay away: {", ".join(gone)}. Still visible: {", ".join(stay) or "nobody"}.'}]
         keys = [str(s['i']) for s in t['segs']]; turn = content; best = None
         for k in range(2):
             got = self.planner._prompts(self.planner.chat(turn, max_tokens=16000, step='导演提示词·动画'), keys)
             bad = {i: [x for x in ([f'too long: {len(v)} characters, limit {top}'] if len(v) > top else []) + (['write it in English'] if len(re.findall(r'[\u4e00-\u9fff]', v)) > 4 else [])
-                       + (['too short'] if len(v) < 120 else [])
+                       + (['too short'] if len(v) < 120 else []) + skillbook.style_issues(v, tool)
                        + ([f'"{FROZEN.search(v[v.find("ACTION") + 1:]).group(0)}" freezes a person in mid-step: let them really travel, from where to where, or give a settled standing or sitting pose'] if FROZEN.search(v[v.find('ACTION') + 1:]) else [])] for i, v in got.items() if i in keys}
             bad = {i: x for i, x in bad.items() if x}
             if best is None or len(bad) < len(best[1]):

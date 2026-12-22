@@ -1,6 +1,6 @@
 ---
 name: mystudio-cinematography
-description: How a director of photography designs the shots of a short family film so it reads as cinema, not a phone clip. Use for every MyStudio storyboard and segment prompt - shot size progression, one motivated camera move per shot, a stated and fixed focal length, composition with depth, and holding the camera steady enough to feel deliberate.
+description: How a director of photography designs the shots of a short family film so it reads as cinema, not a phone clip. Use for every MyStudio storyboard and segment prompt - shot size progression, one motivated camera move per shot, a fixed lens (no zoom), composition with depth, and holding the camera steady enough to feel deliberate.
 ---
 
 # MyStudio Cinematography
@@ -23,14 +23,14 @@ Plan the film as a sequence of shot sizes, not a list of places.
 
 ## 2. One motivated move per shot
 
-- Each segment has exactly one camera behaviour: locked-off, slow dolly in/out, lateral track, pan, tilt, or crane/pedestal. Name it once, with direction and speed in km/h, and keep it for the whole segment.
+- Each segment has exactly one camera behaviour: locked-off, slow dolly in/out, lateral track, pan, tilt, or crane/pedestal. Name it once, with its direction and a plain speed word (slow, steady, gentle, brisk), and keep it for the whole segment. Video models follow speed words better than numbers.
 - The move has a reason: follow the subject (track at the boat's speed, keep it on the same third of the frame), reveal something (tilt up from the water to the mountain), or bring the viewer closer to a feeling (slow push-in on a face).
-- Calm pieces move slowly: 0.5–2 km/h for dollies and tracks, pans under 5° per second. Fast moves are for energy and are the exception.
+- Calm pieces move slowly: "a slow, steady dolly", "a gentle pan". Fast moves are for energy and are the exception.
 - A locked-off shot with movement inside the frame (waves, a boat crossing) is cinema too. Use it.
 
-## 3. Lens: state it and keep it
+## 3. Lens: keep it fixed
 
-- Give one focal length in mm per segment and pin it positively: "the lens stays at 85 mm for the whole shot". Write it as a positive statement (the pipeline rejects negative phrasing). Models drift into a slow zoom when nothing pins the lens; a zoom flattens space and looks like a phone.
+- Move the camera physically (dolly) instead of zooming; a zoom flattens space and looks like a phone. Naming a focal length in mm is optional ("on a long 85 mm lens"); when you name one, keep it for the whole shot and say so positively ("the lens stays fixed"). Shot size in words matters more than the number.
 - Long lenses (85–135 mm) compress distance: a far mountain looms over the harbour. Wide lenses (24–35 mm) exaggerate depth for foreground interest.
 - Depth of field follows the lens and the scene: distant landscapes stay sharp; close people get a softer background.
 
@@ -43,8 +43,8 @@ Plan the film as a sequence of shot sizes, not a list of places.
 
 ## 5. Light and colour continuity
 
-- Keep the light the photos show (direction, time of day, Kelvin). Do not invent golden hour on a midday photo; the grade will warm it gently.
-- State one Kelvin value and light direction per film and repeat them in every segment.
+- Keep the light the photos show (direction, time of day, warmth). Keep a midday photo at midday; the grade will warm it gently.
+- Describe the light in words ("warm late-afternoon sun from the left") and repeat the same phrase in every segment; models read words, not colour temperatures.
 
 ## 6. Pace
 
@@ -53,7 +53,7 @@ Plan the film as a sequence of shot sizes, not a list of places.
 
 ## Words that do not help
 
-"Cinematic", "epic", "masterpiece", "8K", "ultra-detailed" add nothing to a video model. Replace them with the concrete decisions above: lens in mm, move and speed, shot size, where the subject sits in frame, what is in the foreground.
+"Cinematic", "epic", "masterpiece", "8K", "ultra-detailed" add nothing to a video model. Replace them with the concrete decisions above: shot size, one move and its speed word, where the subject sits in frame, what is in the foreground.
 
 ## Sources
 

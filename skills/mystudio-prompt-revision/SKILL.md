@@ -30,19 +30,20 @@ Rules of evidence:
 
 ## Step 2: Patch
 Each edit replaces one exact passage of the old prompt.
-- Put the correction where the action happens, at its second, not in a general list at the end.
-- State the corrected result so it can be seen: who, where in the frame, what each hand holds, how large, from which second until which second.
+- Put the correction where the action happens, at its place in the order of beats, not in a general list at the end. Write beats in order ("then", "as"), not timestamps: video models follow an order, not a clock.
+- State the corrected result so it can be seen: who, where in the frame, what each hand holds, how large, before or after which beat.
 - Positive phrasing only. Describe what is there.
 - Replace the wording that caused the fault. Do not stack a new sentence on top of an old one that says the opposite; search the whole prompt for other sentences that conflict and patch those under the same issue.
-- Someone who stands frozen while they should walk: look for wording like "maintains the walking pose" and replace it with real travel, from where to where, starting at 0.0 s. If both sent images show them in the same spot, the cause is `image`.
+- Someone who stands frozen while they should walk: look for wording like "maintains the walking pose" and replace it with real travel, from where to where, already moving in the first frame. If both sent images show them in the same spot, the cause is `image`.
 - One issue, the fewest edits that settle it. Most need one or two.
-- If the budget is tight, shorten inside the passage you are already replacing.
+- The patched prompt may grow by at most 10% (or up to the model's budget). Make room by deleting sentences that did not work or that fight the fix: an edit with an empty "replace" deletes its passage. Shorten inside the passage you are already replacing.
+- For a model that takes the first frame only (Muse), the prompt has no last-frame image: fix the ending with one sentence on the pose after the main action.
 
 Weak: "The family shares ice cream happily." 
-Strong: "2.0–3.4s: the older girl lifts her cone to the mother's mouth; the mother leans in and bites the top."
+Strong: "The older girl lifts her cone to the mother's mouth, then the mother leans in and bites the top."
 
 ## Never
-- Reword, reorder, tidy or compress a sentence no issue touches.
+- Reword, reorder, tidy, compress or delete a sentence no issue touches.
 - Add a block, a mood, a motive or a prop nobody asked for.
 - Fix something you noticed yourself. Mention it in `why` at most.
 - Call an issue fixed when only the image, aspect ratio or length can fix it.

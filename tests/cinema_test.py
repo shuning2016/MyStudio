@@ -80,6 +80,6 @@ seg = dict(duration=5, first=None, last=None)
 good = 'SHOT\nWide shot. The camera tracks left at 1 km/h; the lens stays at 85 mm for the whole shot. ' + 'Calm harbour water moves in small waves. ' * 3
 check('写了焦段、没有变焦：通过', not [x for x in skillbook.lint(good, seg, 'muse') if 'mm' in x or 'zoom' in x], skillbook.lint(good, seg, 'muse'))
 check('出现 zoom：要求换成推拉', any('zoom' in x for x in skillbook.lint(good + ' Slow zoom in on the boat.', seg, 'muse')))
-check('没写焦段：要求写', any('mm' in x for x in skillbook.lint(good.replace('85 mm', 'a long lens'), seg, 'muse')))
+check('没写焦段：不再强制（2026-12-22，焦段可选）', not any('mm' in x for x in skillbook.lint(good.replace('85 mm', 'a long lens'), seg, 'muse')))
 check('分镜要点里有景别和运镜', '1. Shot sizes' in skillbook.beat_guide() and 'One motivated move' in skillbook.beat_guide())
 print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)

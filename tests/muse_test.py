@@ -105,7 +105,7 @@ try:
     P2.compile('想法', dict(photos=[dict(i=i + 1) for i in range(6)]), 'muse', segs1, [], 'music')
 except Exception:
     pass
-check('导演提示词里写明是一个连续镜头、不切', seen2 and 'ONE CONTINUOUS TAKE covering images 1–6' in seen2[0] and 'No cut' in seen2[0])
+check('导演提示词里写明是一个连续镜头、不切（正面说法，2026-12-22）', seen2 and 'ONE CONTINUOUS TAKE covering images 1–6' in seen2[0] and 'One unbroken take at one shot size' in seen2[0] and 'No cut' not in seen2[0])
 
 # 4c 换场面的接缝硬切，连着的接缝才溶接（溶接两个不同画面会叠出残影）
 from pipeline import cut_seams, stitch, frames_every
