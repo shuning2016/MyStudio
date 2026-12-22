@@ -65,21 +65,21 @@ cost = draw_usd(len(sb['shots']) + n_ends(sb), to_draw(sb))
 check('报价算上道具定稿图', cost == draw_usd(4, 4), str(cost))
 ai.found = [{'shot': 3, 'end': False, 'problem': '彩钻变成粉色，应照定稿'}, {'shot': 2, 'end': True, 'problem': '盒子颜色不对'}, {'shot': 99, 'problem': '不存在的镜头'}, 'x']
 A(me, op='draw', id=jid, storyboard=sb, expect=cost); drain(w); j = read_job(me, jid); p = j['params']
-check('画完：场景、3 样道具、3 镜、1 张结束画面', j['status'] == 'drawn' and not j['error'] and ai.img_calls == 8 and set(p['plates']) == {'L1', 'P1', 'P2', 'P3'}, f'{ai.img_calls} {j["error"]}')
+check('画完：场景、3 样道具、3 镜、1 张结束画面，加上前后对比查出的 2 张各改一次', j['status'] == 'drawn' and not j['error'] and ai.img_calls == 10 and set(p['plates']) == {'L1', 'P1', 'P2', 'P3'}, f'{ai.img_calls} {j["error"]}')
 refs = [text_of(x) for x in ai.refs]
 check('道具先画，只画这一样东西', all('PROP DESIGN REFERENCE' in x for x in refs[1:4]) and 'FRAME (Chinese)' in refs[4])
-check('还没出现的道具不给参考图（免得提前画出来），看得见的才给', 'PROP 彩钻' not in refs[4] and 'PROP 小盒, approved' in refs[5] and 'PROP 彩钻, approved' in refs[6])
-end = refs[7]
+check('还没出现的道具不给参考图（免得提前画出来），看得见的才给', 'PROP 彩钻' not in refs[4] and 'PROP 小盒, approved' in refs[5] and 'PROP 彩钻, approved' in refs[7])
+end = refs[6]   # 按顺序画：第 2 镜 → 它的结束画面 → 第 3 镜
 check('结束画面：只要还在的人，离开的明确去掉', 'CLOSING FRAME' in end and 'exactly 1 in the frame' in end and '小明 left the room' in end and 'CHARACTER 小明' not in end and '桌上的盒子空了' in end, end[:300])
-chk = ai.checks[-1]
+chk = ai.checks[2]   # 第 2 镜结束画面的那次检查
 check('检查结束画面：离开的人不在才对', '应该出场的角色：阿花' in chk and '小明在这一镜里已经离开，不该再出现' in chk and '【小明 定稿】' not in chk)
-check('前后对比：所有图和道具定稿一起看', len(ai.compares) == 1 and ai.compares[0][1] == 7 and '【道具定稿 彩钻】' in ai.compares[0][0])
+check('前后对比：所有图和道具定稿一起看；改过以后再对比一次', len(ai.compares) == 2 and ai.compares[0][1] == 7 and '【道具定稿 彩钻】' in ai.compares[0][0])
 pr = lambda f: f['v'][f['pick']]['problems']
 check('对不上的记在那一张上，编错镜号的不理', pr(p['frames'][2]) == [animator.CROSS + '彩钻变成粉色，应照定稿'] and pr(p['ends']['1']) == [animator.CROSS + '盒子颜色不对'] and pr(p['frames'][0]) == [])
 
 ai.found = []
 A(me, op='redraw', id=jid, items=[dict(loc='P1', note='再大一点')], expect=draw_usd(1)); drain(w); p = read_job(me, jid)['params']
-check('道具可以单独重画；重新对比后旧提示清掉', len(p['plates']['P1']['v']) == 2 and 'Object (Chinese): 彩钻' in text_of(ai.refs[-1]) and '再大一点' in text_of(ai.refs[-1]) and pr(p['frames'][2]) == [] and ai.img_calls == 9)
+check('道具可以单独重画；重新对比后旧提示清掉', len(p['plates']['P1']['v']) == 2 and 'Object (Chinese): 彩钻' in text_of(ai.refs[-1]) and '再大一点' in text_of(ai.refs[-1]) and pr(p['frames'][2]) == [] and ai.img_calls == 11)
 ai.found = '坏掉的回答'
 A(me, op='redraw', id=jid, items=[dict(i=0, note='x')]); drain(w); j = read_job(me, jid)
 check('前后对比没做成，不影响画图', j['status'] == 'drawn' and not j['error'] and len(j['params']['frames'][0]['v']) == 2)
@@ -91,7 +91,7 @@ check('用户改了结束文字：按动作判断谁还在，不再死扣名单'
 A(me, op='pick', id=jid, end=1, k=0)
 q = A(me, op='quote', id=jid, tool='muse'); p = read_job(me, jid)['params']; p['storyboard']['shots'][1]['end_who'] = ['阿花']
 db.q('UPDATE MyVideoJob SET params=? WHERE id=?', [json.dumps(p, ensure_ascii=False), jid])
-A(me, op='make', id=jid, tool='muse', expect=q['usd']); drain(w); j = read_job(me, jid); d = ai.directs[-1]
+A(me, op='make', id=jid, tool='muse', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, jid); d = ai.directs[-1]   # 结束画面第 1 版还记着对不上的问题，确认后才继续
 check('写动作提示词时：带道具定稿、说明谁已经离开', 'KEY PROP 彩钻' in d and 'have left the view and stay away: 小明. Still visible: 阿花' in d and j['status'] == 'done', str(j.get('error')))
 
 import segredo, inspect                           # noqa: E402
@@ -107,12 +107,12 @@ check('每个模型的老毛病、第一帧就在动，都写进要求', all(x i
 
 OKP = 'SCENE\nA room.\nFIRST FRAME\nShe is in a walking pose.\nACTION\n' + 'The girl walks from the sofa to the door and leaves. ' * 5; ICE = OKP + 'She maintains her rightward walking pose.'
 ai.prompts = [ICE, OKP]; ai.conflict = '小明在首尾两张图里站在同一处'; v = len(ai.vets); d = len(ai.directs); sent = len(vid.full)
-q = A(me, op='quote', id=k, tool='kling'); A(me, op='make', id=k, tool='kling', expect=q['usd']); drain(w); j = read_job(me, k); t = j['tasks'][0]; s = t['segs'][1]
+q = A(me, op='quote', id=k, tool='kling'); A(me, op='make', id=k, tool='kling', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, k); t = j['tasks'][0]; s = t['segs'][1]
 check('花钱前核首尾图：矛盾的结束画面不交给模型，并告诉用户', j['status'] == 'done' and len(ai.vets) == v + 1 and s['last'] is None and s['end_dropped'] and '第 2 镜的结束画面和剧本对不上' in t['warn'] and [len(x['images']) for x in vid.full[sent:]] == [1, 1, 1], str(j.get('error')) + str(t.get('warn')))
 check('没用结束画面时，结束的样子改用文字交代', 'Shot 1 should end like this' in ai.directs[-1] and 'LAST FRAME of shot 1' not in ai.directs[-1])
 check('提示词把人写成定格：打回重写；首帧描述里可以写', len(ai.directs) == d + 2 and 'freezes a person in mid-step' in ai.directs[-1] and s['prompt_en'] == OKP.strip())
 for c, name, imgs in (('', '首尾图没矛盾：照常交给模型', 2), (None, '核对没做成：照旧用，不耽误', 2)):
-    ai.conflict = c; k2 = A(me, op='reopen', id=k)['id']; sent = len(vid.full); q = A(me, op='quote', id=k2, tool='kling'); A(me, op='make', id=k2, tool='kling', expect=q['usd']); drain(w)
+    ai.conflict = c; k2 = A(me, op='reopen', id=k)['id']; sent = len(vid.full); q = A(me, op='quote', id=k2, tool='kling'); A(me, op='make', id=k2, tool='kling', expect=q['usd'], accept_problems=True); drain(w)
     s = read_job(me, k2)['tasks'][0]['segs'][1]; check(name, sorted(len(x['images']) for x in vid.full[sent:]) == [1, 1, imgs] and bool(s.get('end_ok')) == (c == ''), str(s.get('end_dropped')))
 ai.conflict = '小明没离开'; sent = len(vid.full); v = len(ai.vets)
 T._redo.request(me, k2, dict(id=k2, n=0, op='redo', seg=0, mode='kling', note='快一点'), 30, read_job); drain(w)

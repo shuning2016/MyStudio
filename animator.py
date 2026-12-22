@@ -1,16 +1,21 @@
 """动画故事的 Mac 端：写故事分镜 → 画场景和每一镜的分镜图 → 写英文动作提示词。由 worker.py 调用，状态和规则见 api/_anime.py。
 
-- 角色长什么样，全靠素材库的定稿图当参考，不靠文字描述：每一镜都带上出场角色（穿这次衣服）的正面图、脸部特写、全家合照（定身高）、这个场景的空镜。
-- 每张图画完让 AI 对着定稿图检查一次（少人 / 多人 / 衣服不对 / 眼镜 / 大小比例 / 手脚），有硬伤自动重画一次；还有问题就写在卡片上，由用户决定。
+- 写分镜：先列节拍、按节拍定镜头数；写完用 AI 核对用户故事里的每件事（谁、做什么、对谁）演出来没有，漏了带着漏项重写一次。
+- 素材库以外的配角（别的狗、路人）写在每镜的 extras 里，画图和检查都算上他们。
+- 角色长什么样，全靠素材库的定稿图当参考，不靠文字描述：每一镜都带上出场角色（穿这次衣服）的正面图、每个人的脸部特写（人多时拼成一张）、
+  全家合照（只定身高）、这个场景的空镜，和上一镜的图（站位接得上）。
+- 每张图画完让 AI 对着定稿图检查一次（少人 / 多人 / 衣服不对 / 眼镜 / 大小比例 / 手脚 / 不在动作中途 / 排成一排），有硬伤自动在这张上改一次；
+  全部画完再前后对比一次（道具、站位），有硬伤也自动改一次。还有问题就写在卡片上，生成视频前拦一下，用户确认才继续。
+- 选的视频模型都不收尾帧（Muse）就不画结束画面，结尾的姿势写进下一镜开头。
 - 画图走 Compass（Nano Banana 2.1），同步返回，失败不扣费；写故事和检查走个人 Claude。
 """
-import base64, json, re, shutil, tempfile, threading, time
+import base64, io, json, math, re, shutil, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 import skillbook
-from _anime import MAX_ITEMS, SFX, STYLES, VOICES, chosen, clean, ends_of, items_in
+from _anime import MAX_EXTRAS, MAX_ITEMS, MAX_VERSIONS, SFX, STYLES, UNCHECKED, VOICES, chosen, clean, ends_of, fit, items_in, notes_for, wants_ends
 from sound import Sound
 from maclib import to_jpeg
 from _core import TOOLS
@@ -28,6 +33,11 @@ HABITS = {'seedance': 'It tends to open almost frozen and squeeze the action int
           'kling': 'It tends to melt hands, ribbons and lids when several things are handled at once. Keep one hand-and-prop action per beat, and say where each piece of the prop rests afterwards.'}
 HABITS['museapp'] = HABITS['muse']
 CROSS = '和其他镜头对不上：'   # 前后对比查出来的问题都用这几个字开头，重新对比时先清掉旧的
+NOCHECK = UNCHECKED   # 检查本身出错：算一处问题（提醒），不当通过
+MAX_REFS = 14   # 画图模型一次最多收的参考图张数；超了就把脸部特写拼成一张
+STAGING = ('STAGING: everybody is ALREADY IN THE MIDDLE of the movement that starts the action (weight shifted, a hand half way, a paw lifted), '
+           'not standing still and waiting, and not already finished. Two or more characters are placed at different depths and angles, turned towards each other or towards what they are doing, '
+           'never lined up in a row facing the camera like a group photo.')
 
 
 class Anime:
@@ -58,32 +68,45 @@ class Anime:
 - frame 和 action 只能用那张图里真有的东西（台阶、栏杆、长椅、水池），不要凭空加大件。""")
         return ''
 
-    def write(self, job):
-        p = job['params']; ros = p['roster']; n = max(3, min(15, round(p['duration'] / 4.6)))
+    def _draft(self, job, missing=()):
+        """写一版分镜。missing：上一版漏掉的用户情节，这次必须演出来。"""
+        p = job['params']; ros = p['roster']; dur = p['duration']
+        lo, hi = max(1, math.ceil(dur / 6)), min(15, dur // 3)
         cast = '\n'.join(f'- {k}：可选衣服 {("、".join(c["outfits"]) or "（只有平常衣服）")}' for k, c in ros['chars'].items())
-        ask = f'''你是动画短片的编剧兼分镜师。把下面的故事写成一条约 {p["duration"]} 秒的动画短片分镜，{n} 个镜头左右（最多 15 个），{p["ratio"]}，{STYLES[p["style_key"]]}画风。
+        if wants_ends(p):
+            ends = '''- end 写这一镜**最后一刻**的静止画面，只在结果对故事要紧时写（东西被拿走、放下、藏起来，或身体姿势变化很大），同机位、同场景；一般三分之一以内的镜头需要，其余留空。有人在这一镜里走出画面、或者关键道具在这一镜中途才出现的，一定要写 end。
+- end_who 写最后一刻还看得见的角色。中途走开、出门的人不要写进去，end 里也不要再写他。'''
+        else:
+            ends = '- 这次用的视频模型不收结束画面：end 一律留空、end_who 不写；这一镜结尾的姿势和位置，写进下一镜 frame 的开头（下一镜从那个姿势接着演）。'
+        ask = f'''你是动画短片的编剧兼分镜师。把下面的故事写成一条正好 {dur} 秒的动画短片分镜，{p["ratio"]}，{STYLES[p["style_key"]]}画风。
 
 故事：「{job["prompt"]}」
 {("用户对上一版的意见：" + p["plan_note"]) if p.get("plan_note") else ""}
 
 素材库里的角色（名字必须照抄；故事里的其他叫法要对应到这些名字，例如带姓、昵称、「全家」「女儿」「狗」）：
 {cast}
-{("只让这些角色出场：" + "、".join(p["who"])) if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
+{("素材库的角色里只让这些出场：" + "、".join(p["who"]) + "（故事里素材库以外的人和动物不受这条限制，照样写进 extras）") if p.get("who") else "谁出场由故事决定；故事说全家、所有人时每个角色都要出场。"}
 {("角色固定特征：" + chr(10) + ros["notes"]) if ros.get("notes") else ""}
 {self._scene_ask(p)}
 
+先列节拍，再按节拍定镜头：
+- beats：按故事的顺序，把用户故事里发生的每件事各写成一句（谁、做什么、对谁）。用户的情节优先：用户写到的人、动作和对象一件都不能少、不能换成别的；你只补让观众看得懂的开头和收尾。
+- 镜头数按节拍定，不按时长平均切：一个节拍 1–2 个镜头，每镜 3–6 秒（快的反应镜头 3 秒），所有镜头加起来正好 {dur} 秒，大约 {lo}–{hi} 个镜头，最多 15 个。
+- {dur} 秒放不下全部节拍时，不要删情节：照样写全，每镜压到 3 秒，并在 need_sec 写建议的总秒数；放得下 need_sec 写 0。
+
 写法：
-- 先想清楚起因、误会或升级、转折、结尾一个小反转。每个出场角色都要有自己的作用，不能只是站着。笑点要看得见，不靠台词解释。
-- 每镜只有一个主要动作，4–8 秒；相邻两镜的景别要不同（远、中、近、特写交替）。同框 4 个以上角色的镜头不超过三分之一。
-- frame 写这一镜**开始那一刻**的静止画面：景别、每个出场角色在哪、朝哪边、什么姿势和表情、关键道具的位置和数量。frame 里身体已经带着要做的动作（重心、手到一半），不要立正站好。action 按时间写接下来几秒发生什么：先有一点预备动作，再快速做出主要动作，最后停在一个看得清的姿势上；必须能从 frame 那个画面自然动起来。
-- end 写这一镜**最后一刻**的静止画面，只在结果对故事要紧时写（东西被拿走、放下、藏起来，或身体姿势变化很大），同机位、同场景；一般三分之一以内的镜头需要，其余留空。有人在这一镜里走出画面、或者关键道具在这一镜中途才出现的，一定要写 end。
-- end_who 写最后一刻还看得见的角色。中途走开、出门的人不要写进去，end 里也不要再写他。
+- 每个出场角色都要有自己的作用，不能只是站着。笑点要看得见，不靠台词解释。不要为了套「起因、升级、转折、反转」的模板改掉或冲淡用户写的事。
+- 每镜一个主要动作；相邻两镜的景别要不同（远、中、近、特写交替）。同框 4 个以上角色的镜头不超过三分之一。
+- who 只能写素材库里的角色。故事需要素材库以外的人或动物（别的狗、路人、店员、同学）时，写进这一镜的 extras：每个用一句外貌说明（例如「一只棕色柴犬」「穿蓝外套的路人」），同一个配角每一镜都用同一句说明，每镜最多 {MAX_EXTRAS} 个。不能因为素材库里没有，就把他们从故事里去掉。
+- frame 写这一镜**开始那一刻**的静止画面：景别、每个出场角色（含配角）在哪、朝哪边、什么姿势和表情、关键道具的位置和数量。frame 里身体已经在做 action 开头的那个动作（重心已经移过去、手到一半），不要立正站好；两个以上的角色不要排成一排正对镜头，要有前后远近、互相看着或看着要做的事。action 按时间写接下来几秒发生什么：先有一点预备动作，再快速做出主要动作，最后停在一个看得清的姿势上；必须能从 frame 那个画面自然动起来。
+- 左右站位前后要接得上：上一镜结尾谁在左、谁在右、朝哪边，下一镜开头保持一样，除非动作里写了谁走到了另一边。
+{ends}
 - 要进门、出门的镜头：frame 里让他已经走到门口、身体正对门洞，中间没有家具挡着，一两步就能走出去；不要让他站在离门很远的前景里。
 - 前后要连得上：上一镜留在桌上、地上的东西，下一镜同一个地方还要看得见就在 frame 里写出来；同一个人的鞋子、手里的东西，没有写换掉就一直一样。
 - tone 写这句台词的语气（例如「惊慌，越说越小声」）。sfx 是音效，只能从这些里选：{"、".join([*SFX, *(k for k in ros.get("sfx") or {} if k not in SFX)])}；at 是从这一镜开头算的秒数，放在碰到、发现的那一下；每镜最多 2 个，多数镜头不用。
 - fade 只在时间或地点跳跃时为 true（先黑一下再进来），其余 false。
 - 角色只能做身体做得到的事；动物不说话、不像人一样用手。
-- line 是字幕，最多 14 个字，写成「谁：说什么」；大约一半的镜头不需要，留空。
+- line 是字幕，最多 14 个字，写成「谁：说什么」；大约一半的镜头不需要，留空。line_at 是这句台词从这一镜开头算第几秒开口（数字，单位秒）：放在主要动作之后、说话的人已经入画站定之后，并留够说完的时间（每秒约 4.5 字）。
 - locs 是场景，尽量只用 1–2 个。desc 写清楚空场景里有什么家具、颜色、窗户和光从哪边来，不写人物。
 - items 是最要紧的道具（故事围着它转、至少两镜看得见、长什么样不能变的），最多 {MAX_ITEMS} 样，没有就给空数组；会先给每样画一张定稿图，所以 desc 写清楚形状、颜色（每种颜色在哪）、材质、和孩子的手比有多大。name 用最短的叫法（例如「彩钻」），shots 里提到它时都用这个叫法。每一镜的 items 照抄 frame 里看得见的那几样的 name。
 - props 写贯穿全片的道具长什么样（形状、颜色、数量），每一镜都会照着画。给动物吃的东西要安全（狗不能吃巧克力、葡萄、洋葱）。
@@ -98,8 +121,11 @@ class Anime:
 
 只输出 JSON：
 {{"title": "片名", "style": "一句中文：画面色调和光线", "music_zh": "配乐一句中文", "music": "配乐英文描述，纯音乐", "props": "道具说明",
+ "beats": ["谁做什么、对谁"], "need_sec": 0,
  "cast": [{{"name": "角色名", "outfit": "衣服名或空", "voice": "声音键或空", "how": "a shy eight-year-old girl"}}], "locs": [{{"id": "L1", "name": "客厅", "desc": "空场景描述"}}], "items": [{{"name": "彩钻", "desc": "长什么样、多大"}}],
- "shots": [{{"sec": 5, "loc": "L1", "who": ["角色名"], "frame": "开始那一刻的画面", "action": "接下来的动作", "cam": "景别；镜头怎么动", "line": "谁：台词，或空", "end": "", "end_who": ["角色名"], "items": ["彩钻"], "tone": "", "sfx": [{{"name": "叮", "at": 1.5}}], "fade": false}}]}}'''
+ "shots": [{{"sec": 5, "loc": "L1", "who": ["角色名"], "extras": [], "frame": "开始那一刻的画面", "action": "接下来的动作", "cam": "景别；镜头怎么动", "line": "谁：台词，或空", "line_at": 2.5, "end": "", "end_who": ["角色名"], "items": ["彩钻"], "tone": "", "sfx": [{{"name": "叮", "at": 1.5}}], "fade": false}}]}}'''
+        if missing:
+            ask += '\n\n上一版漏掉了用户故事里的这些情节，这次必须在画面和动作里演出来（不能只靠台词交代，不能删）：\n' + '\n'.join('- ' + m for m in missing)
         err = None
         for k in range(2):
             try:
@@ -108,6 +134,66 @@ class Anime:
             except (ValueError, TypeError, AttributeError) as e:   # 格式或内容不合规：带着原因再写一次
                 err = str(e)[:200]
         raise PlanError(f'分镜没写成：{err}')
+
+    @staticmethod
+    def _element(e):
+        return f'{e["who"]}{("对" + e["to"]) if e.get("to") else ""}：{e["does"]}'
+
+    def _plot(self, job, sb, given=None):
+        """情节核对：从用户的故事里抽出情节要素（谁、做什么、对谁），逐条看分镜演出来没有。given：上次抽好的清单，照它核对。
+        返回 (要素清单, 漏掉的[「谁对谁：做什么」])；核对没做成返回 (None, None)。走订阅，不花钱。"""
+        board = '\n'.join(f'第 {i + 1} 镜 出场：{"、".join(s["who"]) or "无"}' + (f'；配角：{"、".join(s["extras"])}' if s.get('extras') else '')
+                          + f'；画面：{s["frame"]}；动作：{s["action"]}' + (f'；台词：{s["line"]}' if s['line'] else '') for i, s in enumerate(sb['shots']))
+        if given:
+            how = '1. 情节要素已经定好，不要改这份清单，照它逐条核对：\n' + '\n'.join('- ' + json.dumps(dict(who=e['who'], does=e['does'], to=e['to']), ensure_ascii=False) for e in given)
+        else:
+            how = '1. 从【故事】里抽出情节要素：用户写到的每件事，各写成 who（谁）、does（做什么）、to（对谁或对什么，没有就空字符串）。只抽用户写了的，不要自己加；最多 8 条。'
+        note = job['params'].get('plan_note')
+        ask = f'''情节核对：下面是用户的故事想法，和按它写的动画分镜。
+{how}
+2. 逐条看【分镜】：这件事有没有在某一镜的画面或动作里真正演出来。只在台词里提到的不算；做事的人或对象换成了别人、别的东西也不算（例如故事说和别的狗吵架，分镜里却没有另一只狗）。
+
+【故事】{job["prompt"]}
+{("用户对上一版的意见：" + note) if note else ""}
+
+【分镜】
+{board}
+
+只输出 JSON：{{"elements": [{{"who": "谁", "does": "做什么", "to": "对谁，没有就空", "ok": true, "shots": [1]}}]}}，ok 表示演出来了，shots 写演出来的镜号。'''
+        try:
+            d = parse_json(self.planner.chat([{'type': 'text', 'text': ask}], max_tokens=2000, step='核对情节·动画'))
+            els = [dict(who=str(e.get('who') or '').strip()[:20], does=str(e.get('does') or '').strip()[:80], to=str(e.get('to') or '').strip()[:30], ok=e.get('ok') is True,
+                        shots=[int(n) for n in e.get('shots') or [] if str(n).isdigit()][:6]) for e in d['elements'] if isinstance(e, dict) and str(e.get('does') or '').strip()][:8]
+            if not els:
+                raise ValueError('没有抽出情节要素')
+        except Exception as e:
+            self.log('情节核对没做成', job['id'], str(e)[:120]); return None, None
+        return els, [self._element(e) for e in els if not e['ok']]
+
+    def write(self, job):
+        """写分镜 → 情节核对 → 漏了带着漏项重写一次（最多 1 次）→ 秒数凑到用户选的时长。还漏的写进 plot_missing，分镜页提示。"""
+        p = job['params']; ros = p['roster']; dur = p['duration']
+        sb = self._draft(job); els, miss = self._plot(job, sb)
+        if miss:
+            try:
+                sb2 = self._draft(job, miss); els2, miss2 = self._plot(job, sb2, els)
+            except Exception as e:   # 重写没成：第一版还能用，漏的照样提示
+                self.log('带着漏掉的情节重写没成，用第一版', job['id'], str(e)[:120]); sb2, els2, miss2 = sb, els, miss
+            if miss2 is None or len(miss2) <= len(miss):   # 重写的那版没变差就用它；核对没做成时沿用上一次的清单和漏项
+                sb = sb2
+                if miss2 is not None:
+                    els, miss = els2, miss2
+        sb = dict(sb, plot=els or [], plot_missing=miss or [])
+        sb.pop('plot_unchecked', None)
+        if els is None:
+            sb['plot_unchecked'] = True
+        secs, need = fit(sb['shots'], dur)
+        sb['shots'] = [dict(s, sec=x) for s, x in zip(sb['shots'], secs)]
+        said = int(sb.pop('need_sec', 0) or 0)   # 模型自己说放不下：只在镜头确实挤（平均不到 4 秒）时才信
+        need = max(need or 0, said if dur / max(1, len(secs)) < 4 else 0)
+        if need > dur:
+            sb['need_sec'] = min(60, need)
+        return clean(sb, ros)
 
     # ---------- 2 画图 ----------
     def _image(self, parts, ratio):
@@ -192,36 +278,78 @@ Neutral soft light, so that its true colours and material read clearly. No peopl
         w = s.get('end_who')
         return (w, [x for x in s['who'] if x not in w]) if isinstance(w, list) else (None, None)
 
-    def _shot_parts(self, job, i, fixes, base=None, last=False):
-        """base：在这张上一版上改（不再给场景图，免得又把它整张贴进去）。last：画的是这一镜的结束画面。"""
+    def _prev(self, job, i):
+        """画第 i 镜时参考的上一镜：同一个场景、不是淡入跳过去的，用上一镜的结束画面（没有就用它的开始画面）。返回 (图片字节, 说明) 或 None。"""
+        p = job['params']; shots = p['storyboard']['shots']
+        if not i or shots[i]['loc'] != shots[i - 1]['loc'] or shots[i].get('fade'):
+            return None
+        rule = ('for continuity only: who stands on which side of the frame, which way each one faces, their pose, clothes and the props carry over into this frame unless FRAME says otherwise. '
+                'Do not copy its camera or composition; build the NEW frame that FRAME describes:')
+        e = chosen((p.get('ends') or {}).get(str(i - 1)))
+        if e and Path(e['local']).is_file():
+            return Path(e['local']).read_bytes(), f'PREVIOUS SHOT (closing frame of shot {i}, the moment it ended), {rule}'
+        v = chosen(p['frames'][i - 1])
+        if v and Path(v['local']).is_file():
+            return Path(v['local']).read_bytes(), f'PREVIOUS SHOT (opening frame of shot {i}; its action happened after this), {rule}'
+        return None
+
+    @staticmethod
+    def _sheet(pics):
+        """几张脸部特写拼成一张（从左到右、一样高），参考图超过张数上限时用。用 ffmpeg 拼，不依赖图像库。"""
+        import subprocess
+        from pipeline import ffmpeg_bin
+        with tempfile.TemporaryDirectory() as td:
+            args = []
+            for k, b in enumerate(pics):
+                (Path(td) / f'{k}.img').write_bytes(b); args += ['-i', str(Path(td) / f'{k}.img')]
+            fl = ''.join(f'[{k}:v]scale=-2:512,setsar=1,pad=iw+16:512:0:0:white[f{k}];' for k in range(len(pics)))
+            fl += ''.join(f'[f{k}]' for k in range(len(pics))) + (f'hstack=inputs={len(pics)}[o]' if len(pics) > 1 else 'null[o]')
+            out = Path(td) / 'sheet.jpg'
+            r = subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', *args, '-filter_complex', fl, '-map', '[o]', '-frames:v', '1', '-q:v', '3', str(out)], capture_output=True, text=True, timeout=120)
+            if r.returncode or not out.is_file():
+                raise ValueError('脸部特写拼不起来：' + r.stderr[-200:])
+            return out.read_bytes()
+
+    def _shot_parts(self, job, i, fixes, base=None, last=False, prev=None, same=False):
+        """base：在这张上一版上改（不再给场景图，免得又把它整张贴进去）。last：画的是这一镜的结束画面。
+        prev：上一镜的图（字节，或 (字节, 说明)），站位、朝向接得上。same：base 就是要改的这一张（结束画面也是在它本身上改，不是从开始画面改过去）。"""
         p = job['params']; sb = p['storyboard']; s = sb['shots'][i]; ros = p['roster']; wear = {c['name']: c['outfit'] for c in sb['cast']}
-        who = s['who']; plate = chosen(p['plates'][s['loc']])
+        who = s['who']; extras = s.get('extras') or []; plate = chosen(p['plates'][s['loc']])
         stay, gone = self._staying(s) if last else (None, None); refs = self._item_refs(p, s, last)
         if stay is not None:
             who = stay
-        n = len(who)
-        count = (f'only characters from this list, each at most ONCE: {", ".join(who)}. Anybody who has walked out of view by the end of the action is absent from this image' if last and stay is None and who
-                 else f'exactly {n} in the frame, each appearing ONCE: {", ".join(who) if who else "none - no people and no animals"}')
+        n = len(who) + len(extras)
+        named = ', '.join(who) if who else ''
+        if extras:
+            named = ', '.join(x for x in (named, 'plus extra characters who are NOT in the reference images (design them freely in the same drawing style; they must not look like any reference character): ' + '; '.join(extras)) if x)
+        count = (f'only characters from this list, each at most ONCE: {named}. Anybody who has walked out of view by the end of the action is absent from this image' if last and stay is None and n
+                 else f'exactly {n} in the frame, each appearing ONCE: {named or "none - no people and no animals"}')
+        cont = ''
+        prior = sb['shots'][i - 1] if i else None
+        if not last and prior and prior['loc'] == s['loc'] and not s.get('fade') and not chosen((p.get('ends') or {}).get(str(i - 1))):
+            cont = (f'\nCONTINUITY: the previous shot ended like this (Chinese): {prior["end"]}. This opening frame picks up from exactly that pose and those positions.' if prior.get('end')
+                    else f'\nCONTINUITY: in the previous shot this happened (Chinese): {prior["action"]}. Start from where that left everybody.')
         head = f'''One single film frame (not a sheet, not a comic page) for an animated family film, {LOOK[p["style_key"]]}.
 {f"It is the CLOSING FRAME of shot {i + 1}, the moment its action has finished." if last else f"It is the OPENING FRAME of shot {i + 1}; the next seconds will be animated from it."}
 
 FRAME (Chinese): {s["end"] if last else s["frame"]}
-{"WHAT HAS JUST HAPPENED" if last else "WHAT HAPPENS NEXT, for pose readiness only"}: {s["action"]}
+{"WHAT HAS JUST HAPPENED" if last else "WHAT HAPPENS NEXT, for pose readiness only"}: {s["action"]}{cont}
 SHOT SIZE AND CAMERA: {s["cam"]}. Compose for exactly this shot size.
 PROPS used through the whole film: {sb["props"]}
 LIGHT AND COLOUR: {sb["style"]}
 
 CHARACTERS: {count}. Nobody else, no reflections or pictures of extra people.
+{"" if last else STAGING}
 The reference images below are the approved final designs. Copy each character EXACTLY: face shape, eyes, glasses or no glasses, hairstyle and length, age, body build, clothes and shoes as in the reference. Only pose, expression and viewing angle change. Expressions stay natural and charming.
-{("FIXED FEATURES (Chinese):" + chr(10) + chr(10).join(l for l in ros["notes"].splitlines() if any(w in l for w in who) or "身高" in l)) if ros.get("notes") and who else ""}
+{("FIXED FEATURES (Chinese):" + chr(10) + notes_for(ros["notes"], who, list(ros["chars"]))) if ros.get("notes") and who else ""}
 RELATIVE SIZE: follow the line-up reference: everybody keeps the same relative height as in it when standing on the same ground.
 SET: the empty background plate shows this room from far away. Build the frame from a NEW camera position inside the same room, as close as the shot size asks; do not paste the plate behind the characters. Each piece of furniture in the plate exists ONCE in the world: the sofa, table or toy a character uses IS the one from the plate, so it never appears a second time in the background. Keep furniture design, colours, window side and light. For medium and close shots the characters fill most of the frame height and only part of the room is visible.
 COUNT props exactly as written.{chr(10) + 'KEY PROPS: the PROP reference images are the approved designs. Wherever FRAME shows such a prop, copy its shape, colour pattern and material exactly and keep its size relative to a hand; draw it only where FRAME puts it.' if refs else ''}
 Correct anatomy, five fingers, paws on animals. No text, letters, captions, watermarks, borders or split panels.'''
-        if base and last:
+        if base and last and not same:
             head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is the opening frame of this same shot. Keep its camera, set, light and drawing style, and change this:\n' + '\n'.join('- ' + x for x in fixes + ([f'{", ".join(gone)} left the room during the shot: remove them completely and show the empty set behind them'] if gone else []))
         elif base:
-            head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is this same frame. Keep its composition, camera, people, poses, colours and line work as they are, and change only this:\n' + '\n'.join('- ' + x for x in fixes)
+            head += '\n\nEDIT TASK: the image marked PREVIOUS VERSION is this same frame. Change what this list asks for, including pose, position or staging when it names them; everything the list does not mention (composition, camera, people, poses, colours, line work) stays as it is:\n' + '\n'.join('- ' + x for x in fixes)
         elif fixes:
             head += '\n\nTHE PREVIOUS ATTEMPT HAD THESE PROBLEMS, fix them:\n' + '\n'.join('- ' + x for x in fixes)
         parts = [{'text': head}]
@@ -229,38 +357,56 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
             parts += [{'text': 'PREVIOUS VERSION, edit this image:'}, self._inline(base)]
         elif plate:
             parts += [{'text': 'SET (empty background plate):'}, self._inline(Path(plate['local']).read_bytes())]
+        if prev:
+            b, label = prev if isinstance(prev, tuple) else (prev, f'PREVIOUS SHOT (shot {i}), for continuity only: who stands on which side, facing which way, pose, clothes and props carry over unless FRAME says otherwise; build the NEW frame that FRAME describes:')
+            parts += [{'text': label}, self._inline(b)]
         for x, f in refs:
             parts += [{'text': f'PROP {x["name"]}, approved design:'}, self._inline(Path(f).read_bytes())]
+        faces = []
         for w in who:
             c = ros['chars'][w]; o = wear.get(w)
             parts += [{'text': f'CHARACTER {w}, full body in the clothes for this film:'}, self._ref(c['outfits'].get(o) or c['front'])]
-            if c.get('face') and n <= 3:
-                parts += [{'text': f'CHARACTER {w}, face from the front, three-quarter and side:'}, self._ref(c['face'])]
-            elif c.get('side') and n <= 3:
-                parts += [{'text': f'CHARACTER {w}, side view:'}, self._ref(c['side'])]
-        if n >= 2 and ros.get('lineup'):
-            parts += [{'text': 'LINE-UP, for relative height and size only (ignore the clothes and poses here):'}, self._ref(ros['lineup'])]
+            if c.get('face') or c.get('side'):   # 每个出场的人都给脸（以前超过 3 人就不给，人多的镜头最容易认不出是谁）
+                faces.append((w, c.get('face') or c['side'], 'face from the front, three-quarter and side' if c.get('face') else 'side view'))
+        lineup = n >= 2 and len(who) >= 2 and ros.get('lineup')
+        used = sum(1 for x in parts if 'inlineData' in x) + (1 if lineup else 0)
+        if used + len(faces) <= MAX_REFS:
+            for w, aid, what in faces:
+                parts += [{'text': f'CHARACTER {w}, {what}:'}, self._ref(aid)]
+        elif faces:
+            try:
+                parts += [{'text': f'FACES of the characters, one per character, left to right: {", ".join(w for w, _, _ in faces)}. Copy each face exactly:'}, self._inline(self._sheet([self.library.photo(a) for _, a, _ in faces]))]
+            except Exception as e:   # 拼不成就按顺序给到上限为止
+                self.log('脸部特写拼图没做成', job['id'], str(e)[:120])
+                for w, aid, what in faces[:max(0, MAX_REFS - used)]:
+                    parts += [{'text': f'CHARACTER {w}, {what}:'}, self._ref(aid)]
+        if lineup:
+            parts += [{'text': 'LINE-UP, for relative height and size ONLY. Do NOT copy its arrangement, poses or clothes: the characters in this frame are not a row facing the camera; stage them as FRAME describes:'}, self._ref(ros['lineup'])]
         return parts
 
     def _check(self, job, i, data, last=False):
-        """对着定稿图看这一镜有没有硬伤。last：看的是结束画面，中途离开的人本来就不该在。返回 [问题]；检查本身没做成返回 None，不影响出图。"""
+        """对着定稿图看这一镜有没有硬伤。last：看的是结束画面，中途离开的人本来就不该在。返回 [问题]；检查本身没做成返回 None（调用的地方记成一处问题）。"""
         p = job['params']; s = p['storyboard']['shots'][i]; ros = p['roster']; wear = {c['name']: c['outfit'] for c in p['storyboard']['cast']}
         img = lambda b, e: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(b, e)).decode()}}
-        stay, gone = self._staying(s) if last else (None, None); who = s['who'] if stay is None else stay; refs = self._item_refs(p, s, last)
+        stay, gone = self._staying(s) if last else (None, None); who = s['who'] if stay is None else stay; refs = self._item_refs(p, s, last); extras = s.get('extras') or []
         cast = f'应该出场的角色：{"、".join(who) or "没有人和动物"}（每个只出现一次）。'
         if gone:
             cast += f'{"、".join(gone)}在这一镜里已经离开，不该再出现；还在画面里就是硬伤。'
         elif last and stay is None:
             cast = f'这是这一镜最后一刻的画面。开始时在场的角色：{"、".join(who) or "没有"}；中间发生了：{s["action"]}。按这段动作和画面要求判断最后谁还在：已经走出画面、出门的人不在是对的，不算少人，还在反而是硬伤；其余的人每个出现一次。'
+        if extras:
+            cast += f'另有素材库以外的配角：{"、".join(extras)}（没有定稿图，长相按这句说明就行；要有，而且每个只出现一次，不算多人）。'
+        pose = '' if last else (f'这是这一镜开始的那一刻，接下来的动作是：{s["action"]}。另外两种也算硬伤：姿势不在动作中途（应该是这段动作开头的那一瞬，重心已经移过去、手已经抬到一半；'
+                                '立正站好等着、或者动作已经做完都不对）；两个以上的角色排成一排正对镜头（像拍合影），而画面要求里没有这样写。')
         c = [{'type': 'text', 'text': f'''核对一张动画分镜图。{cast}画面要求：{s["end"] if last else s["frame"]}
-先看每个角色的定稿图，再看【分镜图】。只报明显的硬伤：少了或多了角色、同一角色出现两次、认不出是谁（脸、发型、眼镜和定稿不符）、衣服明显不对、身高比例明显不对、手脚或身体畸形、同一件家具或道具重复出现（例如两张沙发、两张茶几）、道具数量不对、画面要求里有的关键道具和【道具定稿】的形状或颜色明显不同、景别明显不对（要求中景近景却画成很小的人）、画成了多格或拼图、有乱码文字、关键动作和要求相反。镜头里只露出一部分身体是正常的。'''}]
+先看每个角色的定稿图，再看【分镜图】。只报明显的硬伤：少了或多了角色、同一角色出现两次、认不出是谁（脸、发型、眼镜和定稿不符）、衣服明显不对、身高比例明显不对、手脚或身体畸形、同一件家具或道具重复出现（例如两张沙发、两张茶几）、道具数量不对、画面要求里有的关键道具和【道具定稿】的形状或颜色明显不同、景别明显不对（要求中景近景却画成很小的人）、画成了多格或拼图、有乱码文字、关键动作和要求相反。{pose}镜头里只露出一部分身体是正常的。'''}]
         for x, f in refs:
             c += [{'type': 'text', 'text': f'【道具定稿 {x["name"]}】'}, img(Path(f).read_bytes(), 512)]
         for w in who:
             x = ros['chars'][w]
             c += [{'type': 'text', 'text': f'【{w} 定稿】'}, img(self.library.photo(x['outfits'].get(wear.get(w)) or x['front']), 640)]
         if len(who) >= 2 and ros.get('lineup'):
-            c += [{'type': 'text', 'text': '【身高对比】'}, img(self.library.photo(ros['lineup']), 768)]
+            c += [{'type': 'text', 'text': '【身高对比】（只看身高，不是站位要求）'}, img(self.library.photo(ros['lineup']), 768)]
         start = chosen(p['frames'][i]) if last else None
         if start and Path(start['local']).is_file():
             c += [{'type': 'text', 'text': f'【同一镜的开始画面】（这几秒里发生了：{s["action"]}。动作里要走动、换地方、换姿势的角色，如果在结束画面里位置和姿势跟这张几乎一样，就是硬伤：照着拍他会从头到尾定在原地。动作没提到要动的人不算）'}, img(Path(start['local']).read_bytes(), 768)]
@@ -271,76 +417,96 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         except Exception as e:
             self.log('分镜图检查没做成', job['id'], i + 1, str(e)[:120]); return None
 
+    def _look(self, job, i, b, last):
+        """画好的图检查一遍：返回 (问题, 检查出错没有)。检查出错记成一处问题，不当通过。"""
+        tmp = self.dir(job['id']) / f'check_{"e" if last else ""}{i + 1}_{threading.get_ident()}.tmp'; tmp.write_bytes(b)
+        try:
+            bad = self._check(job, i, to_jpeg(tmp, 1280, 3), last)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return ([NOCHECK], True) if bad is None else (bad, False)
+
+    def _save_version(self, job, name, f, b, usd, bad, off, save):
+        with self.lock:
+            self._keep(job, name, f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad, **({'unchecked': True} if off else {})); save()
+
     def _shot(self, job, i, f, save):
-        fixes = [f['note']] if f.get('note') else []; first = len(f['v']); base = Path(chosen(f)['local']).read_bytes() if f.get('touch') and chosen(f) else None; tmp = self.dir(job['id']) / f'check_{i + 1}.tmp'
+        """画开始画面：有硬伤就在刚画的这张上改一次（不是从头再画），用问题少的那张。"""
+        fixes = [f['note']] if f.get('note') else []; first = len(f['v']); base = Path(chosen(f)['local']).read_bytes() if f.get('touch') and chosen(f) else None
+        prev = None if base else self._prev(job, i)
         for k in range(2):
-            b, usd = self._image(self._shot_parts(job, i, fixes, base), job['params']['ratio'])
-            tmp.write_bytes(b)
-            try:
-                bad = self._check(job, i, to_jpeg(tmp, 1280, 3))
-            finally:
-                tmp.unlink(missing_ok=True)
-            with self.lock:
-                self._keep(job, f'shot_{i + 1:02d}', f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad or [], **({'unchecked': True} if bad is None else {}))
-                save()
-            if not bad or k or len(f['v']) >= 6:
+            b, usd = self._image(self._shot_parts(job, i, fixes, base, prev=prev), job['params']['ratio'])
+            bad, off = self._look(job, i, b, False)
+            self._save_version(job, f'shot_{i + 1:02d}', f, b, usd, bad, off, save)
+            if off or not bad or k or len(f['v']) >= MAX_VERSIONS:
                 break
-            fixes = fixes + bad
-            base = Path(f['v'][-1]['local']).read_bytes() if base else None
+            fixes = fixes + bad; base = b
         f['pick'] = min(range(first, len(f['v'])), key=lambda n: (len(f['v'][n].get('problems') or []), -n))   # 这次画的两版里用问题少的那张
 
     def _end(self, job, i, f, save):
-        """结束画面：在开始画面上改姿势，同机位、同场景、同样的人。"""
+        """结束画面：在开始画面上改姿势，同机位、同场景、同样的人；有硬伤再在这张结束画面上改一次。"""
         p = job['params']; s = p['storyboard']['shots'][i]; start = Path(chosen(p['frames'][i])['local']).read_bytes()
         fixes = [f['note']] if f.get('note') else []; first = len(f['v'])
         want = [f'This is the LAST frame of the same shot, {s["sec"]} seconds later. Move the characters and props to this final pose (Chinese): {s["end"]}', f'What happened in between (Chinese): {s["action"]}', 'Camera, set, light, clothes and drawing style stay exactly as in the image; anything not mentioned stays where it is'] + fixes
-        tmp = self.dir(job['id']) / f'check_e{i + 1}.tmp'
-        for k in range(2):   # 和开始画面一样：有硬伤自动重画一次，用问题少的那张
-            b, usd = self._image(self._shot_parts(job, i, want, start, last=True), p['ratio']); tmp.write_bytes(b)
-            try:
-                bad = self._check(job, i, to_jpeg(tmp, 1280, 3), last=True)
-            finally:
-                tmp.unlink(missing_ok=True)
-            with self.lock:
-                self._keep(job, f'end_{i + 1:02d}', f, b, usd, f.get('note') or ''); f['v'][-1].update(problems=bad or [], **({'unchecked': True} if bad is None else {})); save()
-            if not bad or k or len(f['v']) >= 6:
+        base, same = start, False
+        for k in range(2):
+            b, usd = self._image(self._shot_parts(job, i, want, base, last=True, same=same), p['ratio'])
+            bad, off = self._look(job, i, b, True)
+            self._save_version(job, f'end_{i + 1:02d}', f, b, usd, bad, off, save)
+            if off or not bad or k or len(f['v']) >= MAX_VERSIONS:
                 break
-            want = want + bad
+            want, base, same = fixes + bad, b, True
         f['pick'] = min(range(first, len(f['v'])), key=lambda n: (len(f['v'][n].get('problems') or []), -n))
 
+    def _fix(self, job, i, last, f, problems, save):
+        """前后对比查出来的硬伤：在现在用的这张上带着问题改一次，再单张检查一遍。改出来的问题更多就还用原来那张。"""
+        old = chosen(f); p = job['params']
+        fixes = [x[len(CROSS):] if x.startswith(CROSS) else x for x in problems]
+        b, usd = self._image(self._shot_parts(job, i, fixes, Path(old['local']).read_bytes(), last=last, prev=None if last else self._prev(job, i), same=True), p['ratio'])
+        bad, off = self._look(job, i, b, last); keep = f['pick']
+        self._save_version(job, f'{"end" if last else "shot"}_{i + 1:02d}', f, b, usd, bad, off, save)
+        own = lambda v: [x for x in v.get('problems') or [] if not x.startswith(CROSS)]
+        if len(own(f['v'][-1])) > len(own(old)):
+            f['pick'] = keep
+
     def compare(self, job):
-        """所有分镜图画完以后放在一起看一遍：单张都对、连起来却穿帮的（道具变色变大小、鞋子时有时无、桌上的东西不见了）。
-        查到的记在那一张的 problems 里，由用户决定要不要重画；没做成只记日志。"""
-        p = job['params']; sb = p['storyboard']; ends = dict(ends_of(p))
+        """所有分镜图画完以后放在一起看一遍：单张都对、连起来却穿帮的（道具变色变大小、鞋子时有时无、桌上的东西不见了、
+        上一镜结尾在左边的人下一镜开头跑到右边）。查到的记在那一张的 problems 里；返回 [((第几镜, 是否结束画面), 问题)]，没做成返回 None 并只记日志。"""
+        p = job['params']; sb = p['storyboard']; ends = dict(ends_of(p)); shots = sb['shots']
         cells = [(i, e, v) for i, f in enumerate(p['frames']) for e, v in ((False, chosen(f)), (True, ends.get(i))) if v and Path(v['local']).is_file()]
         if len(cells) < 2:
-            return
+            return []
         img = lambda f, e: {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(_shrink(Path(f).read_bytes(), e)).decode()}}
+        line = lambda i, s: (f'- 第 {i + 1} 镜' + (f'（换了场景{"，从黑里进来" if s.get("fade") else ""}）' if i and (s['loc'] != shots[i - 1]['loc'] or s.get('fade')) else '')
+                             + f'：{s["frame"]} → {s["action"]}' + (f' → 最后：{s["end"]}' if s.get('end') else '') + ('' if i in ends else '（没有结束画面，结尾按这段动作的文字算）'))
         c = [{'type': 'text', 'text': f'''下面是同一部动画短片按顺序排好的分镜图。把它们放在一起对比，只找【前后不一致】的穿帮：
 - 同一样道具的颜色、形状、大小（和手、嘴、桌子比）在不同镜头里明显不一样，或者和【道具定稿】不一样；
 - 放在桌上、地上的东西，剧情里没有人拿走，后面拍到同一个地方却不见了；或者凭空多出来；
 - 同一个人的鞋子、眼镜、衣服、发型时有时无或变了样；
-- 家具、门窗的位置或样子前后对不上（机位不同造成的左右、远近变化不算）。
+- 家具、门窗的样子前后对不上；
+- 相邻两镜接不上：第 N 镜的结尾（有结束画面看结束画面；没有就按文字写的动作结尾）和第 N+1 镜的开始画面，同一个人在画面里的左右位置、朝向、姿势（站、坐、趴，手里拿着什么）要接得上。动作里写了谁走到另一边、换了场景、从黑里进来的不算；景别远近不同不算。
 剧情本来就写了的变化（打开、拿走、戴上）不算；这个镜头没拍到那个地方不算；看不清的不写；画得好不好不用评。
 道具说明：{sb["props"]}
 每一镜：
-{chr(10).join(f'- 第 {i + 1} 镜：{s["frame"]} → {s["action"]}' + (f' → 最后：{s["end"]}' if s.get("end") else '') for i, s in enumerate(sb["shots"]))}'''}]
+{chr(10).join(line(i, s) for i, s in enumerate(shots))}'''}]
         for x in sb.get('items') or []:
             v = chosen(p['plates'].get(x['id']))
             if v and Path(v['local']).is_file():
                 c += [{'type': 'text', 'text': f'【道具定稿 {x["name"]}】'}, img(v['local'], 512)]
         for i, e, v in cells:
             c += [{'type': 'text', 'text': f'【第 {i + 1} 镜{" 结束画面" if e else ""}】'}, img(v['local'], 1024)]
-        c.append({'type': 'text', 'text': '只输出 JSON：{"issues": [{"shot": 3, "end": false, "problem": "一句话：什么东西、和第几镜比哪里不一样、这一张应该改成怎样"}]}。shot 写该改的那一张（少数服从多数；有道具定稿以定稿为准），end 表示是不是结束画面。没有就给空数组，最多 8 条。'})
+        c.append({'type': 'text', 'text': '只输出 JSON：{"issues": [{"shot": 3, "end": false, "problem": "一句话：什么东西或谁、和第几镜比哪里不一样、这一张应该改成怎样"}]}。shot 写该改的那一张（少数服从多数；有道具定稿以定稿为准；站位接不上的改后一镜的开始画面），end 表示是不是结束画面。没有就给空数组，最多 8 条。'})
         try:
             d = parse_json(self.planner.chat(c, max_tokens=3000, step='看图·前后对比')); got = d.get('issues') or []
             found = [((int(x['shot']) - 1, bool(x.get('end'))), CROSS + str(x['problem']).strip()[:160]) for x in got if isinstance(x, dict) and str(x.get('shot', '')).isdigit() and str(x.get('problem') or '').strip()][:8]
         except Exception as e:
-            self.log('前后对比没做成', job['id'], str(e)[:160]); return
+            self.log('前后对比没做成', job['id'], str(e)[:160]); return None
+        have = {(i, e) for i, e, _ in cells}; found = [x for x in found if x[0] in have]
         with self.lock:
             for i, e, v in cells:
                 v['problems'] = [x for x in v.get('problems') or [] if not x.startswith(CROSS)] + [t for k, t in found if k == (i, e)]
         self.log('前后对比', job['id'], f'{len(found)} 处对不上')
+        return found
 
     # ---------- 动态样片 ----------
     def voices(self, job, secs=None, voice=True):
@@ -414,11 +580,28 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         todo = [i for i, f in enumerate(p['frames']) if f['status'] in ('todo', 'drawing')]
         for i in [i for i in todo if sb['shots'][i]['loc'] in bad]:   # 场景都没画出来（多半是没连公司网络），不再一张张去试
             f = p['frames'][i]; f.update(status='done' if chosen(f) else 'failed', error='场景没画出来：' + str(p['plates'][sb['shots'][i]['loc']].get('error'))); todo.remove(i)
-        with ThreadPoolExecutor(PARALLEL) as ex:
-            list(ex.map(lambda i: run(f'第 {i + 1} 镜', p['frames'][i], lambda: self._shot(job, i, p['frames'][i], save)), todo))
-            ends = [(int(k), f) for k, f in (p.get('ends') or {}).items() if f['status'] in ('todo', 'drawing') and chosen(p['frames'][int(k)])]
-            list(ex.map(lambda x: run(f'第 {x[0] + 1} 镜结束画面', x[1], lambda: self._end(job, x[0], x[1], save)), ends))
-        self.compare(job)
+        def chain(ks):   # 同一个场景里连着的几镜按顺序画：画下一镜时参考上一镜（有结束画面用结束画面），站位才接得上
+            for k in ks:
+                if k in todo:
+                    run(f'第 {k + 1} 镜', p['frames'][k], lambda: self._shot(job, k, p['frames'][k], save))
+                e = (p.get('ends') or {}).get(str(k))
+                if e and e['status'] in ('todo', 'drawing') and chosen(p['frames'][k]):
+                    run(f'第 {k + 1} 镜结束画面', e, lambda: self._end(job, k, e, save))
+        chains = []
+        for k, s in enumerate(sb['shots']):
+            if chains and s['loc'] == sb['shots'][k - 1]['loc'] and not s.get('fade'):
+                chains[-1].append(k)
+            else:
+                chains.append([k])
+        with ThreadPoolExecutor(PARALLEL) as ex:   # 不同场景的几段同时画
+            list(ex.map(chain, chains))
+        found = self.compare(job)
+        if found:   # 前后对比有硬伤：每张在原图上带着问题改一次，再对比一次；还不对的留在图上，生成视频前拦一下
+            for (i, e), _ in dict(found).items():
+                f = p['ends'][str(i)] if e else p['frames'][i]
+                if len(f['v']) < MAX_VERSIONS:
+                    run(f'第 {i + 1} 镜{"结束画面" if e else ""}（前后对比后修改）', f, lambda: self._fix(job, i, e, f, [t for k, t in found if k == (i, e)], save))
+            self.compare(job)
         left = [i + 1 for i, f in enumerate(p['frames']) if not chosen(f)]
         hidden = [x for f in list(p['frames']) + list(p['plates'].values()) + list((p.get('ends') or {}).values()) for x in f['v'] if not x.get('url')]
         err = f'第 {"、".join(map(str, left))} 镜没画出来；点「重画」再试' if left else None

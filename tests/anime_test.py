@@ -132,7 +132,7 @@ check('排队写分镜；不认识的人去掉', j['status'] == 'plan_queued' an
 check('还在排队时不能画', raises(lambda: A(me, op='draw', id=jid), PermissionError))
 drain(w); j = read_job(me, jid); sb = j['params']['storyboard']
 check('分镜写好', j['status'] == 'planned' and len(sb['shots']) == 3, str(j.get('error')))
-check('不存在的人、场景、衣服、秒数都改正', sb['shots'][0]['who'] == ['小明'] and sb['shots'][1]['loc'] == 'L1' and sb['shots'][1]['who'] == ['阿花'] and sb['shots'][2]['sec'] == 10
+check('不存在的人、场景、衣服、秒数都改正；总秒数凑到选的时长', sb['shots'][0]['who'] == ['小明'] and sb['shots'][1]['loc'] == 'L1' and sb['shots'][1]['who'] == ['阿花'] and clean(BOARD, r)['shots'][2]['sec'] == 10 and sum(s['sec'] for s in sb['shots']) == 15
       and {c['name']: c['outfit'] for c in sb['cast']} == {'小明': '校服', '阿花': ''})
 check('角色和衣服写进给 AI 的要求', '校服' in ai.ask and '圆眼镜' in ai.ask)
 check('超过 15 镜被拒', raises(lambda: clean(dict(sb, shots=sb['shots'] * 6), r), ValueError, '15'))
@@ -172,21 +172,21 @@ ai.img_code = 200
 
 import planner as _pl; keep = w.anime._check; w.anime._check = lambda *a: None
 A(me, op='redraw', id=jid, items=[dict(i=2)]); drain(w); v = read_job(me, jid)['params']['frames'][2]['v'][-1]
-check('AI 没检查成：如实标出来，不当成没问题', v.get('unchecked') and v['problems'] == []); w.anime._check = keep
+check('AI 没检查成：如实标出来，记成一处问题，不当成没问题', v.get('unchecked') and v['problems'] == [animator.NOCHECK]); w.anime._check = keep
 check('账号到用量上限：说清楚哪天恢复', '2027-01-01' in _pl.friendly_claude(400, 'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.'))
 
 # 5 提示词没写成 → 失败 → 回到画面
 q = A(me, op='quote', id=jid, tool='muse', resolution='720p')
 check('报价：秒数和价格', q['duration'] >= 12 and q['usd'] > q['video_usd'] > 0, str(q))
 ai.direct_bad = True; n = len(vid.full)
-A(me, op='make', id=jid, tool='muse', resolution='720p', expect=q['usd']); drain(w); j = read_job(me, jid)
+A(me, op='make', id=jid, tool='muse', resolution='720p', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, jid)   # 第 3 镜检查没做成：算一处问题，确认后才继续
 check('提示词不合格就不提交视频', j['status'] == 'failed' and len(vid.full) == n and '没有扣视频费' in j['tasks'][0]['error'])
 j = A(me, op='reopen', id=jid); check('失败后原地回到画面，图都在', j['id'] == jid and j['status'] == 'drawn' and not j['tasks'] and len(j['params']['frames'][0]['v']) == 2)
 ai.direct_bad = False
 
 # 6 生成：第 2 镜失败用静止画面代替，字幕照加
 vid.bad = {1}
-A(me, op='make', id=jid, tool='muse', resolution='720p', sound='music', expect=q['usd']); drain(w); j = read_job(me, jid); t = j['tasks'][0]
+A(me, op='make', id=jid, tool='muse', resolution='720p', sound='music', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, jid); t = j['tasks'][0]
 check('一镜失败，片子照样出来', j['status'] == 'done' and t['status'] == 'done' and t['segs'][1].get('still') and '第 2 镜' in t.get('warn', ''), str(t.get('error')))
 info = probe(t['local']); want = sum(probe(s['local'])['dur'] for s in t['segs'])
 check('成片 1920 宽，两刀硬切，只剪掉接缝处停住的几帧', info['w'] == 1920 and info['h'] == 1080 and len(t['cut_times']) == 2 and 0 <= want - info['dur'] < 1, f'{info["dur"]:.2f} / {want:.2f}')
@@ -211,7 +211,7 @@ k = A(me, op='reopen', id=jid)
 check('复制一份回到画面，原片不动', k['id'] != jid and k['status'] == 'drawn' and not k['tasks'] and read_job(me, jid)['status'] == 'done' and 'ai_usage' not in k['params'])
 check('复制的这份也能报价', A(me, op='quote', id=k['id'], tool='kling', resolution='1080p')['usd'] > 0)
 vid.all_bad = True
-A(me, op='make', id=k['id'], tool='kling', resolution='1080p'); drain(w); f = read_job(me, k['id'])
+A(me, op='make', id=k['id'], tool='kling', resolution='1080p', accept_problems=True); drain(w); f = read_job(me, k['id'])
 check('所有镜头都失败才算失败', f['status'] == 'failed', f['status'])
 
 # 9 重启接着画
