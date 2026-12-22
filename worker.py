@@ -53,7 +53,7 @@ class Worker:
         self.max_usd = max_usd or float(os.environ.get('MAX_JOB_USD', '30'))
         self.pipe = Pipeline(base=base, token=token, submit=self.submit, check=self.check, get=self.get, outdir=self.out,
                              publish=blob_publisher(blob, log), log=log, check_s=check_s,
-                             make_music=self.make_music, scout=self.scout_check, scout_fix=self.scout_fix)
+                             make_music=self.make_music, scout=self.scout_check, scout_fix=self.scout_fix, chain=self.chain_frame)
         self.scout_ctx = {}   # 任务号 → 正在生成的任务（试拍检查要用想法、分镜、照片）
         self.blob_err = ''
         self.lessons = None   # 经验库所在的库（server.py 设置；None = 不记不用）
@@ -511,6 +511,10 @@ class Worker:
     def _own_pics(s, images):
         """这一段自己的首尾图（动画：这一镜的分镜图），不把别的镜的图拿来比。"""
         return [images[k] for k in (s.get('first'), s.get('last')) if isinstance(k, int) and not isinstance(k, bool) and images and 0 <= k < len(images)]
+
+    def chain_frame(self, t, s, video, images):
+        job = next(j for j, _ in list(self.scout_ctx.values()) if any(x is t for x in j['tasks']))
+        self.anime.chain(job, t, s, video, images)
 
     def scout_check(self, job_id, t, s):
         """难的一段先拍完：AI 只看这一段，返回严重问题（中文一句一条）；接缝、照片类不算（单段看不出）。"""

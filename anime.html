@@ -291,7 +291,7 @@ async function videoBox(){const b=$('vid');if(!b)return;const id=J.id,up=J.updat
   if(J?.id===id&&J.updated===up&&J.status==='drawn'&&$('vid'))paint();}
 function problemBox(){const pb=Q[TOOL]?.problems||[];if($('pbs'))$('pbs').innerHTML=pb.length?`<div class="note bad sec"><b>生成视频前请看一眼：AI 自动改过一次，这 ${pb.length} 张图还有问题</b><ul style="margin:6px 0 0 18px">${pb.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><span class="mut">可以点开图写一句哪里不对再重画；不改也能生成，会再问你一次。</span></div>`:'';}
 async function make(){const q=Q[TOOL],t=TL.find(x=>x[0]===TOOL);const pb=q.problems||[],bad=pb.length;
-  if(!await confirmBox('生成视频？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。提交后不能取消。${t[2]==='museapp'?'Muse 账号定时来取，每镜要等十几分钟到几小时，可以先离开。':''}${J.params.animatic&&!J.params.animatic.stale?'':'还没看过最新的动态样片。'}${Object.keys(J.params.ends||{}).length&&t[2].startsWith('muse')?'Muse 不收结束画面，只能靠文字描述。':''}${bad?`还有 ${bad} 张图 AI 觉得有问题，确定不改了吗？（${pb.join('；')}）`:''}`,'生成'))return;
+  if(!await confirmBox('生成视频？',`${t[1]}，${q.duration} 秒，约 ${money(q.usd)}。提交后不能取消。${t[2]==='museapp'?'Muse 账号定时来取，每镜要等几分钟到几小时，可以先离开。':''}${q.chain?`有 ${q.chain} 镜要等上一镜拍完、照它真实的结尾重画开头再拍（接得更顺，但要一镜一镜来，会慢一些）。`:''}${J.params.animatic&&!J.params.animatic.stale?'':'还没看过最新的动态样片。'}${Object.keys(J.params.ends||{}).length&&t[2].startsWith('muse')?'Muse 不收结束画面，只能靠文字描述。':''}${bad?`还有 ${bad} 张图 AI 觉得有问题，确定不改了吗？（${pb.join('；')}）`:''}`,'生成'))return;
   doit(async()=>{show(await act('make',{tool:t[2],resolution:t[3],sound:SOUND,...OPT,expect:q.usd,...(bad?{accept_problems:true}:{})}));scrollTo({top:0,behavior:'smooth'});});}
 
 /* ---------- ④ 成片 ---------- */

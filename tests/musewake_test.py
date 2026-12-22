@@ -47,13 +47,13 @@ check('额度恢复：自动叫醒', w.tick(t0 + M.NO_REPLY_S + 800 + 3600 + 20)
 # 总量保护
 db2 = LocalDB(':memory:'); M.ensure(db2); b2 = M.Bridge(db2, r2); m2 = []
 w2 = W.Waker(db2, ENV, send=lambda *a: m2.append(a), log=lambda *a: None)
-for _ in range(10):
+for _ in range(20):
     b2.submit('b', 't', dict(tool='museapp', seg=0, duration=5, ratio='16:9'), 'P', '16:9', [])
 t = time.time()
 w2.tick(t); check('两封之间至少 2 分钟', w2.tick(t + 30) is None and len(m2) == 1)
-for k in range(1, 12):
-    w2.tick(t + k * 130)
-check('每小时最多 6 封', len(m2) == 6, len(m2))
+for k in range(1, 25):
+    w2.tick(t + k * 125)
+check('每小时最多 15 封', len(m2) == W.PER_HOUR == 15, len(m2))
 # 发信失败：记下原因，不每 15 秒重试
 db3 = LocalDB(':memory:'); M.ensure(db3); b3 = M.Bridge(db3, r2)
 r3, _, _ = b3.submit('b', 't', dict(tool='museapp', seg=0, duration=5, ratio='16:9'), 'P', '16:9', [])

@@ -9,7 +9,7 @@ Muse（Meta 的个人 AI 助手）没有给个人账号的 API，也不能由我
   3. Muse 生成后按 instructions 交回，四种方式：put 直传 R2 预签名地址 / parts 经本接口分块 / mac 存到 Mac 收件夹 / link 公开链接。
      测试任务要求三种（put、parts、mac）各交一遍，每次带 sha256 和大小，Mac 逐条下载校验。
   4. 额度或次数用完：Muse 报 kind=limit，任务排回队里，记下恢复时间；到点需要再叫醒（Muse 的定时任务在额度用完时会跳过、不补跑）。
-  5. Muse 中途 2 小时没有任何动静（取任务、报进度、上传都算心跳）：同一任务号重新排队。
+  5. Muse 取走 10 分钟还没报开始：同一任务号重新排队。已经开始、2 小时没有任何动静（报进度、上传都算心跳）：也重新排队。
 所有阶段写进这一行的 events（带时间），scripts/muse_test.py 能按时间线打出来。
 
 接口密钥：不另设环境变量，由 R2 密钥派生（Vercel 和 Mac 都有 R2 密钥），只给这个接口用，换标签即可作废。
@@ -28,6 +28,8 @@ SCHEMA = (f'CREATE TABLE IF NOT EXISTS {TABLE} (id TEXT PRIMARY KEY, created REA
 COLUMNS = ('not_before REAL', 'parts INTEGER', 'how TEXT', 'test INTEGER', 'flags TEXT', 'events TEXT', 'beat REAL', 'deliveries TEXT')
 TOKEN_LABEL = b'mystudio-muse-bridge-v1'
 RECLAIM_S = 2 * 3600      # Muse 2 小时没有任何动静：同一任务号重新排队（不判失败，Shuning 12-21：不许卡住、不许切别的模型）
+STALL_S = 600             # 取走后 10 分钟没报过任何进度（没开始生成）：重新排队，马上再叫醒（Shuning 2026-12-22：原来干等 2 小时）
+STALL_MAX = 5             # 同一段最多这样快速放回几次，再往后按 RECLAIM_S，免得一直发邮件
 LIMIT_WAIT_S = 3600       # Muse 说额度用完但没说几点恢复：一小时后再给它
 SIM_LIMIT_S = 600         # 测试用的「模拟额度用完」：10 分钟后恢复
 NO_REPLY_S = 1800         # 有活在等、Muse 半小时没来：页面提示「Muse 没响应」
@@ -313,7 +315,8 @@ GUIDE = ('Each job is one short video clip. Generate it ONCE with Muse Video 2 f
          'in aspect_ratio, 720p. Do not add text, captions, logos or music. '
          'If you already generated the video for this job id earlier, do NOT generate it again: just hand back the file you have. '
          'Report progress with POST {"op":"progress","id":...,"stage":"generating"|"generated"|"upload_start"|"upload_done"|"upload_failed","way":...} '
-         '(at least every 30 minutes while working, otherwise the job is put back in the queue after 2 hours). '
+         '(send "started" or "generating" right after you take a job: a job with no report within 10 minutes goes back to the queue; '
+         'then report at least every 30 minutes while working). '
          'Hand the MP4 back by the ways listed in hand_back. The ways are: '
          'put = HTTP PUT the raw bytes to upload_url (Content-Type: video/mp4); '
          'parts = split the file into pieces of at most 3 MB and POST each piece as raw bytes (Content-Type: application/octet-stream) to '
@@ -350,15 +353,31 @@ def _payload(db, r2, r, now):
             'more_waiting': int(left[0]['n']) if left else 0, 'instructions': GUIDE}
 
 
+def _started(r):
+    """这次取走以后，Muse 报过进度或交过东西没有。"""
+    t0 = float(r.get('claimed') or 0)
+    return any(e['t'] >= t0 - .01 and e['what'] in STAGES + ('part_first', 'delivered') for e in _j(r.get('events'), []))
+
+
+def requeue_stalled(db, now=None):
+    """取走却没动静的放回队里（同一任务号），返回放回的任务号。Muse 来取活时、Mac 每 15 秒巡查时都会跑。"""
+    now = now or time.time(); out = []
+    rows, _ = db.q(f"SELECT id, claimed, beat, events FROM {TABLE} WHERE status='working' AND COALESCE(beat, claimed) < ?", [now - STALL_S])
+    for r in rows:
+        quick = sum(e['what'] == 'requeued' and e.get('stall') is True for e in _j(r.get('events'), []))
+        stall = not _started(r) and quick < STALL_MAX
+        old = now - (STALL_S if stall else RECLAIM_S)
+        _, n = db.q(f"UPDATE {TABLE} SET status='waiting', updated=? WHERE id=? AND status='working' AND COALESCE(beat, claimed) < ?", [now, r['id'], old])
+        if n == 1:
+            log(db, r['id'], 'requeued', at=now, why='取走 10 分钟没开始' if stall else '2 小时没有心跳', stall=stall); out.append(r['id'])
+    return out
+
+
 def next_job(db, r2, now=None):
-    """取一条活。正在做的不会再给（不会重复生成）；2 小时没动静的同一任务号放回队里；测试任务可模拟一次额度用完。"""
+    """取一条活。正在做的不会再给（不会重复生成）；没动静的同一任务号放回队里（见 requeue_stalled）；测试任务可模拟一次额度用完。"""
     ensure(db); now = now or time.time()
     _seen(db, now)
-    stale, _ = db.q(f"SELECT id FROM {TABLE} WHERE status='working' AND COALESCE(beat, claimed) < ?", [now - RECLAIM_S])
-    for x in stale:
-        _, n = db.q(f"UPDATE {TABLE} SET status='waiting', updated=? WHERE id=? AND status='working' AND COALESCE(beat, claimed) < ?", [now, x['id'], now - RECLAIM_S])
-        if n == 1:
-            log(db, x['id'], 'requeued', at=now, why='2 小时没有心跳')
+    requeue_stalled(db, now)
     for _ in range(10):
         rows, _ = db.q(f"SELECT id FROM {TABLE} WHERE status='waiting' AND (not_before IS NULL OR not_before <= ?) ORDER BY created LIMIT 1", [now])
         if not rows:
@@ -411,6 +430,8 @@ def progress(db, req, now=None):
     r = _row(db, rid)
     if not r:
         raise LookupError('job not found')
+    if r['status'] == 'waiting' and r.get('claimed') and not r.get('not_before'):   # 刚被放回队里它却开始做了：还算它的，别再给第二次
+        db.q(f"UPDATE {TABLE} SET status='working', updated=? WHERE id=? AND status='waiting'", [now, rid])
     _seen(db, now, rid)
     log(db, rid, stage, at=now, way=way, note=str(req.get('note') or '')[:200] or None)
     if stage == 'upload_failed' and way:
@@ -441,7 +462,7 @@ def finish(db, req, r2=None, now=None):
     if op == 'done':
         if r['status'] == 'done' and not r['flags'].get('ways'):
             return {'ok': True, 'id': rid, 'status': 'done', 'note': 'Already done. Nothing more to do for this job.'}   # 重复交回：不算错
-        if r['status'] not in ('working', 'done'):
+        if r['status'] not in ('working', 'done') and not (r['status'] == 'waiting' and r.get('claimed')):   # 放回队里以后才交来的也收
             raise LookupError('This job is not checked out to you. Call next first.')
         u = req.get('video_url'); parts = req.get('parts'); mac = req.get('saved_to_mac') is True
         way = req.get('way') or ('mac' if mac else 'parts' if parts is not None else 'link' if u else 'put')
@@ -467,7 +488,7 @@ def finish(db, req, r2=None, now=None):
             _maybe_done(db, rid, now)
             left = [w for w in r['flags']['ways'] if w not in dl]
             return {'ok': True, 'id': rid, 'way': way, 'still_to_do': left, 'next': 'Hand back by the remaining ways.' if left else 'All ways done. Call next.'}
-        _, n = db.q(f"UPDATE {TABLE} SET status='done', updated=? WHERE id=? AND status='working'", [now, rid])
+        _, n = db.q(f"UPDATE {TABLE} SET status='done', updated=? WHERE id=? AND status IN ('working','waiting')", [now, rid])
         if n == 1:
             log(db, rid, 'done', at=now, ways=[way])
         return {'ok': True, 'id': rid, 'status': 'done', 'next': 'Call next for more work.'}
@@ -504,8 +525,8 @@ def put_part(db, r2, rid, n, data, now=None):
         raise ValueError('n must be between 1 and 200')
     if not data or len(data) > PART_MAX:
         raise ValueError('each piece must be 1 byte to 3 MB')
-    rows, _ = db.q(f"SELECT status FROM {TABLE} WHERE id=?", [rid])
-    if not rows or rows[0]['status'] not in ('working', 'done'):
+    rows, _ = db.q(f"SELECT status, claimed FROM {TABLE} WHERE id=?", [rid])
+    if not rows or not (rows[0]['status'] in ('working', 'done') or rows[0]['status'] == 'waiting' and rows[0]['claimed']):
         raise LookupError('This job is not checked out to you. Call next first.')
     put_key(r2, part_key(rid, n), data, 'application/octet-stream')
     _seen(db, now, rid)

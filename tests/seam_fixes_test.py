@@ -60,11 +60,11 @@ shots = [shot(['爸爸', '妈妈', '姐姐', '妹妹', '小黑'], '远景；镜�
          shot(['爸爸', '妹妹', '小黑'], '远景；镜头升高拉远', action='两拨人交错，妹妹朝爸爸比耶')]
 notes = notes_of(dict(shots=shots, cast=cast))
 check('最后一镜是远景，妈妈、姐姐不见了：提醒', any('第 5 镜' in x and '妈妈' in x and '姐姐' in x for x in notes), notes)
-check('近景、中景只拍一部分人：不提醒', not any('第 2 镜' in x or '第 3 镜' in x or '第 4 镜' in x for x in notes if '凭空消失' in x), notes)
+check('近景只拍一部分人：不提醒；中景要有交代', not any('第 3 镜' in x for x in notes if '凭空消失' in x) and any('第 2 镜' in x and '爸爸' in x for x in notes), notes)
 shots[4] = shot(['爸爸', '妹妹', '小黑'], '远景；镜头升高拉远', action='妈妈和姐姐先往右走远，爸爸和妹妹跟上')
-check('动作里交代了他们去哪：不提醒', not any('凭空消失' in x for x in notes_of(dict(shots=shots, cast=cast))))
+check('动作里交代了他们去哪：不提醒', not any('凭空消失' in x and '第 5 镜' in x for x in notes_of(dict(shots=shots, cast=cast))))
 shots[4] = shot(['爸爸', '妹妹', '小黑'], '远景', loc='S2')
-check('换了场景：不提醒', not any('凭空消失' in x for x in notes_of(dict(shots=shots, cast=cast))))
+check('换了场景：不提醒', not any('凭空消失' in x and '第 5 镜' in x for x in notes_of(dict(shots=shots, cast=cast))))
 
 # ---------- 5 复核：片头的片名不是台词字幕 ----------
 pl = Planner('b', 't', claude_key='personal', log=lambda *a: None); v = Path(tempfile.mkdtemp()) / 'v.mp4'; v.write_bytes(sample_mp4(5, False)); seen = []

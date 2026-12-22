@@ -37,7 +37,7 @@ def scout_pick(t, photos=()):
     if len(segs) < SCOUT_MIN_SEGS or any(s.get('task_id') for s in segs):
         return None
     total = sum(float(s['duration']) for s in segs) or 1
-    cands = [s for s in segs if s.get('first') != 'prev']
+    cands = [s for s in segs if s.get('first') != 'prev' and not s.get('chain')]   # 要等上一镜的段不能先拍
     if not cands:
         return None
     def risk(s):
@@ -459,7 +459,7 @@ def ensure_segs(task, n_img):
 
 class Pipeline:
     def __init__(self, *, base, token, submit, check, get, outdir, publish, log=print, check_s=15, sleep=time.sleep,
-                 make_music=None, cine=True, scout=None, scout_fix=None):
+                 make_music=None, cine=True, scout=None, scout_fix=None, chain=None):
         """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。
         scout(job_id, 任务, 段) -> 严重问题列表（空 = 没问题）：难的一段先拍完后由它让 AI 看一眼；None = 不先试。
         scout_fix(job_id, 任务, 段, 问题) -> 是否已按问题改好这一段的提示词（免费工具试拍有问题时自动重拍一次用）。"""
@@ -470,6 +470,7 @@ class Pipeline:
         self.cine = cine
         self.scout = scout
         self.scout_fix = scout_fix
+        self.chain = chain   # chain(job_id, 任务, 段, 上一镜的视频, images)：动画同场景的镜头，用上一镜真实的最后一帧重画这一镜的开头
 
     def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None):
         """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
@@ -478,6 +479,10 @@ class Pipeline:
         photos_info = photos or []   # 看图结果（带人头位置），裁照片时避开人
         for t in tasks:
             ensure_segs(t, n_img)
+            for s in t['segs']:   # 重启后接着做：重画过的开头还用重画的那张
+                c = s.get('chain_frame') or {}
+                if images and c.get('used') and Path(c.get('local') or '').is_file():
+                    images[s['first']] = Path(c['local']).read_bytes()
             t.setdefault('audio', audio)
             t['want_music'] = bool(music)   # 记在任务上：多单同时跑时共用一个 Pipeline，不能存在 self 上
             if t['status'] == 'scoring':   # 配乐途中重启：回到“等配乐”，重新生成一次
@@ -617,13 +622,22 @@ class Pipeline:
             return False   # 先拍最难的那段，看过再拍其余的
         if t.get('anime') and sum(x['status'] in ('running', 'submitting') for x in t['segs']) >= ANIME_PARALLEL:
             return False
+        if s.get('chain') and s['i'] and t['segs'][s['i'] - 1]['status'] not in ('done',) + SEG_BAD:
+            return False   # 等上一镜拍完，用它真实的结尾接（上一镜没拍成就用原来画好的分镜图）
         if s['first'] != 'prev':
             return True
         prev = t['segs'][s['i'] - 1]
         return prev['status'] == 'done' and prev.get('local') and Path(prev['local']).exists()
 
     def _submit(self, t, s, prompt, ratio_req, images, save, photos=()):
-        segs = t['segs']
+        segs = t['segs']; prev = segs[s['i'] - 1] if s.get('chain') and s['i'] else None
+        if prev and self.chain and images and not s.get('chain_frame') and prev['status'] == 'done' and not prev.get('still') and Path(prev.get('local') or '').is_file():
+            try:
+                self.chain(t, s, prev['local'], images)
+            except Exception as e:   # 接不上（连不上 Compass 等）：照旧用画好的分镜图，不挡着出片
+                s['chain_frame'] = dict(used=False, why=str(e)[:160])
+                self.log('用上一镜真实结尾接没做成，用原来的分镜图', s['i'] + 1, str(e)[:160])
+            save()
         fit = lambda k: framed(images[k], target_ratio(t, ratio_req), photos[k] if k < len(photos) else None)
         try:
             imgs = []

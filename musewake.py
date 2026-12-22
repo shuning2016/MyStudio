@@ -8,7 +8,8 @@ Shuning 2026-12-22 定：发给 Muse 的叫醒邮件可以自动发；其他任�
 什么时候发：
   - 有一段排好了、可以做（刚提交，或额度恢复了），而它从可以做起还没发过叫醒 → 发一封
   - Muse 半小时没响应 → 再发一封（同一段最多每 30 分钟一封）
-  - 总量保护：两封之间至少 2 分钟，每小时最多 6 封
+  - Muse 取走 10 分钟没开始 → 放回队里，马上再发一封
+  - 总量保护：两封之间至少 2 分钟，每小时最多 15 封（2026-12-22 从 6 封加上来：一镜接一镜做，每镜都要叫一次，6 封不够，干等过 31 分钟）
 """
 import smtplib, ssl, time
 from email.message import EmailMessage
@@ -16,7 +17,7 @@ from email.message import EmailMessage
 import _museapp as M
 
 GAP_S = 120
-PER_HOUR = 6
+PER_HOUR = 15
 RESEND_S = 1800
 
 
@@ -60,9 +61,10 @@ class Waker:
                 nb = float(r['not_before']) if r.get('not_before') else None
                 if nb and nb > now:
                     continue   # 还在等额度
-                since = max(float(r['created']), nb or 0)
+                back = max([e['t'] for e in ev if e['what'] == 'requeued'], default=0)   # 取走没做、放回来的
+                since = max(float(r['created']), nb or 0, back)
                 if last is None or last < since:
-                    return r['id'], '额度恢复了' if nb else '新任务'
+                    return r['id'], '取走没开始，重新排队' if back and since == back else '额度恢复了' if nb else '新任务'
                 if now - since >= M.NO_REPLY_S and (seen_at is None or seen_at < since) and now - last >= RESEND_S:
                     return r['id'], 'Muse 半小时没响应'
             else:
@@ -75,6 +77,8 @@ class Waker:
         if not self.on:
             return None
         now = now or time.time()
+        for rid in M.requeue_stalled(self.db, now):
+            self.log('Muse 取走后没动静，重新排队：', rid)
         self.sent = [t for t in self.sent if now - t < 3600]
         if (self.sent and now - self.sent[-1] < GAP_S) or len(self.sent) >= PER_HOUR:
             return None

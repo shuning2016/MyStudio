@@ -89,9 +89,10 @@ A(me, op='redraw', id=jid, items=[dict(end=1, text='阿花叼着彩钻回头看'
 check('用户改了结束文字：按动作判断谁还在，不再死扣名单', 'end_who' not in p['storyboard']['shots'][1] and '已经走出画面、出门的人不在是对的' in ai.checks[-1] and 'walked out of view' in text_of(ai.refs[-1]))
 
 A(me, op='pick', id=jid, end=1, k=0)
+whole = lambda: [x for x in ai.directs if 'Shot 0:' in x]   # 整部片一起写的那次（不含接上一镜时单独重写的）
 q = A(me, op='quote', id=jid, tool='muse'); p = read_job(me, jid)['params']; p['storyboard']['shots'][1]['end_who'] = ['阿花']
 db.q('UPDATE MyVideoJob SET params=? WHERE id=?', [json.dumps(p, ensure_ascii=False), jid])
-A(me, op='make', id=jid, tool='muse', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, jid); d = ai.directs[-1]   # 结束画面第 1 版还记着对不上的问题，确认后才继续
+A(me, op='make', id=jid, tool='muse', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, jid); d = whole()[-1]   # 结束画面第 1 版还记着对不上的问题，确认后才继续
 check('写动作提示词时：带道具定稿、说明谁已经离开', 'KEY PROP 彩钻' in d and 'have left the view and stay away: 小明. Still visible: 阿花' in d and j['status'] == 'done', str(j.get('error')))
 
 import segredo, inspect                           # noqa: E402
@@ -106,11 +107,11 @@ check('检查结束画面时带上开始画面，比对该动的人动没动', '
 check('每个模型的老毛病、第一帧就在动，都写进要求', all(x in ai.directs[-1] for x in ('already moving in the first frame', animator.HABITS['muse'])))
 
 OKP = 'SCENE\nA room.\nFIRST FRAME\nShe is in a walking pose.\nACTION\n' + 'The girl walks from the sofa to the door and leaves. ' * 5; ICE = OKP + 'She maintains her rightward walking pose.'
-ai.prompts = [ICE, OKP]; ai.conflict = '小明在首尾两张图里站在同一处'; v = len(ai.vets); d = len(ai.directs); sent = len(vid.full)
+ai.prompts = [ICE, OKP]; ai.conflict = '小明在首尾两张图里站在同一处'; v = len(ai.vets); d = len(whole()); sent = len(vid.full)
 q = A(me, op='quote', id=k, tool='kling'); A(me, op='make', id=k, tool='kling', expect=q['usd'], accept_problems=True); drain(w); j = read_job(me, k); t = j['tasks'][0]; s = t['segs'][1]
 check('花钱前核首尾图：矛盾的结束画面不交给模型，并告诉用户', j['status'] == 'done' and len(ai.vets) == v + 1 and s['last'] is None and s['end_dropped'] and '第 2 镜的结束画面和剧本对不上' in t['warn'] and [len(x['images']) for x in vid.full[sent:]] == [1, 1, 1], str(j.get('error')) + str(t.get('warn')))
-check('没用结束画面时，结束的样子改用文字交代', 'Shot 1 should end like this' in ai.directs[-1] and 'LAST FRAME of shot 1' not in ai.directs[-1])
-check('提示词把人写成定格：打回重写；首帧描述里可以写', len(ai.directs) == d + 2 and 'freezes a person in mid-step' in ai.directs[-1] and s['prompt_en'] == OKP.strip())
+check('没用结束画面时，结束的样子改用文字交代', 'Shot 1 should end like this' in whole()[-1] and 'LAST FRAME of shot 1' not in whole()[-1])
+check('提示词把人写成定格：打回重写；首帧描述里可以写', len(whole()) == d + 2 and 'freezes a person in mid-step' in whole()[-1] and t['segs'][0]['prompt_en'] == OKP.strip())
 for c, name, imgs in (('', '首尾图没矛盾：照常交给模型', 2), (None, '核对没做成：照旧用，不耽误', 2)):
     ai.conflict = c; k2 = A(me, op='reopen', id=k)['id']; sent = len(vid.full); q = A(me, op='quote', id=k2, tool='kling'); A(me, op='make', id=k2, tool='kling', expect=q['usd'], accept_problems=True); drain(w)
     s = read_job(me, k2)['tasks'][0]['segs'][1]; check(name, sorted(len(x['images']) for x in vid.full[sent:]) == [1, 1, imgs] and bool(s.get('end_ok')) == (c == ''), str(s.get('end_dropped')))

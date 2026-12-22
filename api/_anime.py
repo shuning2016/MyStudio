@@ -223,10 +223,41 @@ def to_draw(sb):
     return sum(1 for x in sb['locs'] if not x.get('asset')) + len(sb.get('items') or [])
 
 
+def _size(s):
+    return next((z for z in SIZES if z in s['cam'] + s['frame'][:12]), None)
+
+
+LEFT = r'[^，。；]{0,14}(走出|离开|走远|跑出|出画|跑开|走开|退出|走掉|牵走|带走)'
+
+
+def missing_people(sb):
+    """换镜时凭空不见的人：[(第几镜, [名字])]。全景、远景：这个场景里出过场的都要有交代；中景：上一镜还在的（含配角）要有交代。
+    算有交代：这一镜拍到了，或 frame / action 提到了他，或前面写了他离开。近景、特写只拍一部分人，不算。"""
+    out, seen, shots = [], [], sb['shots']; key = lambda w, ex: w[-2:] if ex else w   # 配角写的是一句外貌，按最后两个字（柴犬、路人）认
+    for i, s in enumerate(shots):
+        prev = shots[i - 1] if i else None
+        if not prev or s['loc'] != prev['loc'] or s.get('fade'):
+            seen = []; prev = None
+        size = _size(s); text = s['frame'] + s['action']; pool = []
+        if prev and size in ('全景', '远景'):
+            pool = list(seen)
+        elif prev and size == '中景':
+            stay = prev['end_who'] if isinstance(prev.get('end_who'), list) else prev['who']
+            pool = [x for x in [(w, False) for w in stay] + [(w, True) for w in prev.get('extras') or []] if x in seen]   # 上一镜里写了离开的已经不在 seen
+        here = set(s['who']) | set(s.get('extras') or [])
+        gone = [key(w, ex) for w, ex in pool if w not in here and key(w, ex) not in text]
+        if gone:
+            out.append((i, list(dict.fromkeys(gone))))
+        seen += [x for x in [(w, False) for w in s['who']] + [(w, True) for w in s.get('extras') or []] if x not in seen]
+        left = lambda w, ex: re.search(re.escape(key(w, ex)) + LEFT, s['action'])
+        seen = [x for x in seen if not left(*x)]
+    return out
+
+
 def notes_of(sb):
     """分镜自查（不花钱）：专业分镜师会挑出来的毛病，只提醒，不拦。"""
     out = []; shots = sb['shots']
-    size = lambda s: next((z for z in SIZES if z in s['cam'] + s['frame'][:12]), None)
+    size = _size
     for i, (a, b) in enumerate(zip(shots, shots[1:])):
         if size(a) and size(a) == size(b) and a['loc'] == b['loc'] and a['who'] == b['who']:
             out.append(f'第 {i + 1}、{i + 2} 镜景别一样（{size(a)}）、人也一样，切过去会像跳了一下')
@@ -237,15 +268,8 @@ def notes_of(sb):
         who, text = _speech(s['line'])
         if text and who in {c['name'] for c in sb['cast']} and who not in s['who']:
             out.append(f'第 {i + 1} 镜说话的{who}不在画面里，会变成画外音')
-    # 同一个场景里拍到全场的镜头（全景、远景），前面在这个场景出过场的人却不在：观众会以为人凭空消失（2026-12-22 西花那部最后一镜）
-    seen = []
-    for i, s in enumerate(shots):
-        if i and (s['loc'] != shots[i - 1]['loc'] or s.get('fade')):
-            seen = []
-        gone = [w for w in seen if w not in s['who']]
-        if gone and size(s) in ('全景', '远景') and not any(w in s['action'] + s['frame'] for w in gone):
-            out.append(f'第 {i + 1} 镜是{size(s)}，前面在场的{"、".join(gone)}不在画面里，会像凭空消失；把人写进来，或者交代他们去了哪')
-        seen += [w for w in s['who'] if w not in seen]
+    for i, w in missing_people(sb):
+        out.append(f'第 {i + 1} 镜是{_size(shots[i])}，前面在场的{"、".join(w)}没有交代，会像凭空消失；把人写进来，或者写一句他们去了哪')
     if len(shots) >= 5 and sum(s['sec'] for s in shots) / len(shots) > 7:
         out.append('平均每镜超过 7 秒，节奏会偏慢')
     if sb.get('plot_unchecked'):
@@ -428,6 +452,11 @@ def chosen(f):
 
 
 # ---------------- 报价和建任务 ----------------
+def chained(shots, i):
+    """这一镜要不要用上一镜视频真实的最后一帧接：同一个场景、不是黑场进来的。"""
+    return i > 0 and shots[i]['loc'] == shots[i - 1]['loc'] and not shots[i].get('fade')
+
+
 def video_plan(params, req):
     tool = req.get('tool')
     if tool not in TOOLS:
@@ -443,14 +472,15 @@ def video_plan(params, req):
     music = MUSIC_USD if sound == 'music' else 0
     voice = req.get('voice', True) is not False
     talk = sum(len(speakers(params['storyboard'], s)) for s in shots if spoken(s['line'])) * VOICE_USD if voice else 0
-    usd = round(video + DIRECT_USD * (.25 + .75 * min(1, len(shots) / 13)) + music + talk + review_usd(total), 2)
-    return dict(tool=tool, name=cap['name'], resolution=res, secs=secs, duration=total, sound=sound, voice=voice, ends=len(ends_of(params)) if locks_end(tool) else 0, video_usd=round(video, 2), usd=usd)
+    chain = sum(chained(shots, i) for i in range(len(shots)))   # 每个同场景接缝多画、多检查一张
+    usd = round(video + chain * (IMG_USD + CHECK_USD) + DIRECT_USD * (.25 + .75 * min(1, len(shots) / 13)) + music + talk + review_usd(total), 2)
+    return dict(tool=tool, name=cap['name'], resolution=res, secs=secs, duration=total, sound=sound, voice=voice, ends=len(ends_of(params)) if locks_end(tool) else 0, chain=chain, video_usd=round(video, 2), usd=usd)
 
 
 def _tasks(params, q, subs, title=False, twos=False):
     shots = params['storyboard']['shots']; n = len(shots)
     last = {i: n + k for k, (i, _) in enumerate(ends_of(params))} if locks_end(q['tool']) else {}   # 只收首帧的模型（Muse）不给结束画面
-    segs = [dict(i=i, first=i, last=last.get(i), duration=d, key=f'{i}-{last.get(i)}', status='queued', beat=s['action'] + (f'（{s["line"]}）' if s['line'] else ''))
+    segs = [dict(i=i, first=i, last=last.get(i), duration=d, key=f'{i}-{last.get(i)}', status='queued', beat=s['action'] + (f'（{s["line"]}）' if s['line'] else ''), **({'chain': True} if chained(shots, i) else {}))
             for i, (s, d) in enumerate(zip(shots, q['secs']))]
     return [dict(tool=q['tool'], name=q['name'], n=1, resolution=q['resolution'], duration=q['duration'], ratio=params['ratio'], ratio_req=params['ratio'], audio=False,
                  scope=False, anime=True, subs=[s['line'] for s in shots] if subs else [],
