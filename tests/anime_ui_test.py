@@ -103,6 +103,29 @@ try:
     f = tmp / 'out' / 'v.mp4'; f.parent.mkdir(exist_ok=True); f.write_bytes(sample_mp4(2))
     t[0].update(status='done', video='/nope.mp4', actual_duration=9, review=dict(summary='整体流畅')); mac('done', tasks=t)
     check('成片、AI 检查、三个去处', cdp.wait(ws, "!!document.querySelector('#c4 video')&&$('c4').textContent.includes('整体流畅')&&!!document.querySelector('#c4 [data-back]')", 15)); check('375px 成片页不溢出', not wide(ws)); shot(ws, '7')
+    # 质检闭环（2026-12-22）：待处理 → 问题清单、每镜报价、勾选后按问题重做；试拍停下 → 等你决定
+    import copy
+    keep = copy.deepcopy(t); bad = copy.deepcopy(t)
+    bad[0].update(qc='needs_fix', qc_note='第 1 段：脸<b>变了', review=dict(verdict='redo', summary='有硬伤', model='claude-opus-5-5', issues=[
+        dict(seg=1, t=1.5, frames=[1.5], severity='high', type='人物', desc='脸<b>变了', fix='保持脸型'), dict(seg=2, t=6, frames=[6], severity='low', type='画风', desc='稍暗', fix='亮一点')]))
+    for s_ in bad[0]['segs']: s_['status'] = 'done'
+    mac('needs_fix', tasks=bad); cdp.ev(ws, 'watch(J.id);1')
+    check('待处理：写明状态、结论标签、每条的镜、时间、描述、建议；严重的默认勾上', cdp.wait(ws, "$('c4').textContent.includes('AI 检查发现问题，待处理')", 15) and cdp.ev(ws, "document.querySelectorAll('.iss li').length===2&&document.querySelectorAll('[data-aiss]:checked').length===1&&$('c4').textContent.includes('第 1 镜 · 1.5 秒')&&$('c4').textContent.includes('建议：保持脸型')&&!document.querySelector('.iss b b')&&!$('steps').children[3].classList.contains('ok')"))
+    check('每镜重做报价', cdp.wait(ws, "/第 1 镜约 \\$/.test($('aq').textContent)&&!$('aq').textContent.includes('第 2 镜')", 10), cdp.ev(ws, "$('aq').textContent")); check('375px 待处理不溢出', not wide(ws))
+    cdp.ev(ws, "document.querySelector('.iss').scrollIntoView();1"); shot(ws, '7b')
+    cdp.ev(ws, "document.querySelectorAll('[data-aiss]')[1].click();1"); check('多勾一条，报价跟着多一镜', cdp.wait(ws, "$('aq').textContent.includes('第 2 镜约')", 10))
+    cdp.ev(ws, "document.querySelectorAll('[data-aiss]')[1].click();document.querySelector('[data-afix]').click();1"); cdp.wait(ws, "$('cf').open", 10)
+    check('按问题重做前确认价格', '重做第 1 镜' in cdp.ev(ws, "$('cfP').textContent") and '$' in cdp.ev(ws, "$('cfP').textContent"), cdp.ev(ws, "$('cfP').textContent"))
+    cdp.ev(ws, "$('cfY').click();1"); check('按问题重做排队，带着勾选的问题', cdp.wait(ws, "J.status==='redo_queued'", 10) and [len(x.get('takes') or []) for x in cdp.ev(ws, 'J.tasks[0].segs')] == [2, 1] and cdp.ev(ws, "J.tasks[0].segs[0].takes[1].issues[0].desc") == '脸<b>变了', cdp.ev(ws, "[J.status,window.LAST,$('cf').open,busy].join('|')"))
+    held = copy.deepcopy(t); held[0].update(status='held', video=None, review=None, scout=dict(seg=0, state='ask', retried=True, issues=['人物：脸变了'])); held[0]['segs'][0]['status'] = 'done'; held[0]['segs'][1]['status'] = 'held'
+    mac('held', tasks=held); cdp.ev(ws, 'watch(J.id);1')
+    check('试拍有问题：等你决定，说明已自动重拍过', cdp.wait(ws, "$('c4').textContent.includes('等你决定')&&$('c4').textContent.includes('自动重拍过一次')&&document.querySelectorAll('[data-scout]').length===2", 15)); check('375px 等你决定不溢出', not wide(ws)); shot(ws, '7c')
+    cdp.ev(ws, "document.querySelector('[data-scout=\"1\"]').click();1"); check('照样拍完：剩下的重新排队', cdp.wait(ws, "J.status==='queued'&&J.tasks[0].segs[1].status==='queued'", 10))
+    mac('needs_fix', tasks=bad); jid_ = cdp.ev(ws, 'J.id'); ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/simple.html#job={jid_}')
+    check('照片视频页：待处理标签、每段报价按钮，留在这页', cdp.wait(ws, "location.pathname.includes('simple')&&/约 \\$/.test(document.querySelector('[data-qcfix]')?.textContent||'')", 15) and cdp.ev(ws, "$('results').textContent.includes('AI 检查发现问题，待处理')&&[...$('results').querySelectorAll('.pill')].some(x=>x.textContent==='待处理')")); check('375px 照片视频页待处理不溢出', not wide(ws)); shot(ws, '7d')
+    cdp.ev(ws, "document.querySelector('[data-qcfix]').click();1"); check('点开重做框，问题已勾好', cdp.wait(ws, "$('rdDlg').open&&$('rdBody').querySelectorAll('[data-k]:checked').length===1", 10))
+    mac('done', tasks=keep); ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/anime.html#job={jid_}'); cdp.wait(ws, "location.pathname.includes('anime')&&typeof J!=='undefined'&&J?.status==='done'&&!!document.querySelector('#c4 [data-back]')", 15)
+    cdp.ev(ws, "window.confirm=()=>true;1")
     old = cdp.ev(ws, 'J.id'); cdp.ev(ws, "document.querySelector('#c4 [data-back]').click();1")
     check('换模型再做：复制一份回到画面', cdp.wait(ws, f"J.id!=='{old}'&&J.status==='drawn'&&!$('c3').hidden&&$('c4').hidden", 10))
     cdp.ev(ws, "document.querySelector('[data-new]').click();1"); check('开始新动画，旧的在列表里', cdp.wait(ws, "!$('c1').hidden&&document.querySelectorAll('[data-j]').length===2", 10), cdp.ev(ws, "$('hist').innerText"))
