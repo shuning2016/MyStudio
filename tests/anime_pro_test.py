@@ -100,11 +100,33 @@ check('动作提示词里写了说话的时间段（按分镜的 line_at，不�
 import worker as W
 class G:
     def __init__(self, code): self.status_code = code
-W.requests.get = lambda *a, **k: G(403); w.watch_health = True; w.health_at = 0; w.planner.ping = lambda: ''
-check('心跳里报：连不上公司网络', w.health() == {'net': False, 'ai': ''})
-W.requests.get = lambda *a, **k: G(200); w.health_at = 0; w.planner.blocked = '个人 Anthropic 账号到了每月用量上限'
-check('心跳里报：账号到上限', w.health()['ai'].startswith('个人') and w.health()['net'] is True)
-w.watch_health = False
+calls = []
+def fake_get(*a, **k):
+    calls.append(a[0]); return G(CODE[0])
+CODE = [403]; W.requests.get = fake_get; w.watch_health = True; w.health_at = 0; w.planner.ping = lambda: ''
+check('心跳不再定时查 Compass、不猜 VPN（Shuning 12-22 定）', w.health() == {'ai': ''} and not calls, str(calls))
+w.health_at = 0; w.planner.blocked = '个人 Anthropic 账号到了每月用量上限'
+check('心跳里报：账号到上限', w.health()['ai'].startswith('个人'))
+w.watch_health = False; w.planner.blocked = ''
+
+# 真要用 Compass 的那一步开始前查（只读 GET，不花钱）；连不上就写在任务上，不提交、不扣费
+w.check_compass = True
+j2 = T.A(me, op='new', story='y', duration=15); T.drain(w); n0 = ai.img_calls; calls.clear()
+T.A(me, op='draw', id=j2['id']); T.drain(w); j2 = read_job(me, j2['id'])
+check('画图前连不上 Compass：一张没画、回到分镜这一步并说清楚', j2['status'] == 'planned' and '连不上 Compass' in (j2['error'] or '') and '没有扣费' in j2['error'] and ai.img_calls == n0 and len(calls) == 1, f"{j2['status']} {j2.get('error')} {ai.img_calls - n0}")
+check('提示里不提 VPN', 'VPN' not in j2['error'])
+CODE[0] = 200; T.A(me, op='draw', id=j2['id']); T.drain(w); j2 = read_job(me, j2['id'])
+check('连上后重画：照常画完', j2['status'] == 'drawn' and ai.img_calls > n0 and all(f['status'] == 'done' for f in j2['params']['frames']), str(j2.get('error')))
+CODE[0] = 403; nv = len(vid.full)
+T.A(me, op='make', id=j2['id'], tool='kling', resolution='1080p'); T.drain(w); j2 = read_job(me, j2['id'])
+check('生成前连不上 Compass：退回排队、没提交、页面写明在等什么', j2['status'] == 'queued' and len(vid.full) == nv and '还没提交' in (j2['error'] or ''), f"{j2['status']} {j2.get('error')} {len(vid.full) - nv}")
+T.drain(w); check('2 分钟内不反复查', read_job(me, j2['id'])['status'] == 'queued' and not w.active)
+CODE[0] = 200; w.wait_compass[j2['id']] = 0; T.drain(w); j2 = read_job(me, j2['id'])
+check('连上后自动接着生成，提示去掉', j2['status'] in ('done', 'needs_fix') and len(vid.full) > nv and not (j2.get('error') or '').startswith('连不上'), f"{j2['status']} {j2.get('error')}")
+check('Muse 我的账号、不配乐的照片视频不需要 Compass', not w.needs_compass({'params': {'sound': 'native'}, 'tasks': [{'tool': 'museapp'}]}, 'gen')
+      and w.needs_compass({'params': {'mode': 'anime'}, 'tasks': [{'tool': 'museapp'}]}, 'gen') and w.needs_compass({'params': {}, 'tasks': [{'tool': 'kling'}]}, 'gen')
+      and not w.needs_compass({'params': {}, 'tasks': []}, 'plan'))
+w.check_compass = False
 
 # 手机用的存储被停用（2026-12-19 真实发生：Vercel Blob store_suspended）：图照样画完、留在 Mac 上，提示说清楚
 class Dead(Exception):
@@ -126,7 +148,7 @@ w.watch_health = False; blob.put = real_put; w.blob_err = ''
 d = LocalDB(':memory:')
 check('程序没开', '没有在运行' in worker_note(d))
 d.q("INSERT INTO MyVideoWorker (id, heartbeat, info) VALUES ('mac', ?, ?)", [time.time(), json.dumps({'net': True, 'ai': ''})]); check('一切正常没有提示', worker_note(d) == '')
-d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': False, 'ai': ''})]); check('没连公司网络', '公司网络' in worker_note(d))
+d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': False, 'ai': ''})]); check('老心跳里的 net=False 也不再出「VPN 可能断了」', worker_note(d) == '')
 d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': True, 'ai': '个人 Anthropic 账号到了每月用量上限'})]); check('AI 账号到上限：说清楚，不说成网络问题', '用量上限' in worker_note(d) and '网络' not in worker_note(d))
 d.q("UPDATE MyVideoWorker SET info=?", [json.dumps({'net': True, 'ai': '', 'blob': '手机用的存储（Vercel Blob）被停用了，多半是超了免费额度'})]); check('存储停用：提示说手机暂时看不到、要去 Vercel 处理', 'Vercel' in worker_note(d) and '手机暂时看不到' in worker_note(d))
 print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)

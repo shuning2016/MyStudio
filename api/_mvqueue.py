@@ -139,9 +139,7 @@ def _mac_note(db):
         return f'{d["blob"]}。视频和分镜图照样能做，都留在家里的 Mac 上，但手机暂时看不到。'
     if d.get('ai'):
         return f'AI 写分镜暂时用不了：{d["ai"]}。现在提交会失败，先别提交。'
-    if d.get('net') is False:
-        return 'Mac 在线，但连不上公司网络（VPN 可能断了）。可以先写分镜，生成视频要等网络恢复。'
-    return ''
+    return ''   # 能不能连 Compass 不在顶部猜（Shuning 12-22 定）：真要用的那一步开始前查，连不上就写在那个任务上
 
 
 # ---------------- Cloudflare R2（S3 接口，requests 手工签名，不加依赖） ----------------

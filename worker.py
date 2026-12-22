@@ -18,7 +18,7 @@ from pipeline import Pipeline, blob_publisher, TASK_FINAL  # noqa: E402
 import _lessons  # noqa: E402
 import _qc  # noqa: E402
 from planner import Planner, PlanError  # noqa: E402
-from _core import confirm_plan  # noqa: E402
+from _core import confirm_plan, TOOLS, sound_of  # noqa: E402
 import _redo  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
@@ -57,7 +57,9 @@ class Worker:
         self.scout_ctx = {}   # 任务号 → 正在生成的任务（试拍检查要用想法、分镜、照片）
         self.blob_err = ''
         self.lessons = None   # 经验库所在的库（server.py 设置；None = 不记不用）
-        self.watch_health = False; self.health_at = 0; self.state = {}; self.pinged = False   # loop() 里才开：测试不联网
+        self.watch_health = False; self.health_at = 0; self.pinged = False   # loop() 里才开：测试不联网
+        self.check_compass = False   # 同上：要用 Compass 的那一步开始前查一次能不能连上
+        self.wait_compass = {}   # 因为连不上 Compass 退回排队的生成任务 → 退回的时间；隔 2 分钟再试
         from animator import Anime
         self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
 
@@ -115,19 +117,38 @@ class Worker:
                    job['updated'], job.get('error'), job['id']])
 
     def health(self, every=300):
-        """手机页面要说清楚是哪里的问题：ai=个人 Claude 账号不能用的原因；net=False 表示连不上公司网络（Compass）。每 5 分钟看一次，都不花钱。"""
+        """手机页面要说清楚是哪里的问题：ai=个人 Claude 账号不能用的原因。每 5 分钟看一次，不花钱。
+        能不能连 Compass 不在这里定时查（Shuning 12-22 定：不猜 VPN，真要用 Compass 的那一步开始前再查，见 compass_reach）。"""
         if not self.watch_health:
             return {}
         if time.time() - self.health_at > every:
             self.health_at = time.time()
-            try:
-                r = requests.get(self.base + '/models', headers={'Authorization': 'Bearer ' + self.token}, timeout=15); net = r.status_code != 403
-            except requests.RequestException:
-                net = False
-            self.state = dict(net=net)
             if self.planner.blocked or not self.pinged:
                 self.planner.ping(); self.pinged = True
-        return dict(self.state, ai=self.planner.blocked, **({'blob': self.blob_err} if self.blob_err else {}))
+        return dict(ai=self.planner.blocked, **({'blob': self.blob_err} if self.blob_err else {}))
+
+    def compass_reach(self):
+        """开始一步要用 Compass 的活之前查一次能不能连上（只读、不花钱）。连得上返回 ''，否则返回给人看的原因。"""
+        if not self.base:
+            return 'Compass 没有配置'
+        try:
+            r = requests.get(self.base + '/models', headers={'Authorization': 'Bearer ' + self.token}, timeout=15)
+        except requests.RequestException as e:
+            return f'连不上 Compass（{type(e).__name__}）'
+        if r.status_code == 403:
+            return '连不上 Compass：公司 AI 网关拒绝了这台 Mac 现在的网络（返回 403），换到能用 Compass 的网络后再点重试'
+        return ''
+
+    def needs_compass(self, job, kind):
+        """这一步要不要用 Compass：画分镜图一定要；生成/重做时，用了要付费的视频工具、动画配音或 AI 配乐才要（Muse 我的账号不走 Compass）。"""
+        if kind == 'draw':
+            return True
+        if kind not in ('gen', 'redo'):
+            return False
+        p = job.get('params') or {}
+        tools = {t.get('tool') for t in job.get('tasks') or []}
+        return (any(not TOOLS.get(t, {}).get('account') for t in tools if t) or p.get('mode') == 'anime'
+                or (sound_of(p) == 'music' and not p.get('music_asset')))
 
     def heartbeat(self, force=False):
         if force or time.time() - self.last_beat > 30:
@@ -154,6 +175,8 @@ class Worker:
         for st, new, kind in (('plan_queued', 'planning', 'plan'), ('draw_queued', 'drawing', 'draw'), ('queued', 'claimed', 'gen'), ('redo_queued', 'redoing', 'redo')):
             rows, _ = self.db.q(f"SELECT id FROM MyVideoJob WHERE status='{st}' ORDER BY created LIMIT 3", [])
             for r in rows:
+                if time.time() - self.wait_compass.get(r['id'], 0) < 120:
+                    continue
                 _, n = self.db.q(f"UPDATE MyVideoJob SET status='{new}', updated=? WHERE id=? AND status='{st}'", [time.time(), r['id']])
                 if n == 1:
                     self.log({'plan': '取到分镜任务', 'draw': '取到画图任务', 'gen': '取到生成任务', 'redo': '取到重做任务'}[kind], r['id'])
@@ -240,7 +263,7 @@ class Worker:
 
     def run_job(self, jid, kind='gen'):
         """意外出错重试 3 次；仍不行就写明失败，绝不让手机一直转圈。"""
-        job = None
+        job = None; blocked = False
         try:
             for i in range(3):
                 try:
@@ -248,6 +271,17 @@ class Worker:
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
                     if job['status'] == 'redoing':   # 出片后的自动重做途中出错：接着按重做处理，成片不能因此变成失败
                         kind = 'redo'
+                    fresh = kind != 'gen' or job['status'] == 'claimed'   # 重启后接着做的（running）可能已经提交过，不在这里拦
+                    if i == 0 and fresh and self.check_compass and self.needs_compass(job, kind) and (why := self.compass_reach()):
+                        self.log('连不上 Compass，这一步先不做', jid, kind)
+                        if kind == 'gen':   # 还没提交任何东西：回到排队，网络恢复后自动接着做；页面上写明在等什么
+                            self.wait_compass[jid] = time.time()
+                            self._write("UPDATE MyVideoJob SET status='queued', error=?, updated=? WHERE id=?", [why + '（还没提交，没有扣费；连上后自动开始）', time.time(), jid])
+                            return
+                        err = why + '（这一步没提交，没有扣费）'; blocked = True
+                        break
+                    if (job.get('error') or '').startswith('连不上 Compass'):   # 之前因为连不上退回排队，现在连上了：去掉那句提示
+                        job['error'] = None; self.wait_compass.pop(jid, None)
                     if kind == 'redo':
                         self.redo(job)
                     elif kind == 'draw':
@@ -268,7 +302,9 @@ class Worker:
                 for f in list(job['params'].get('frames') or []) + list((job['params'].get('plates') or {}).values()):
                     if f['status'] in ('todo', 'drawing'):
                         f.update(status='done' if f['v'] else 'failed', error=err)
-                job.update(status='drawn', error=err); self.save_all(job); return
+                drawn = [f for f in list(job['params'].get('frames') or []) + list((job['params'].get('plates') or {}).values()) if f.get('v')]
+                # 连不上 Compass、一张都没画：回到分镜这一步，连上后直接再点「画分镜图」
+                job.update(status='drawn' if drawn or not blocked else 'planned', error=err); self.save_all(job); return
             if kind == 'redo':   # 重做出错：原来的成片不能因此变成失败
                 if job is None:
                     self._write("UPDATE MyVideoJob SET status=CASE WHEN tasks LIKE '%\"qc\": \"needs_fix\"%' THEN 'needs_fix' ELSE 'done' END, error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
@@ -586,7 +622,7 @@ class Worker:
             self.save_all(job)
 
     def loop(self, stop=None):
-        self.watch_health = True
+        self.watch_health = True; self.check_compass = True
         while not (stop and stop.is_set()):   # 开机时可能还没网：一直试到连上，不能让线程退出
             try:
                 self.heartbeat(force=True); self.cleanup_cache(); self.resume()
