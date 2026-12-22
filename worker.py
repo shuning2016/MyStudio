@@ -422,7 +422,7 @@ class Worker:
             try:
                 t['review'] = self.planner.review(t['local'], job['prompt'], p.get('storyboard'), t['segs'], images, t.get('cut_times'))
                 if p.get('mode') != 'anime':
-                    self._learn(lambda db: _lessons.note_review(db, t['tool'], t['review']))
+                    self._learn(lambda db: _lessons.note_review(db, t['tool'], t['review'], job=job['id']))
             except Exception as e:
                 t['review'] = dict(error=str(e)[:200]); self.log('成片复核没做成', job['id'], str(e)[:160])
             t.pop('reviewing', None)
@@ -436,7 +436,7 @@ class Worker:
             return []
         p = job['params']
         r = self.planner.review(s['local'], job['prompt'], p.get('storyboard'), [dict(s, i=0)], images)
-        self._learn(lambda db: _lessons.note_review(db, t['tool'], r))
+        self._learn(lambda db: _lessons.note_scout(db, t['tool'], r, job=job_id, seg=next((k for k, x in enumerate(t['segs']) if x is s), None), mode=p.get('mode')))
         return [f'{x.get("type") or "问题"}：{x.get("desc")}' for x in r.get('issues') or []
                 if x.get('severity') == 'high' and x.get('type') not in ('接缝', '照片', '剧情')]
 
@@ -449,9 +449,9 @@ class Worker:
         except Exception as e:
             self.log('经验库没记上', type(e).__name__, str(e)[:120])
 
-    def hints(self, tool):
+    def hints(self, tool, mode=None):
         try:
-            return _lessons.hints(self.lessons, tool) if self.lessons is not None else ''
+            return _lessons.hints(self.lessons, tool, mode) if self.lessons is not None else ''
         except Exception:
             return ''
 

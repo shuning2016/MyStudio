@@ -274,7 +274,7 @@ tr:hover td{background:#fff}
 
 <!-- ================= 经验库：AI 复核和重做里学到的，自动用在以后的提示词里 ================= -->
 <section class="page" id="lessons"><div class="sheet">
-  <div class="note"><b>经验库是自动的：</b>每次 AI 复核、每次重做以后，系统记下「哪个模型常出什么问题、哪种改法修好了」。同一类问题出现 2 次以上，以后给这个模型写提示词时就会提前避开（每个模型最多提醒 3 条）。不花钱。觉得哪条不对，点「停用」就不再用它。</div>
+  <div class="note"><b>经验库是自动的：</b>每次 AI 复核、每次重做以后，系统记下「哪个模型常出什么问题、哪种改法修好了」。同一类问题在 2 部以上的片里出现过，以后给这个模型写提示词时就会提前避开（每个模型最多提醒 3 条；同一部片同一段只算一次；越久以前的越不算数，之后的片没再出现会慢慢退出）。提示词里只写类别和一句通用规则，不写具体例子。照片和动画分开记，动画暂不用。不花钱。觉得哪条不对，点「停用」就不再用它。</div>
   <div id="lessonsBox" style="margin-top:12px"><span class="muted">正在读取…</span></div>
 </div></section>
 
@@ -434,11 +434,11 @@ const LESC=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'
 async function lessons(req){
   const box=document.getElementById('lessonsBox');
   try{const r=await fetch('/api/lessons',req?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(req)}:{cache:'no-store'});const d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');
-    box.innerHTML=d.items.length?`<div class="tablewrap"><table><thead><tr><th>模型</th><th>问题类型</th><th>次数</th><th>例子</th><th>有效改法</th><th>状态</th></tr></thead><tbody>${d.items.map(x=>`<tr${x.off?' style="opacity:.55"':''}>
-      <td>${LESC(x.tool)}</td><td><b>${LESC(x.type)}</b></td><td>${x.n}${x.high?` <span class="muted">（严重 ${x.high}）</span>`:''}</td><td>${x.eg.map(LESC).join('<br>')||'—'}</td><td>${x.fix.map(LESC).join('<br>')||'—'}</td>
-      <td>${x.off?'已停用':x.used?'<span class="pill p-teal">在用</span>':`<span class="muted">再出现 ${d.min-x.n} 次才用</span>`}<br><button class="btn btn-sub" style="margin-top:4px;padding:4px 12px;font-size:12px" data-lt="${LESC(x.tool)}" data-ly="${LESC(x.type)}" data-off="${x.off?0:1}">${x.off?'恢复':'停用'}</button></td></tr>`).join('')}</tbody></table></div>`
+    box.innerHTML=d.items.length?`<div class="tablewrap"><table><thead><tr><th>模型</th><th>问题类型</th><th>片数</th><th>例子（只给你看）</th><th>改法</th><th>状态</th></tr></thead><tbody>${d.items.map(x=>`<tr${x.off?' style="opacity:.55"':''}>
+      <td>${LESC(x.tool)}<br><span class="muted">${x.mode==='anime'?'动画':'照片'}</span></td><td><b>${LESC(x.type)}</b><br><span class="muted" style="font-size:12px">${LESC(x.rule)}</span></td><td>${x.n}${x.high?` <span class="muted">（严重 ${x.high}）</span>`:''}${x.clean?`<br><span class="muted">之后 ${x.clean} 部没再出现</span>`:''}</td><td>${x.eg.map(LESC).join('<br>')||'—'}</td><td>${x.fix.map(f=>LESC(f.text)+(f.proven?' <span class="pill p-teal">有效</span>':' <span class="muted">（待验证）</span>')).join('<br>')||'—'}</td>
+      <td>${x.off?'已停用':x.used?'<span class="pill p-teal">在用</span>':x.mode==='anime'?'<span class="muted">动画暂不用</span>':x.n<d.min?`<span class="muted">再有 ${d.min-x.n} 部片出现才用</span>`:'<span class="muted">近期没再出现，暂不用</span>'}<br><button class="btn btn-sub" style="margin-top:4px;padding:4px 12px;font-size:12px" data-lm="${LESC(x.mode)}" data-lt="${LESC(x.tool)}" data-ly="${LESC(x.type)}" data-off="${x.off?0:1}">${x.off?'恢复':'停用'}</button></td></tr>`).join('')}</tbody></table></div>`
       :'<p class="muted">还没有经验。做过几条视频、AI 复核过以后，这里会自动出现。</p>';
-    box.querySelectorAll('[data-lt]').forEach(b=>b.onclick=()=>lessons({op:'toggle',tool:b.dataset.lt,type:b.dataset.ly,off:b.dataset.off==='1'}));
+    box.querySelectorAll('[data-lt]').forEach(b=>b.onclick=()=>lessons({op:'toggle',mode:b.dataset.lm,tool:b.dataset.lt,type:b.dataset.ly,off:b.dataset.off==='1'}));
   }catch(e){box.innerHTML=`<p class="muted">${LESC(e.message)}</p>`;}
 }
 function show(id){
