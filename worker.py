@@ -18,8 +18,9 @@ from pipeline import Pipeline, blob_publisher, TASK_FINAL  # noqa: E402
 import _lessons  # noqa: E402
 import _qc  # noqa: E402
 from planner import Planner, PlanError  # noqa: E402
-from _core import confirm_plan, TOOLS, sound_of  # noqa: E402
+from _core import confirm_plan, TOOLS  # noqa: E402
 import _redo  # noqa: E402
+import _stop  # noqa: E402
 
 FINAL = ('done', 'failed', 'unknown')
 SEG_KEEP_DAYS = 30
@@ -30,6 +31,10 @@ def http_bytes(u):
     r = requests.get(u, timeout=600)
     r.raise_for_status()   # 链接过期时返回的是错误页，不能当成视频存下来
     return r.content
+
+
+class Stopped(BaseException):
+    """用户点了停止（api/_stop.py 改了 stops）：这条线程马上退出。用 BaseException，免得被沿途的 except Exception 当成普通错误接着做。"""
 
 
 class Worker:
@@ -78,6 +83,8 @@ class Worker:
             f = Path(prompt[5:]); return f.read_bytes(), f.suffix[1:]
         if prompt.startswith('asset:'):   # 用素材库里的音乐，不花钱
             return self._lib().audio(prompt[6:])
+        if self.check_compass and (why := self.compass_reach()):
+            raise PlanError(why)
         return self.planner.music(prompt, seconds)
 
     def _lib(self):
@@ -106,15 +113,41 @@ class Worker:
     def save(self, job):
         job['updated'] = time.time()
         st = job['status']
-        self._write('UPDATE MyVideoJob SET status=?, tasks=?, updated=?, error=? WHERE id=?',
-                  [st, json.dumps(job['tasks'], ensure_ascii=False), job['updated'], job.get('error'), job['id']])
+        self._put(job, 'status=?, tasks=?, updated=?, error=?',
+                  [st, json.dumps(job['tasks'], ensure_ascii=False), job['updated'], job.get('error')])
+
+    def _put(self, job, sets, args):
+        """写进度。取到任务之后用户点过停止（stops 变了）就写不进去，抛 Stopped。"""
+        if job.get('stops') is None:
+            return self._write(f'UPDATE MyVideoJob SET {sets} WHERE id=?', args + [job['id']])
+        _, n = self._write(f'UPDATE MyVideoJob SET {sets} WHERE id=? AND COALESCE(stops,0)=?', args + [job['id'], job['stops']])
+        if n == 0:
+            raise Stopped(job['id'])
+
+    def alive(self, job):
+        """等视频的时候每一轮看一眼有没有被停止。查不到（断网）就当没停。"""
+        if job.get('stops') is None:
+            return
+        try:
+            rows, _ = self.db.q('SELECT stops FROM MyVideoJob WHERE id=?', [job['id']])
+        except Exception:
+            return
+        if rows and int(rows[0].get('stops') or 0) != job['stops']:
+            raise Stopped(job['id'])
+
+    def _stopped(self, job, jid):
+        self.log('用户点了停止，不再继续', jid); self.wait_compass.pop(jid, None)
+        if job:
+            ids = _stop.muse_ids(job.get('tasks') or [])
+            if ids and self.muse.db:
+                _stop.cancel_muse(self.muse.db, ids)
 
     def save_all(self, job):
         """分镜阶段：参数（含分镜）也要写回。"""
         job['updated'] = time.time()
-        self._write('UPDATE MyVideoJob SET status=?, params=?, tasks=?, updated=?, error=? WHERE id=?',
+        self._put(job, 'status=?, params=?, tasks=?, updated=?, error=?',
                   [job['status'], json.dumps(job['params'], ensure_ascii=False), json.dumps(job['tasks'], ensure_ascii=False),
-                   job['updated'], job.get('error'), job['id']])
+                   job['updated'], job.get('error')])
 
     def health(self, every=300):
         """手机页面要说清楚是哪里的问题：ai=个人 Claude 账号不能用的原因。每 5 分钟看一次，不花钱。
@@ -136,19 +169,25 @@ class Worker:
         except requests.RequestException as e:
             return f'连不上 Compass（{type(e).__name__}）'
         if r.status_code == 403:
-            return '连不上 Compass：公司 AI 网关拒绝了这台 Mac 现在的网络（返回 403），换到能用 Compass 的网络后再点重试'
+            return '连不上 Compass：公司 AI 网关拒绝了这台 Mac 现在的网络（返回 403），要换到能用 Compass 的网络'
         return ''
 
     def needs_compass(self, job, kind):
-        """这一步要不要用 Compass：画分镜图一定要；生成/重做时，用了要付费的视频工具、动画配音或 AI 配乐才要（Muse 我的账号不走 Compass）。"""
+        """这一步要不要用 Compass：画分镜图一定要；生成/重做时，还要提交付费视频工具、或动画（配音、接尾帧）才要。
+        Muse 我的账号不走 Compass。AI 配乐在视频拍完后才用，不为它拦住拍视频（2026-12-23：Muse 的视频因为配乐一直没开始）；
+        到时候还连不上就先给没配乐的版本，页面上可以点「补上配乐」。"""
         if kind == 'draw':
             return True
         if kind not in ('gen', 'redo'):
             return False
         p = job.get('params') or {}
-        tools = {t.get('tool') for t in job.get('tasks') or []}
-        return (any(not TOOLS.get(t, {}).get('account') for t in tools if t) or p.get('mode') == 'anime'
-                or (sound_of(p) == 'music' and not p.get('music_asset')))
+        ts = job.get('tasks') or []; paid = lambda x: bool(x) and not TOOLS.get(x, {}).get('account')
+        if p.get('mode') == 'anime':
+            return True
+        if kind == 'redo':
+            return any(t.get('music_add') or any(h['status'] in ('queued', 'running') for h in t.get('hd') or [])
+                       or any(paid(tk.get('tool') or t.get('tool')) for s in t.get('segs') or [] for tk in s.get('takes') or [] if tk['status'] in ('queued', 'submitting', 'running')) for t in ts)
+        return any(paid(t.get('tool')) for t in ts if t.get('status') not in TASK_FINAL and (not t.get('segs') or any(s['status'] != 'done' for s in t['segs'])))
 
     def heartbeat(self, force=False):
         if force or time.time() - self.last_beat > 30:
@@ -158,10 +197,10 @@ class Worker:
             self.last_beat = time.time()
 
     def load(self, jid):
-        rows, _ = self.db.q('SELECT id, created, updated, status, prompt, params, tasks, request_url, error FROM MyVideoJob WHERE id=?', [jid])
+        rows, _ = self.db.q('SELECT id, created, updated, status, prompt, params, tasks, request_url, error, stops FROM MyVideoJob WHERE id=?', [jid])
         r = rows[0]
         return {'id': r['id'], 'status': r['status'], 'prompt': r['prompt'], 'params': json.loads(r['params']),
-                'tasks': json.loads(r['tasks']), 'request_url': r.get('request_url'), 'error': r.get('error')}
+                'tasks': json.loads(r['tasks']), 'request_url': r.get('request_url'), 'error': r.get('error'), 'stops': int(r.get('stops') or 0)}
 
     # ---------- 主循环 ----------
     def resume(self):
@@ -173,10 +212,16 @@ class Worker:
     def tick(self):
         self.heartbeat()
         for st, new, kind in (('plan_queued', 'planning', 'plan'), ('draw_queued', 'drawing', 'draw'), ('queued', 'claimed', 'gen'), ('redo_queued', 'redoing', 'redo')):
-            rows, _ = self.db.q(f"SELECT id FROM MyVideoJob WHERE status='{st}' ORDER BY created LIMIT 3", [])
+            rows, _ = self.db.q(f"SELECT id, error FROM MyVideoJob WHERE status='{st}' ORDER BY created LIMIT 20", [])
+            took = 0
             for r in rows:
-                if time.time() - self.wait_compass.get(r['id'], 0) < 120:
+                if took >= 3:
+                    break
+                if r['id'] in self.active:   # 停止后马上又提交：等上一条线程退出再取，不然没人做
                     continue
+                if (r.get('error') or '').startswith('连不上 Compass') and time.time() - self.wait_compass.get(r['id'], 0) < 120:
+                    continue
+                took += 1
                 _, n = self.db.q(f"UPDATE MyVideoJob SET status='{new}', updated=? WHERE id=? AND status='{st}'", [time.time(), r['id']])
                 if n == 1:
                     self.log({'plan': '取到分镜任务', 'draw': '取到画图任务', 'gen': '取到生成任务', 'redo': '取到重做任务'}[kind], r['id'])
@@ -268,6 +313,8 @@ class Worker:
             for i in range(3):
                 try:
                     job = job or self.load(jid)
+                    if job['status'] not in ('claimed', 'running', 'planning', 'drawing', 'redoing'):   # 刚取到、还没读就被停止了
+                        return
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
                     if job['status'] == 'redoing':   # 出片后的自动重做途中出错：接着按重做处理，成片不能因此变成失败
                         kind = 'redo'
@@ -276,9 +323,9 @@ class Worker:
                         self.log('连不上 Compass，这一步先不做', jid, kind)
                         if kind == 'gen':   # 还没提交任何东西：回到排队，网络恢复后自动接着做；页面上写明在等什么
                             self.wait_compass[jid] = time.time()
-                            self._write("UPDATE MyVideoJob SET status='queued', error=?, updated=? WHERE id=?", [why + '（还没提交，没有扣费；连上后自动开始）', time.time(), jid])
+                            self._put(job, "status='queued', error=?, updated=?", [why + '（还没提交，没有扣费；连上后自动开始）', time.time()])
                             return
-                        err = why + '（这一步没提交，没有扣费）'; blocked = True
+                        err = why + '（这一步没提交，没有扣费；换好后再点一次）'; blocked = True
                         break
                     if (job.get('error') or '').startswith('连不上 Compass'):   # 之前因为连不上退回排队，现在连上了：去掉那句提示
                         job['error'] = None; self.wait_compass.pop(jid, None)
@@ -321,6 +368,8 @@ class Worker:
                     if (t.get('fix') or {}).get('status') in ('queued', 'writing'):
                         t['fix'].update(status='failed', error=err)
                     t['restitch'] = False
+                    if t.pop('music_add', None):
+                        t['redo_error'] = '配乐没补上：' + err
                     (t.get('auto_fix') or {}).update(state='stopped')
                 job.update(status=_qc.job_status(job['tasks']), error=None); self.save_all(job); return
             if job is None:
@@ -331,6 +380,8 @@ class Worker:
                     t.update(status='unknown', error=err)
             job.update(status='failed' if job['tasks'] else 'plan_failed', error=err)
             self.save_all(job)
+        except Stopped:
+            self._stopped(job, jid)
         except Exception:
             self.log('任务状态没能写回', jid, traceback.format_exc())
         finally:
@@ -423,7 +474,7 @@ class Worker:
         try:
             self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
                           audio=p.get('audio', True), n_img=p.get('n_images'), music=music,
-                          photos=(p.get('storyboard') or {}).get('photos'))
+                          photos=(p.get('storyboard') or {}).get('photos'), alive=lambda: self.alive(job))
         finally:
             self.scout_ctx.pop(job['id'], None)
         if any(t['status'] == 'held' for t in job['tasks']):   # 试拍那段有严重问题：停下来等用户决定，照片缓存留着，回答后接着拍
@@ -452,7 +503,7 @@ class Worker:
         import hires
         from segredo import Redo, share_with
         r = Redo(base=self.base, token=self.token, submit=self.submit, check=self.check, get=self.get, planner=self.planner,
-                 publish=self.pipe.publish, outdir=self.out, log=self.log, check_s=self.check_s,
+                 publish=self.pipe.publish, outdir=self.out, log=self.log, check_s=self.check_s, sleep=lambda s: (time.sleep(s), self.alive(job)),
                  share=self.share or share_with(self.blob),
                  skills_of=lambda: self.skills_of(job['params']),
                  unshare=self.unshare or (lambda u: self.blob.delete([u])), learn=self._learn, hints=self.hints)
@@ -638,7 +689,7 @@ class Worker:
         self.watch_health = True; self.check_compass = True
         while not (stop and stop.is_set()):   # 开机时可能还没网：一直试到连上，不能让线程退出
             try:
-                self.heartbeat(force=True); self.cleanup_cache(); self.resume()
+                _stop.ensure(self.db); self.heartbeat(force=True); self.cleanup_cache(); self.resume()
                 break
             except Exception as e:
                 self.log('启动时连不上队列，稍后重试', type(e).__name__)

@@ -502,8 +502,9 @@ class Pipeline:
         self.scout_fix = scout_fix
         self.chain = chain   # chain(job_id, 任务, 段, 上一镜的视频, images)：动画同场景的镜头，用上一镜真实的最后一帧重画这一镜的开头
 
-    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None):
-        """images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
+    def run(self, job_id, tasks, prompt, ratio_req, images, save, audio=True, n_img=None, music=None, photos=None, alive=None):
+        """alive()：每一轮调一次，用户点了停止就由它抛出 worker.Stopped。
+        images: 照片字节列表（按顺序）；重启后照片丢失时为 None。save(): 把当前状态写回存储。
         music: 配乐描述；给了就在所有工具出完片后生成一首，统一配到每条成片上。"""
         n_img = len(images) if images is not None else (n_img or 0)
         photos_info = photos or []   # 看图结果（带人头位置），裁照片时避开人
@@ -531,6 +532,8 @@ class Pipeline:
             self._sum(t)
         save()
         while True:
+            if alive:
+                alive()
             busy = False; changed = False
             for t in tasks:
                 if t['status'] in TASK_FINAL or t['status'] in ('mixing', 'scoring', 'held'):
@@ -830,7 +833,7 @@ class Pipeline:
                 except Exception as e:
                     t['warn'] = f'配乐合成出错，先给无声版：{str(e)[:120]}'
             else:
-                t['warn'] = f'配乐没生成成功，先给无声版（{err}）'
+                t['music_missed'] = True; t['warn'] = f'配乐没生成成功，先给没配乐的版本（{err}）'
             self._publish(t, final)
         save()
 

@@ -80,6 +80,8 @@ textarea:focus{outline:none;border-color:var(--teal)}
 .btn-main:hover:not(:disabled){background:var(--red-d)}
 .btn-main:active:not(:disabled){transform:translateY(3px);box-shadow:0 1px 0 var(--red-d)}
 .btn-sub{background:var(--paper);border:2px solid var(--line)}
+.btn-stop{background:#FBEAE4;border:2px solid #F6D3C7;color:#B23319;min-height:44px}
+.linkbtn.stop{color:#B23319;min-height:40px}
 
 /* 设置 */
 .sec{margin-top:16px}
@@ -325,8 +327,9 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
   <!-- 结果 -->
   <section class="card" id="resCard" hidden>
     <div style="display:flex;align-items:baseline;gap:4px 10px;margin-bottom:10px;flex-wrap:wrap">
-      <h2 style="font-size:16px;white-space:nowrap">视频与版本</h2><span class="tiny muted" id="jobInfo"></span><button class="btn btn-sub newbtn" data-new>＋ 开始新视频</button>
+      <h2 style="font-size:16px;white-space:nowrap">视频与版本</h2><span class="tiny muted" id="jobInfo"></span><button class="btn btn-stop" id="stopBtn" hidden>停止</button><button class="btn btn-sub newbtn" data-new>＋ 开始新视频</button>
     </div>
+    <div class="warn" id="waitWhy" role="status" style="margin-bottom:10px" hidden></div>
     <div id="results"></div>
   </section>
 
@@ -646,6 +649,15 @@ function newVideo(){
 }
 document.querySelectorAll('[data-new]').forEach(b=>b.onclick=newVideo);
 const PLANNING=['plan_queued','planning'];
+const BUSYJ=['plan_queued','planning','draw_queued','drawing','queued','claimed','running','redo_queued','redoing'];
+async function stopJob(id,btn){
+  if(!confirm('停止这个视频？\n\n还没提交的部分不会再做、不扣费。\n已经交给付费模型的那几段取消不了，会照常计费。'))return;
+  if(btn){btn.disabled=true;btn.textContent='正在停止…';}
+  try{const j=await api('/api/jobs',{op:'stop',id});SBDONE=null;if(CUR?.id===id||watching===id)await watch(id,j);else loadHistory();}
+  catch(e){alert(e.message);if(CUR?.id===id)watch(id);loadHistory();}
+  finally{if(btn){btn.disabled=false;btn.textContent='停止';}}
+}
+$('stopBtn').onclick=e=>CUR&&stopJob(CUR.id,e.currentTarget);
 async function watch(id,accepted=null){
   sessionStorage.removeItem('mv.fresh');
   watching=id; clearTimeout(watch.t);
@@ -693,7 +705,8 @@ function renderStoryboard(j){
     $('sbInfo').textContent='';
     $('sbBody').innerHTML=`<div class="empty"><div class="spin" style="border-color:var(--g2);border-top-color:var(--red)"></div>
       <b>${p.rewrite?'AI 正在按新想法重写分镜…':'AI 正在看照片、写分镜…'}</b>大约 30 秒，不花视频的钱`
-      +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里 Mac 上的生成程序没在运行：启动后会自动开始</div>`:'')+`</div>`;
+      +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里 Mac 上的生成程序没在运行：启动后会自动开始</div>`:'')+`<div style="margin-top:10px"><button class="btn btn-stop" id="planStop">停止</button></div></div>`;
+    $('planStop').onclick=e=>stopJob(j.id,e.currentTarget);
     return;
   }
   // 从另一份分镜重新看图后，后续操作改用新任务的原图引用。
@@ -921,9 +934,11 @@ function renderJob(j,previous=CUR){
   root.dataset.job=j.id;
   const p=j.params||{}, ai=(p.ai_usage||[]).reduce((a,u)=>a+(+u.usd||0),0), spent=j.tasks.reduce((a,t)=>a+(+t.usd_actual||0)+(+t.usd_redo||0)+(+t.usd_hd||0),0)+ai, est=p.est_usd??j.est_usd, count=p.count??j.count??1;
   $('jobInfo').textContent=`${new Date(j.created*1000).toLocaleString()}`+(est!=null?` · 预估 ${money(est)}`:'')+(spent?` · 已计费 ${money(spent)}`+(ai?`（其中 AI 看图/分镜/提示词/配乐 ${money(ai)}）`:''):'');
-  if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 上的生成程序没在运行，任务排队中，启动后自动开始':' · 等 Mac 接单';
+  if(MODE==='relay'&&j.status==='queued') $('jobInfo').textContent+=j.worker_online===false?' · ⚠ Mac 上的生成程序没在运行，任务排队中，启动后自动开始':j.error?'':' · 等 Mac 接单';
+  $('stopBtn').hidden=!BUSYJ.includes(j.status);
+  $('waitWhy').hidden=!(j.status==='queued'&&j.error); $('waitWhy').textContent=j.status==='queued'&&j.error?'还没开始：'+j.error:'';   // 在等什么要写出来，不能只转圈
   $('results').className='results';
-  $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=t.status==='done'&&t.qc==='needs_fix'?['待处理','p-red']:t.status==='done'&&t.qc==='unreviewed'?['完成 · 未复核','p-grey']:ST[t.status]||[t.status,'p-grey'];
+  $('results').innerHTML=j.tasks.map((t,ti)=>{const[sn,sc]=t.stopped&&t.status==='failed'?['已停止','p-grey']:t.status==='done'&&t.qc==='needs_fix'?['待处理','p-red']:t.status==='done'&&t.qc==='unreviewed'?['完成 · 未复核','p-grey']:ST[t.status]||[t.status,'p-grey'];
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
     const notice=redoNotice(j,t,ti,previous),v=shown(j,t,ti);
     return `<div class="res">${notice}<div class="screen">${t.video?`<video src="${esc(v.url)}" controls playsinline preload="metadata"></video>`
@@ -934,7 +949,7 @@ function renderJob(j,previous=CUR){
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
       ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a><button data-save="${ti}">存入素材库</button></div>${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
       ${flowHtml(j,t,ti)}${t.final?`${hdHtml(j,t,ti)}<div class="closed">已定稿，检查和分段修改已收起。要再改就点「继续修改」。</div>`:`${latestClips(t,ti)}${fixHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti,notice)}${(t.hd||[]).length?hdHtml(j,t,ti):''}`}
-      ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.beat?.hits?`<div class="tiny muted">♪ ${t.beat.hits}/${t.beat.cuts} 个剪辑点踩在音乐重拍上${t.beat.offset?`（音乐挪了 ${t.beat.offset} 秒去对齐）`:''}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
+      ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.music_missed&&!t.final&&!RB(j)?`<div class="bar">${t.redo_error?`<div class="err">${esc(t.redo_error)}</div>`:''}<button class="btn btn-sub" data-addmusic="${ti}">补上配乐（约 $0.08）</button></div>`:''}${t.beat?.hits?`<div class="tiny muted">♪ ${t.beat.hits}/${t.beat.cuts} 个剪辑点踩在音乐重拍上${t.beat.offset?`（音乐挪了 ${t.beat.offset} 秒去对齐）`:''}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.status==='held'&&t.scout?.state==='ask'?scoutHtml(t,ti):''}
       ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>当前提示词</summary>${skillsHtml(t.skills_used)}${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div>${x.pick&&x.prompt_en&&takeOf(x)?.prompt?'<div class="tiny muted">和原片的提示词相比：</div>'+diffHtml(x.prompt_en,promptOf(x)):`<pre>${esc(promptOf(x))}</pre>`}`).join('')}</details>`:''}</div></div>`}).join('');
@@ -967,6 +982,8 @@ function renderJob(j,previous=CUR){
   $('results').querySelectorAll('[data-pick]').forEach(b=>b.onclick=async()=>{const[ti,i,k]=b.dataset.pick.split(',').map(Number);
     if(!confirm(`第 ${i+1} 段改用版本 ${k+1}？\n不花钱，Mac 会重新拼成片（约半分钟）。`))return;
     try{const accepted=await api('/api/redo',{op:'pick',id:j.id,n:ti,seg:i,take:k});watch(j.id,accepted);}catch(e){alert(e.message);}});
+  $('results').querySelectorAll('[data-addmusic]').forEach(b=>b.onclick=async()=>{b.disabled=true;
+    try{watch(j.id,await api('/api/redo',{op:'add_music',id:j.id,n:+b.dataset.addmusic}));}catch(e){alert(e.message);b.disabled=false;}});
   $('results').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{try{const ti=+b.dataset.save,hd=shown(j,j.tasks[ti],ti).hd?.i;if(await MyLib.saveJob(j.id,ti,p.storyboard?.title||j.prompt.slice(0,20),hd,p.mode==='anime')){b.textContent='✓ 已存进素材库';b.disabled=true;if(j.status==='done')api('/api/redo',{op:'saved',id:j.id,n:ti,hd:hd??null}).then(r=>{CUR=r;renderJob(r,j);}).catch(()=>{});}}catch(e){alert(e.message);}});
 }
 /* ---------- 单段重做 + 多版本 ---------- */
@@ -1096,7 +1113,7 @@ function flowHtml(j,t,ti){
   const saved=!!t.saved, sp='<span class="spin"></span>';
   let title='',desc='',btns='';
   if(st===1&&t.status==='held'){title='⏸ 先拍的那段有问题，等你决定';desc='为了省钱，系统先拍了最容易出错的一段。看下面的问题，选「照样拍完」还是「先不拍了」。';}
-  else if(st===1){title=sp+'正在生成';desc='生成好后 AI 会自动检查一遍，然后告诉你下一步。';}
+  else if(st===1){const w=j.status==='queued'&&j.error;title=w?'还没开始':sp+'正在生成';desc=w?'原因写在上面。不想等就点「停止」，可以换个模型再来。':'生成好后 AI 会自动检查一遍，然后告诉你下一步。';}
   else if(st===2){
     const fx=t.fix?.status, run=(t.segs||[]).some(s=>(s.takes||[]).some(x=>['queued','submitting','running'].includes(x.status)));
     if(t.reviewing){title=sp+'AI 正在检查成片';desc='视频已经可以看了。检查完会列出问题，你也可以自己加。';}
@@ -1291,12 +1308,13 @@ const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-act
 const HST={needs_fix:'待处理',held:'等你决定',redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;
-  try{const js=await myJobs(); const BUSYJ=['plan_queued','planning','queued','claimed','running','redo_queued','redoing'];
+  try{const js=await myJobs();
     $('histCard').hidden=!js.length;
     $('history').innerHTML=js.map(j=>{const ts=j.tasks||[],done=ts.filter(t=>t.status==='done').length;
-      const pill=HST[j.status]?`<span class="pill ${['plan_failed','held','needs_fix'].includes(j.status)?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
-      return `<div class="hline"><button class="hrow" data-id="${j.id}">${pill}${ts.some(t=>t.final)?'<span class="pill p-teal">已定稿</span>':''}<span class="p">${esc(j.prompt)}</span><span class="tiny muted">${[...new Set(ts.map(t=>t.name))].join(' / ')} · ${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSYJ.includes(j.status)?'':`<button class="linkbtn tiny" data-hdel="${j.id}" title="从列表里删掉">删除</button>`}</div>`}).join('');
+      const pill=ts.length&&j.status==='failed'&&ts.some(t=>t.stopped)?'<span class="pill p-grey">已停止</span>':HST[j.status]?`<span class="pill ${['plan_failed','held','needs_fix'].includes(j.status)?'p-red':'p-grey'}">${HST[j.status]}</span>`:`<span class="pill ${ts.length&&done===ts.length?'p-teal':'p-grey'}">${done}/${ts.length}</span>`;
+      return `<div class="hline"><button class="hrow" data-id="${j.id}">${pill}${ts.some(t=>t.final)?'<span class="pill p-teal">已定稿</span>':''}<span class="p">${esc(j.prompt)}</span><span class="tiny muted">${[...new Set(ts.map(t=>t.name))].join(' / ')} · ${new Date(j.created*1000).toLocaleDateString()}</span></button>${BUSYJ.includes(j.status)?`<button class="linkbtn tiny stop" data-hstop="${j.id}">停止</button>`:`<button class="linkbtn tiny" data-hdel="${j.id}" title="从列表里删掉">删除</button>`}</div>`}).join('');
     $('history').querySelectorAll('[data-hdel]').forEach(b=>b.onclick=async()=>{if(!confirm('从「我的视频」里删掉这一条？视频文件不会再显示。'))return;try{await api('/api/jobs',{op:'delete',id:b.dataset.hdel});if(CUR?.id===b.dataset.hdel){CUR=null;$('resCard').hidden=true;}loadHistory();}catch(e){alert(e.message);}});
+    $('history').querySelectorAll('[data-hstop]').forEach(b=>b.onclick=()=>stopJob(b.dataset.hstop,b));
     $('history').querySelectorAll('.hrow').forEach(b=>b.onclick=async()=>{SBDONE=null;await watch(b.dataset.id);$($('sbCard').hidden?'resCard':'sbCard').scrollIntoView({behavior:'smooth'});});
   }catch(e){}
 }

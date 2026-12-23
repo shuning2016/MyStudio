@@ -314,7 +314,7 @@ class Redo:
         tmp = final.with_name(final.stem + '_redo.mp4'); tmp2 = final.with_name(final.stem + '_redo2.mp4')
         try:
             ct = []; stitch([picked(s)['local'] for s in t['segs']], tmp, audio=keeps_sound(t), cuts=cut_seams(t['segs']), times=ct, smooth='trim' if t.get('anime') else True, lossless=True); t['cut_times'] = ct   # 后面一定做后期：中间文件无损
-            if t.get('music') == 'ok':
+            if t.get('music') == 'ok' or t.get('music_add'):
                 self.add_music(job, t, tmp, tmp2)
             from finishing import finish_inplace
             t['cine'] = finish_inplace(tmp, t.get('scope'), self.log, ct, t) or t.get('cine')
@@ -325,9 +325,14 @@ class Redo:
             info = probe(final)
             t.update(video=url, local=str(final), actual_duration=round(info['dur'], 1) if info['dur'] else None,
                      restitch=False, redo_error=None)
+            if t.pop('music_add', None):
+                t['music'] = 'ok'; t.pop('music_missed', None)
+                t['warn'] = '；'.join(x for x in (t.get('warn') or '').split('；') if not x.startswith('配乐没生成成功')) or None
             for h in t.get('hd') or []:   # 高清版是按换段之前的成片做的
                 h['stale'] = True
         except Exception as e:
+            if t.pop('music_add', None):   # 只是补配乐：原来的成片还在，可以再点一次
+                t['restitch'] = False; t['redo_error'] = f'配乐没补上：{str(e)[:160]}'; self.log('补配乐没做成', jid, str(e)[:200]); return
             t['redo_error'] = f'新版本已生成，但重新拼接出错：{str(e)[:160]}（版本都还在，可以再点一次“用这个版本”）'
             self.log('重新拼接失败', jid, str(e)[:200])
         finally:

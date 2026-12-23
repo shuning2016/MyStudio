@@ -21,6 +21,7 @@ class FakeDB:
         self.c = sqlite3.connect(':memory:', check_same_thread=False); self.c.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         for s in SCHEMA: self.c.execute(s)
+        from _stop import ensure; ensure(self)   # 正式库里没有这一列时，取件员启动会这样补上
 
     def q(self, sql, args=()):
         check_tables(sql)
@@ -104,6 +105,7 @@ db.q("UPDATE MyVideoJob SET status='queued' WHERE id=?", [job['id']])   # 放回
 # 3 正常处理
 w1.tick()
 for _ in range(1200):   # 发布前多了电影化后期，给足时间
+    w1.heartbeat()   # 正式循环每几秒报一次在线；限流后这里要跑两分钟，只报开头那次会过期（90 秒）
     if not w1.active: break
     time.sleep(0.05)
 j = read_job(db, job['id'])

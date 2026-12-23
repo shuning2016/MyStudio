@@ -18,6 +18,8 @@ def migrate(db, default_owner=None):
         except Exception as e:
             if 'duplicate column' not in str(e).lower():
                 raise
+    from _stop import ensure
+    ensure(db)
     if default_owner:
         for t in SCOPED:
             db.q(f'UPDATE {t} SET owner=? WHERE owner IS NULL', [default_owner])

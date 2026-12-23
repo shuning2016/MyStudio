@@ -361,6 +361,11 @@ def request(db, jid, req, max_usd, read_job):
         if k == s.get('pick', 0) and not t.get('redo_error'):
             return job
         s['pick'] = k; t['restitch'] = True
+    elif op == 'add_music':   # 出片时连不上 Compass、没配上乐的：现在补（约 $0.08）
+        t, _, _ = _find(job, req.get('n'), 0)
+        if not t.get('music_missed') or t.get('final'):
+            raise ValueError('这条视频不用补配乐')
+        ensure_takes(t); t['music_add'] = True; t['restitch'] = True; t.pop('redo_error', None)
     elif op in ('finalize', 'reopen', 'saved'):
         t, _, _ = _find(job, req.get('n'), 0)
         if op == 'finalize':

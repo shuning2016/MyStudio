@@ -322,11 +322,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 except PermissionError as e:
                     return self._json(409, {'error': str(e)})
             if path == '/api/jobs':
-                from _jobs import delete_job
+                from _jobs import handle_post as jobs_post
                 try:
-                    if req.get('op') != 'delete':
-                        raise ValueError('不支持的操作')
-                    return self._json(200, delete_job(LOCAL_DB, req.get('id')))
+                    return self._json(200, jobs_post(LOCAL_DB, req))
                 except LookupError as e:
                     return self._json(404, {'error': str(e)})
                 except PermissionError as e:
