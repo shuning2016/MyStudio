@@ -413,7 +413,7 @@ function shrink(file){ // 浏览器端缩到最长边 1600，JPEG 0.85：云端�
     img.onerror=()=>bad(new Error('读不了这张图：'+file.name));img.src=URL.createObjectURL(file);});
 }
 const DATES=new Map(); // 照片 → 拍摄日期（片尾字卡用；缩图时 EXIF 会丢，所以先读出来）
-$('file').onchange=async e=>{for(const f of e.target.files){if(S.photos.length>=9){alert('最多 9 张照片');break;}try{const u=await shrink(f);DATES.set(u,await MyLib.exifDate(f));S.photos.push(u)}catch(err){alert(err.message)}} e.target.value='';renderPhotos();update();};
+$('file').onchange=async e=>{for(const f of e.target.files){if(S.photos.length>=9){alert('最多 9 张照片');break;}try{const u=await shrink(f);S.photos.push(u);try{DATES.set(u,await MyLib.exifDate(f))}catch(_){/* 日期只给片尾字卡用，读不到也照常加照片 */}}catch(err){alert(err.message)}} e.target.value='';renderPhotos();update();};
 let dragFrom=null;
 function renderPhotos(){
   $('photoHint').textContent=S.photos.length>1?'按出场顺序排列，可拖动或点箭头调整':'选填';
