@@ -70,7 +70,7 @@ CODEX_HOME = '' if _ENV.get('MYSTUDIO_CODEX') == 'off' else os.path.expanduser(_
 CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,work').split(',') if x.strip())
 # 画图先用 Shuning 自己的 Gemini 账号（官方命令行 agy，2026-12-31）；.env.local 写 MYSTUDIO_GEMINI=off 关掉、全部走 Compass
 from gemini_account import AGY, GeminiAccount  # noqa: E402
-GEMINI = GeminiAccount(log=lambda *a: print(time.strftime('%H:%M:%S'), '[Gemini]', *a, flush=True)) if _ENV.get('MYSTUDIO_GEMINI') != 'off' and Path(AGY).exists() else None
+GEMINI = GeminiAccount(state=JOBS / 'gemini_rest.json', log=lambda *a: print(time.strftime('%H:%M:%S'), '[Gemini]', *a, flush=True)) if _ENV.get('MYSTUDIO_GEMINI') != 'off' and Path(AGY).exists() else None
 RELAY_ENV = _relay_env()
 if _ENV.get('INTERNAL_HOST_SUFFIXES'):
     os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])

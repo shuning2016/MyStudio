@@ -31,8 +31,8 @@ class Agy:
         assert (Path(k['cwd']) / '.agents/agents/draw.md').exists()
         if self.mode == 'hang': raise subprocess.TimeoutExpired('agy', 1)
         ev = [dict(event='init', conversation_id=CID)]; d = self.brain / CID; (d / '.system_generated/logs').mkdir(parents=True, exist_ok=True)
-        if self.mode in ('quota', 'safety'):
-            ev.append(dict(event='step_update', step_update=dict(conversation_id=CID, tool_info=dict(error=dict(message='Quota exhausted (429)' if self.mode == 'quota' else 'blocked by safety policy')))))
+        if self.mode in ('quota', 'safety', 'week'):
+            ev.append(dict(event='step_update', step_update=dict(conversation_id=CID, tool_info=dict(error=dict(message={'quota': 'Quota exhausted (429)', 'week': 'image generation quota exceeded: You have exhausted your capacity on this model. Your quota will reset after 165h32m30s.: RESOURCE_EXHAUSTED'}.get(self.mode, 'blocked by safety policy'))))))
         else:
             a = dict(Prompt='A nice dog on a sunny beach' if self.mode == 'rewrite' else ask['prompt'], ImagePaths=ask['image_paths'][:1] if self.mode == 'drop' else ask['image_paths'])
             (d / '.system_generated/logs/transcript_full.jsonl').write_text(json.dumps(dict(tool_calls=[dict(name='generate_image', args=a)])) + '\n'); (d / 'frame_1.jpg').write_bytes(b'PIC')
@@ -43,6 +43,15 @@ acc = lambda a: GeminiAccount(bin='agy', brain=a.brain, run=a, log=lambda *x: No
 
 t, fs = flatten(PARTS)
 check('提示词和参考图对得上号', t.startswith('Draw a dog.') and 'Reference image 1: SET (empty plate):' in t and 'Reference image 2: CHARACTER 西花:' in t and fs == [b'AAA', b'BBB'], t)
+from pipeline import ffmpeg_bin, probe
+def pic(c, size):
+    f = Path(tempfile.mkdtemp()) / 'p.jpg'; subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color={c}:s={size}', '-frames:v', '1', str(f)], check=True); return f.read_bytes()
+many = [{'text': 'HEAD'}] + [x for k, c in enumerate(('red', 'green', 'blue', 'black', 'gray', 'pink', 'gold', 'navy')) for x in ({'text': f'REF{k}:'}, img(pic(c, '320x180' if k % 2 else '180x320')))]
+t, fs = flatten(many); f = Path(tempfile.mkdtemp()) / 's.jpg'; f.write_bytes(fs[1]); s = probe(f)
+check('8 张参考图拼成 3 张：第一张单独放，其余写清在第几行第几列', len(fs) == 3 and fs[0] == base64.b64decode(many[2]['inlineData']['data']) and 'Reference image 1: REF0:' in t
+      and 'row 2, column 1: REF4:' not in t.split('image 3')[0].split('REF3')[0] and all(f'REF{k}:' in t for k in range(8)) and 'row 1, column 1: REF5:' in t and (s['w'], s['h']) == (784 * 3, 784 * 2), (t[-700:], s))
+check('正好 3 张不拼', len(flatten(many[:7])[1]) == 3 and 'SHEET' not in flatten(many[:7])[0])
+check('坏图拼不起来：只转走这一张', '拼不起来' in out(lambda: acc(Agy()).draw([{'text': 'h'}] + [img(b'x')] * 5, '16:9')))
 os.environ['GEMINI_API_KEY'] = 'x'; a = Agy(); g = acc(a)
 check('画成了，参考图按顺序带上', g.draw(PARTS, '16:9') == b'PIC' and a.seen == [b'AAA', b'BBB'] and a.asks[0]['aspect_ratio'] == '16:9')
 check('不把按量付费的密钥带进去', 'GEMINI_API_KEY' not in a.env)
@@ -57,6 +66,11 @@ a = Agy(mode='safety'); g = acc(a); check('拒画只影响这一张', '拒绝' i
 for m in ('quota', 'hang'):
     a = Agy(mode=m); g = acc(a); out(lambda: g.draw(PARTS, '16:9')); out(lambda: g.draw(PARTS, '16:9')); n = a.draws; now[0] += 700; a.mode = 'ok'
     check(f'{m}：歇 10 分钟，之后自动恢复', n == 1 and g.draw(PARTS, '16:9') == b'PIC', n)
+
+st = Path(tempfile.mkdtemp()) / 's.json'; a = Agy(mode='week'); g = GeminiAccount(bin='agy', brain=a.brain, run=a, log=lambda *x: None, clock=lambda: now[0], state=st)
+m = out(lambda: g.draw(PARTS, '16:9')); now[0] += 164 * 3600; again = GeminiAccount(bin='agy', brain=a.brain, run=a, log=lambda *x: None, clock=lambda: now[0], state=st)
+check('这周张数用完：按它说的时间歇，重启也记得', '张数用完' in m and '张数用完' in again.out() and a.draws == 1, m)
+now[0] += 2 * 3600; a.mode = 'ok'; check('到时间自动恢复', again.draw(PARTS, '16:9') == b'PIC')
 
 class R:
     status_code = 200; text = ''

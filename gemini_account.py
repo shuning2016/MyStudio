@@ -2,7 +2,9 @@
 
 - 只用官方程序和它自己的登录，不碰令牌。Google 条款不许几个人共用一个账号的额度：只给 Mac 主人自己的任务用，家里其他人的照旧走 Compass。
 - 自定义助手只带 generate_image 一个工具、原样转交提示词：每张约 17 秒、3 千多 token（默认助手要 2 万多）。
-- 出图固定约 1K（16:9 是 1344×756），做 720p 视频够用。额度按周恢复，每张约占 3%。
+- 出图固定约 1K（16:9 是 1344×756），做 720p 视频够用。额度按周恢复；画图另有一个 `agy usage` 看不到的上限：
+  AI Plus 2026-12-31 实测画完 4 张就 429（用量还显示 95%），165 小时后才恢复。用满后按它说的时间歇着，记在 state 文件里，重启也不白试。
+- 画图工具一次最多收 3 张参考图（2026-12-31 真跑：带 7 张直接被拒），多的拼成两张大图，提示词里写清哪一格是什么。
 - 任何问题（额度用完、没登录、出错、提示词或参考图被改过）都抛 AccountOut，调用的地方转回 Compass。
 """
 import base64, difflib, json, os, re, shutil, subprocess, tempfile, threading, time
@@ -13,7 +15,9 @@ AGY = os.path.expanduser('~/.local/bin/agy')
 BRAIN = Path.home() / '.gemini/antigravity-cli/brain'
 MODEL = 'gemini-nano-banana-3（我的账号）'
 RATIOS = ('1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9')
-MIN_LEFT = 3        # 周额度剩不到 3% 就不再试（一张约占 3%，画到一半没额度更慢）
+MIN_LEFT = 3        # 周额度剩不到 3% 就不再试（画到一半没额度更慢）
+MAX_IMAGES = 3      # generate_image 的 ImagePaths 上限
+CELL = 768          # 拼图时每一格的边长
 REST_S = 600        # 出错后歇 10 分钟再用这个账号，免得每张图都白等一次
 AGENT = '''---
 name: draw
@@ -33,27 +37,64 @@ class AccountOut(Exception):
     """这次不能用自己的账号画（原因写给人看）。"""
 
 
+def sheet(pics):
+    """几张图拼成一张网格图（白底、每格等大、不裁不变形），从左到右、从上到下。返回 (JPEG 字节, 每行几格)。"""
+    from pipeline import ffmpeg_bin
+    cols = min(len(pics), 3 if len(pics) <= 6 else 4); step = CELL + 16
+    with tempfile.TemporaryDirectory() as td:
+        args = []
+        for k, b in enumerate(pics):
+            (Path(td) / f'{k}.img').write_bytes(b); args += ['-i', str(Path(td) / f'{k}.img')]
+        fl = ''.join(f'[{k}:v]scale={CELL}:{CELL}:force_original_aspect_ratio=decrease,pad={step}:{step}:(ow-iw)/2:(oh-ih)/2:white,setsar=1,format=yuvj420p[c{k}];' for k in range(len(pics)))
+        fl += ''.join(f'[c{k}]' for k in range(len(pics))) + (f'xstack=inputs={len(pics)}:fill=white:layout=' + '|'.join(f'{k % cols * step}_{k // cols * step}' for k in range(len(pics))) if len(pics) > 1 else 'null') + '[o]'
+        out = Path(td) / 'sheet.jpg'
+        r = subprocess.run([ffmpeg_bin(), '-v', 'error', '-y', *args, '-filter_complex', fl, '-map', '[o]', '-frames:v', '1', '-q:v', '2', str(out)], capture_output=True, text=True, timeout=120)
+        if r.returncode or not out.is_file():
+            raise ValueError('参考图拼不起来：' + r.stderr[-200:])
+        return out.read_bytes(), cols
+
+
 def flatten(parts):
-    """Compass 的「文字、图、文字、图」→ 一段提示词 + 按顺序的参考图：agy 的画图工具只收这两样。"""
-    head, refs, files, label = [parts[0]['text']], [], [], ''   # 第一段总是整张图的要求，后面每段文字说明紧跟着的那张图
+    """Compass 的「文字、图、文字、图」→ 一段提示词 + 按顺序的参考图（最多 3 张）：agy 的画图工具只收这两样。
+    超过 3 张时第一张（要改的原图，或场景）单独放，保住清晰度；其余按顺序平分拼成两张。"""
+    head, refs, label = [parts[0]['text']], [], ''   # 第一段总是整张图的要求，后面每段文字说明紧跟着的那张图
     for x in parts[1:]:
         if 'text' in x:
             if label:
                 head.append(label)
             label = x['text']
         else:
-            files.append(base64.b64decode(x['inlineData']['data']))
-            refs.append(f'Reference image {len(files)}' + (f': {label}' if label else '')); label = ''
+            refs.append((base64.b64decode(x['inlineData']['data']), label)); label = ''
     if label:
         head.append(label)
-    return '\n\n'.join(head) + ('\n\nREFERENCE IMAGES, in the order they are attached:\n' + '\n'.join(refs) if refs else ''), files
+    if not refs:
+        return '\n\n'.join(head), []
+    lines = ['REFERENCE IMAGES, in the order they are attached:']; files = []
+    one = lambda b, t: (files.append(b), lines.append(f'Reference image {len(files)}' + (f': {t}' if t else '')))
+    if len(refs) <= MAX_IMAGES:
+        for b, t in refs:
+            one(b, t)
+    else:
+        one(*refs[0]); rest = refs[1:]; half = (len(rest) + 1) // 2
+        for group in (rest[:half], rest[half:]):
+            if len(group) == 1:
+                one(*group[0]); continue
+            b, cols = sheet([x for x, _ in group]); files.append(b)
+            lines.append(f'Reference image {len(files)} is a SHEET of {len(group)} separate pictures on white, only for looking things up; never draw the sheet, its grid or its white background:')
+            lines += [f'  - row {k // cols + 1}, column {k % cols + 1}: {t or "same subject as the previous picture"}' for k, (_, t) in enumerate(group)]
+    return '\n\n'.join(head) + '\n\n' + '\n'.join(lines), files
 
 
 class GeminiAccount:
-    def __init__(self, bin=AGY, brain=BRAIN, run=subprocess.run, log=print, clock=time.time):
+    def __init__(self, bin=AGY, brain=BRAIN, run=subprocess.run, log=print, clock=time.time, state=None):
         self.bin, self.brain, self.run, self.log, self.clock = str(bin), Path(brain), run, log, clock
         self.lock = threading.Lock(); self.slots = threading.Semaphore(2)   # 同时最多画 2 张
         self.until, self.why, self.checked = 0, '', 0
+        self.state = Path(state) if state else None
+        try:
+            d = json.loads(self.state.read_text()); self.until, self.why = float(d['until']), str(d['why'])
+        except (AttributeError, OSError, ValueError, KeyError, TypeError):
+            pass
 
     def _env(self):
         # 有这些变量时程序可能改用按量付费的密钥，或继承别的会话：都去掉
@@ -62,6 +103,11 @@ class GeminiAccount:
     def _rest(self, why, until=None):
         with self.lock:
             self.until, self.why = until or self.clock() + REST_S, why
+            if self.state and until:   # 只记有明确恢复时间的
+                try:
+                    self.state.write_text(json.dumps(dict(until=self.until, why=why), ensure_ascii=False))
+                except OSError:
+                    pass
         self.log('Gemini 账号先不用', why)
 
     def out(self):
@@ -105,7 +151,11 @@ class GeminiAccount:
             return self._draw(parts, ratio)
 
     def _draw(self, parts, ratio):
-        prompt, files = flatten(parts); cid = ''
+        try:
+            prompt, files = flatten(parts)
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+            raise AccountOut(f'Gemini 账号：{str(e)[:160]}')
+        cid = ''
         with tempfile.TemporaryDirectory(prefix='mystudio-agy-') as td:
             ws = Path(td).resolve(); (ws / '.agents/agents').mkdir(parents=True); (ws / '.agents/agents/draw.md').write_text(AGENT)
             paths = []
@@ -122,9 +172,16 @@ class GeminiAccount:
                 pics = sorted((self.brain / cid).glob('*.jp*g')) + sorted((self.brain / cid).glob('*.png')) if cid else []
                 if not pics:
                     err = (err or (r.stderr or '').strip()[-200:] or '没有返回图片')[:200]
-                    if re.search(r'safety|policy|blocked|prohibited', err, re.I):
+                    if re.search(r'safety|policy|blocked|prohibited|invalid arg', err, re.I):
                         raise AccountOut(f'Gemini 账号拒绝了这张图：{err}')   # 只是这一张的问题，不停用账号
-                    self._rest(f'Gemini 账号画图出错：{err}'); raise AccountOut(self.why)
+                    m = re.search(r'reset after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?', err)
+                    wait = sum(int(x or 0) * k for x, k in zip(m.groups(), (3600, 60, 1))) if m else 0
+                    if wait:
+                        back = self.clock() + wait + 60
+                        self._rest(f'Gemini 账号这周的画图张数用完了（{time.strftime("%m-%d %H:%M", time.localtime(back))} 恢复）', back)
+                    else:
+                        self._rest(f'Gemini 账号画图出错：{err}')
+                    raise AccountOut(self.why)
                 self._same(cid, prompt, paths)
                 return pics[-1].read_bytes()
             finally:
