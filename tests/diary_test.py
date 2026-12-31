@@ -124,7 +124,7 @@ check('再试只补没画好的（四格加失败的一次，共 5 次）', row(
 
 # 4 没连公司网络、网站没回应：继续排队，不花钱、不算失败
 reach[0] = '连不上 Compass'; n = anime.n; add('a4'); go(d, lambda: row('a4')['error'], 5)
-check('没连公司网络：等着，不画', row('a4')['status'] == 'queued' and row('a4')['error'] == '连不上 Compass' and anime.n == n)
+check('没连公司网络：等着，不画', row('a4')['status'] == 'queued' and '连上后自动接着画' in row('a4')['error'] and anime.n == n)
 d.tick(); check('两分钟内不反复试', not d.busy)
 reach[0] = ''; site.down = True; d.wait.clear(); go(d, lambda: '网站' in (row('a4')['error'] or ''), 40)
 check('网站没回应：画好的留着', row('a4')['status'] == 'queued' and anime.n == n + 4)

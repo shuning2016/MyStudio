@@ -338,7 +338,8 @@ Correct anatomy, five fingers. NO text, letters, speech bubbles, borders, waterm
         ros, scn = self.cast()
         board = self.storyboard(r, ros, scn); d = self.dir(r)
         if not all((d / f'raw{n}.jpg').exists() for n in range(1, 5)) and (why := self.reach()):
-            raise Later(why)
+            self.log('现在画不了', r['id'], why[:120])
+            raise Later('家里的 Mac 现在没连上公司网络，连上后自动接着画')
         with ThreadPoolExecutor(4) as ex:
             list(ex.map(lambda x: self.paint(r, x[0], x[1], ros), enumerate(board['panels'], 1)))
         sf = d / 'seen.json'
