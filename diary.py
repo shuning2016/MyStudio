@@ -428,15 +428,22 @@ main{display:grid;grid-template-columns:1fr 1fr;gap:24px}.p{display:flex;flex-di
 .b{position:absolute;background:#fff;border:solid #2A3646;font-family:Fredoka,"PingFang SC",sans-serif;font-weight:600;line-height:1.2;text-align:center;width:max-content}
 footer{margin-top:20px;color:#55647A;text-align:center}'''
 
+# 单格图只给相框的四宫格用，一格很小，所以气泡的字先试放大 1.45 倍，会互相挤下去、压到说话人的脸，就一档一档缩小。
 # 气泡：先按字量出大小，压在画面里、互不重叠，再画一条指向说话人嘴边的尾巴（盖住气泡那一小段边框）
 JS = '''document.fonts.ready.then(function(){document.querySelectorAll('.art').forEach(function(a){
-var W=a.clientWidth,H=a.clientHeight,k=W/750,done=[],svg=a.querySelector('svg');
-B[a.dataset.n].forEach(function(b){var e=document.createElement('div');e.className='b';e.textContent=b.text;
-e.style.cssText='font-size:'+30*k+'px;padding:'+9*k+'px '+22*k+'px;border-width:'+3.5*k+'px;border-radius:'+32*k+'px;max-width:'+W*.52+'px';a.insertBefore(e,svg);
-var w=e.offsetWidth,h=e.offsetHeight,g=14*k,x=Math.max(g,Math.min(W-w-g,b.x/100*W-w/2)),y=Math.max(g,Math.min(H-h-g,b.y/100*H-h/2));
+var W=a.clientWidth,H=a.clientHeight,k=1,svg=a.querySelector('svg'),bs=B[a.dataset.n],strip=document.body.className=='strip',sizes=strip?[1.45,1.25,1.05,.9]:[1,.9],put=[];
+function place(m){k=W/750*m;var done=[],low=false,g=14*k;put.forEach(function(e){e.remove();});put=[];
+bs.forEach(function(b){var e=document.createElement('div');e.className='b';e.textContent=b.text;put.push(e);
+e.style.cssText='font-size:'+30*k+'px;padding:'+9*k+'px '+22*k+'px;border-width:'+3.5*k+'px;border-radius:'+32*k+'px;max-width:'+W*(strip?.62:.52)+'px';a.insertBefore(e,svg);
+var w=e.offsetWidth,h=e.offsetHeight,x=Math.max(g,Math.min(W-w-g,b.x/100*W-w/2)),y=Math.max(g,Math.min(H-h-g,b.y/100*H-h/2));
 done.forEach(function(o){if(x<o.x+o.w+g&&o.x<x+w+g&&y<o.y+o.h+g&&o.y<y+h+g){
-if(o.x+o.w+g+w+g<=W)x=o.x+o.w+g;else if(o.x-g-w>=g)x=o.x-g-w;else y=o.y+o.h+g*2.2;}});
-done.push({x:x,y:y,w:w,h:h});e.style.left=x+'px';e.style.top=y+'px';
-var mx=b.mx/100*W,my=b.my/100*H,up=my<y+h/2,ey=up?y+4*k:y+h-4*k,c=Math.max(x+34*k,Math.min(x+w-34*k,mx)),dx=mx-c,dy=my-ey,L=Math.sqrt(dx*dx+dy*dy)||1,
+if(o.x+o.w+g+w+g<=W)x=o.x+o.w+g;else if(o.x-g-w>=g)x=o.x-g-w;else if(o.y==done[0].y&&done.length==1&&o.w+w+3*g<=W){o.x=b.x>=o.bx?g:W-g-o.w;o.e.style.left=o.x+'px';x=b.x>=o.bx?o.x+o.w+g:o.x-g-w;}
+else{y=o.y+o.h+g*2.2;low=true;}}});
+if(y+h>Math.max(H*.3,(b.my/100-.05)*H)&&b.my/100*H>y)low=true;
+done.push({x:x,y:y,w:w,h:h,b:b,bx:b.x,e:e});e.style.left=x+'px';e.style.top=y+'px';});
+return low?null:done;}
+var out=null;for(var i=0;i<sizes.length&&!out;i++)out=place(sizes[i]);
+if(!out){place(sizes[sizes.length-1]);out=put.map(function(e,i){return{x:e.offsetLeft,y:e.offsetTop,w:e.offsetWidth,h:e.offsetHeight,b:bs[i]};});}
+out.forEach(function(o){var x=o.x,y=o.y,w=o.w,h=o.h,mx=o.b.mx/100*W,my=o.b.my/100*H,up=my<y+h/2,ey=up?y+4*k:y+h-4*k,c=Math.max(x+34*k,Math.min(x+w-34*k,mx)),dx=mx-c,dy=my-ey,L=Math.sqrt(dx*dx+dy*dy)||1,
 t=Math.min(46*k,L*.6),tx=c+dx/L*t,ty=ey+(up?-1:1)*Math.max(22*k,Math.abs(dy/L*t)),p=document.createElementNS('http://www.w3.org/2000/svg','path');
 p.setAttribute('d','M'+(c-12*k)+' '+ey+'L'+tx+' '+ty+'L'+(c+12*k)+' '+ey);p.setAttribute('stroke-width',3.5*k);svg.appendChild(p);});});});'''
