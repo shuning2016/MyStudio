@@ -259,3 +259,11 @@ R2 免费 10 GB 存储、下载流量不收钱；超出 $0.015/GB/月。
 - 时长 / 工具变了多出来的段：可以自己写，留空则生成前由 Fable 按上下文补写（`planner.fill_beats`，约 $0.06）。少掉的段页面会列出来，改回去就恢复。
 - 想法改了：`op=rewrite` 按新想法重写分镜，沿用原来的看图结果；失败时保留原分镜。
 - 只有照片增删、换顺序才需要重新看图。测试：`tests/live_settings_test.py`。
+
+## 日记变漫画（2026-12-31）
+
+family.fuofuo.com 的日记保存后自动画成四格漫画，可选再用 Muse 账号做 15 秒视频。`diary.py` 从共享库的 `DiaryArt` 表取活；和网站、相框的约定写在 Fuofuo 仓库 `docs/diary-comic.md`。
+
+- 开关：`.env.local` 的 `DIARY_MAC_KEY`（网站发的钥匙；没有就不启动）。底稿在 `outputs/diary/<单号>-<第几版>/`，断了从断的地方接着做。
+- 画图走 Compass，要连着公司网络；没连上就排队，每 2 分钟自动再试，不算失败。写分镜只用个人 Claude 订阅。
+- `server.py` 由 `scripts/com.mystudio.server.plist` 常驻，日志 `~/Library/Logs/mystudio.log`。测试：`tests/diary_test.py`。

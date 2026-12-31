@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 让 server.py 开机就跑、退出就重开（日记变漫画要它一直在）。装：复制到 ~/Library/LaunchAgents/，再
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mystudio.server.plist
+     改了代码后重启：launchctl kickstart -k gui/$(id -u)/com.mystudio.server；停：launchctl bootout gui/$(id -u)/com.mystudio.server -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.mystudio.server</string>
+  <key>ProgramArguments</key><array><string>/opt/homebrew/bin/python3.11</string><string>server.py</string></array>
+  <key>WorkingDirectory</key><string>/Users/shuning.wang/My Projects/Python projects/MyStudio</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/Users/shuning.wang/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/Users/shuning.wang/Library/Logs/mystudio.log</string>
+  <key>StandardErrorPath</key><string>/Users/shuning.wang/Library/Logs/mystudio.log</string>
+</dict></plist>
