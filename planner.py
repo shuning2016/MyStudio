@@ -220,12 +220,12 @@ class Planner:
         self.base, self.token, self.post, self.log = base, token, post, log
         self.usage = []   # 每次调用的真实用量：{step, model, in, out, usd}
 
-    def _record(self, step, model, tin, tout, usd=None, cache_write=0, cache_read=0):
+    def _record(self, step, model, tin, tout, usd=None, cache_write=0, cache_read=0, account=None):
         if usd is None:
             pi, po, pc = PRICES.get(model, (0, 0, 0))
             usd = (tin * pi + cache_write * pi * 1.25 + cache_read * pc + tout * po) / 1e6
         row = dict(step=step, model=model, tokens_in=tin, tokens_out=tout, usd=round(usd, 4),
-                   account=self.used or ('personal' if model.startswith('claude') else 'compass'))
+                   account=account or self.used or ('personal' if model.startswith('claude') else 'compass'))
         if cache_write or cache_read:
             row.update(cache_write=cache_write, cache_read=cache_read)
         self.usage.append(row)

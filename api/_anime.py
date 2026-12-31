@@ -21,7 +21,7 @@ SPEECH_CPS, SPEECH_PAD = 3.3, 0.3   # 配音语速（字/秒）和开口前后�
 MAX_EXTRAS = 3   # 每镜最多几个素材库以外的配角
 UNCHECKED = 'AI 这次没能检查这张图，请自己看一眼（人数、长相、衣服）'   # 检查出错时记成一处问题，animator 也用
 MAX_VERSIONS = 6
-IMG_USD, CHECK_USD, WRITE_USD, DIRECT_USD = 0.075, 0.012, 0.6, 0.45   # 一张分镜图、检查一张、写故事、写 13 镜的英文动作提示词
+IMG_USD, CHECK_USD, WRITE_USD, DIRECT_USD = 0.085, 0.012, 0.6, 0.45   # 一张分镜图、检查一张、写故事、写 13 镜的英文动作提示词
 VOICE_USD = 0.002   # 一句配音（Gemini 2.5 Pro TTS，2026-12-19 实测 $0.0005–0.0013）
 # 可选的声音：键存在分镜里；(Gemini 音色, 给模型的默认说明, 页面上的名字)
 VOICES = {'girl_small': ('Leda', 'a bright, lively nine-year-old girl', '小女孩'), 'girl_teen': ('Aoede', 'a calm, clever thirteen-year-old girl', '少女'),

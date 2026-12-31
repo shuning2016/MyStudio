@@ -229,7 +229,7 @@ Correct anatomy, five fingers. NO text, letters, speech bubbles, borders, waterm
                 parts += [{'text': f'CHARACTER {w["name"]}, close reference:'}, ref(face)]
         if len(who) > 1 and ros.get('lineup'):
             parts += [{'text': 'LINE-UP for relative height ONLY, do not copy arrangement:'}, ref(ros['lineup'])]
-        data, usd = self.anime._image(parts, '4:3')
+        data, usd = self.anime._image(parts, '4:3', r.get('ownerId'))
         with self.lock:
             with open(self.dir(r) / 'usd.txt', 'a') as fh:
                 fh.write(f'{usd}\n')
@@ -350,7 +350,7 @@ Correct anatomy, five fingers. NO text, letters, speech bubbles, borders, waterm
         self.log('开始画', r['id'])
         ros, scn = self.cast()
         board = self.storyboard(r, ros, scn); d = self.dir(r)
-        if not all((d / f'raw{n}.jpg').exists() for n in range(1, 5)) and (why := self.reach()):
+        if not all((d / f'raw{n}.jpg').exists() for n in range(1, 5)) and self.anime.account_out(r.get('ownerId')) and (why := self.reach()):
             self.log('现在画不了', r['id'], why[:120])
             raise Later('家里的 Mac 现在没连上公司网络，连上后自动接着画')
         with ThreadPoolExecutor(4) as ex:

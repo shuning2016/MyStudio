@@ -7,7 +7,7 @@
 - 每张图画完让 AI 对着定稿图检查一次（少人 / 多人 / 衣服不对 / 眼镜 / 大小比例 / 手脚 / 不在动作中途 / 排成一排），有硬伤自动在这张上改一次；
   全部画完再前后对比一次（道具、站位），有硬伤也自动改一次。还有问题就写在卡片上，生成视频前拦一下，用户确认才继续。
 - 选的视频模型都不收尾帧（Muse）就不画结束画面，结尾的姿势写进下一镜开头。
-- 画图走 Compass（Nano Banana 2.1），同步返回，失败不扣费；写故事和检查走个人 Claude。
+- 画图：Mac 主人自己的任务先用自己的 Gemini 账号（gemini_account.py），用不了就转 Compass（Nano Banana 3，同步返回，失败不扣费）；写故事和检查走个人 Claude。
 """
 import base64, io, json, math, re, shutil, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,13 +15,14 @@ from pathlib import Path
 
 import requests
 import skillbook
+from gemini_account import MODEL as ACCOUNT_MODEL, AccountOut
 from _anime import MAX_EXTRAS, MAX_ITEMS, MAX_VERSIONS, SFX, STYLES, UNCHECKED, VOICES, chosen, clean, ends_of, fit, items_in, missing_people, notes_for, shot_floor, wants_ends, _size
 from sound import Sound
 from maclib import to_jpeg
 from _core import TOOLS
 from planner import PlanError, _shrink, friendly_http, parse_json
 
-IMAGE_MODEL = 'gemini-nano-banana-2.1'
+IMAGE_MODEL = 'gemini-nano-banana-3'   # 走 Compass 时用（2026-12-31 从 2.1 换上来）
 LOOK = {'C': 'hand-drawn 2D Japanese animated film look: clean thin warm-brown line art, flat watercolour-like shading, painted background',
         'A': 'refined 3D animated feature film rendering: soft global illumination, gentle subsurface skin, detailed but uncluttered sets'}
 PARALLEL = 4
@@ -56,8 +57,9 @@ def cast_line(s):
 
 
 class Anime:
-    def __init__(self, planner, library, base, token, out, publish, post=requests.post, log=print, retry_s=5):
-        """publish(路径)->给页面看的链接（7 天）。"""
+    def __init__(self, planner, library, base, token, out, publish, post=requests.post, log=print, retry_s=5, account=None, me=''):
+        """publish(路径)->给页面看的链接（7 天）。account：Mac 主人的 Gemini 账号（GeminiAccount；None = 不用）；me：主人的用户号。"""
+        self.account, self.me = account, me
         self.planner, self.library, self.base, self.token = planner, library, base, token
         self.out, self.publish, self.post, self.log, self.retry_s = Path(out), publish, post, log, retry_s
         self.lock = threading.RLock()
@@ -232,10 +234,27 @@ class Anime:
         return clean(sb, ros)
 
     # ---------- 2 画图 ----------
-    def _image(self, parts, ratio):
-        """返回 (图片字节, 花费)。连接出错、限流、5xx 重试；403 多半是没连公司网络，不重试。"""
+    def mine(self, owner):
+        """这个任务能不能用主人的 Gemini 账号：只有主人自己的才行。"""
+        return bool(self.account and self.me and owner == self.me)
+
+    def account_out(self, owner):
+        """不能只靠 Gemini 账号画的原因；能就返回 ''。"""
+        return self.account.out() if self.mine(owner) else '这个任务画图走 Compass'
+
+    def _image(self, parts, ratio, owner=None):
+        """返回 (图片字节, 花费)。主人自己的任务先用他的 Gemini 账号（不花钱），不行再走 Compass。
+        Compass 连接出错、限流、5xx 重试；403 多半是没连公司网络，不重试。"""
         body = {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': ratio, 'imageSize': '2K'}}}
-        err = ''
+        err = no = ''
+        if self.mine(owner):
+            try:
+                b = self.account.draw(parts, ratio)
+                with self.lock:
+                    self.planner._record('画分镜图', ACCOUNT_MODEL, 0, 0, 0.0, account='gemini')
+                return b, 0.0
+            except AccountOut as e:
+                no = str(e); self.log('这张图转 Compass', no[:160])
         for i in range(3):
             if i:
                 time.sleep(self.retry_s * i)
@@ -247,7 +266,7 @@ class Anime:
                 err = friendly_http(r.status_code, r.text)
                 if r.status_code == 429 or r.status_code >= 500:
                     continue
-                raise PlanError(err)
+                break
             d = r.json(); usd = float((d.get('usageMetadata') or {}).get('priceCostUsd') or 0)
             with self.lock:
                 self.planner._record('画分镜图', IMAGE_MODEL, 0, 0, usd)
@@ -255,7 +274,7 @@ class Anime:
                 if x.get('inlineData') and not x.get('thought'):
                     return base64.b64decode(x['inlineData']['data']), usd
             err = '模型没有返回图片（' + str((d.get('candidates') or [{}])[0].get('finishReason') or '原因不明') + '）'
-        raise PlanError(err)
+        raise PlanError(f'{no}；转 Compass 也没成：{err}' if no else err)
 
     def _ref(self, aid):
         return {'inlineData': {'mimeType': 'image/jpeg', 'data': base64.b64encode(self.library.photo(aid)).decode()}}
@@ -288,7 +307,7 @@ Wide establishing view at adult eye level, clear floor space in the middle for f
                   + (f'\nThe user asks for this change compared with the image below: {fix}. Keep everything else the same.' if fix and old else '')}]
         if fix and old:
             parts.append(self._inline(Path(old['local']).read_bytes()))
-        b, usd = self._image(parts, p['ratio']); self._keep(job, f'plate_{loc["id"]}', f, b, usd, fix or '')
+        b, usd = self._image(parts, p['ratio'], job.get('owner')); self._keep(job, f'plate_{loc["id"]}', f, b, usd, fix or '')
 
     def _item(self, job, it, f):
         """关键道具的定稿图：干净背景上只有这一样东西，后面每一镜都照着它画。"""
@@ -300,7 +319,7 @@ Neutral soft light, so that its true colours and material read clearly. No peopl
                   + (f'\nThe user asks for this change compared with the image below: {fix}. Keep everything else the same.' if fix and old else '')}]
         if fix and old:
             parts.append(self._inline(Path(old['local']).read_bytes()))
-        b, usd = self._image(parts, '1:1'); self._keep(job, f'item_{it["id"]}', f, b, usd, fix or '')
+        b, usd = self._image(parts, '1:1', job.get('owner')); self._keep(job, f'item_{it["id"]}', f, b, usd, fix or '')
 
     @staticmethod
     def _item_refs(p, s, last=False):
@@ -474,7 +493,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         fixes = [f['note']] if f.get('note') else []; first = len(f['v']); base = Path(chosen(f)['local']).read_bytes() if f.get('touch') and chosen(f) else None
         prev = None if base else self._prev(job, i)
         for k in range(2):
-            b, usd = self._image(self._shot_parts(job, i, fixes, base, prev=prev), job['params']['ratio'])
+            b, usd = self._image(self._shot_parts(job, i, fixes, base, prev=prev), job['params']['ratio'], job.get('owner'))
             bad, off = self._look(job, i, b, False)
             self._save_version(job, f'shot_{i + 1:02d}', f, b, usd, bad, off, save)
             if off or not bad or k or len(f['v']) >= MAX_VERSIONS:
@@ -489,7 +508,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         want = [f'This is the LAST frame of the same shot, {s["sec"]} seconds later. Move the characters and props to this final pose (Chinese): {s["end"]}', f'What happened in between (Chinese): {s["action"]}', 'Camera, set, light, clothes and drawing style stay exactly as in the image; anything not mentioned stays where it is'] + fixes
         base, same = start, False
         for k in range(2):
-            b, usd = self._image(self._shot_parts(job, i, want, base, last=True, same=same), p['ratio'])
+            b, usd = self._image(self._shot_parts(job, i, want, base, last=True, same=same), p['ratio'], job.get('owner'))
             bad, off = self._look(job, i, b, True)
             self._save_version(job, f'end_{i + 1:02d}', f, b, usd, bad, off, save)
             if off or not bad or k or len(f['v']) >= MAX_VERSIONS:
@@ -501,7 +520,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         """前后对比查出来的硬伤：在现在用的这张上带着问题改一次，再单张检查一遍。改出来的问题更多就还用原来那张。"""
         old = chosen(f); p = job['params']
         fixes = [x[len(CROSS):] if x.startswith(CROSS) else x for x in problems]
-        b, usd = self._image(self._shot_parts(job, i, fixes, Path(old['local']).read_bytes(), last=last, prev=None if last else self._prev(job, i), same=True), p['ratio'])
+        b, usd = self._image(self._shot_parts(job, i, fixes, Path(old['local']).read_bytes(), last=last, prev=None if last else self._prev(job, i), same=True), p['ratio'], job.get('owner'))
         bad, off = self._look(job, i, b, last); keep = f['pick']
         self._save_version(job, f'{"end" if last else "shot"}_{i + 1:02d}', f, b, usd, bad, off, save)
         own = lambda v: [x for x in v.get('problems') or [] if not x.startswith(CROSS)]
@@ -654,7 +673,7 @@ Correct anatomy, five fingers, paws on animals. No text, letters, captions, wate
         from pipeline import last_frame
         i = s['i']; tail = (last_frame(video), REAL_TAIL); f = dict(v=[], pick=0); fixes, base, ratio = [], None, job['params']['ratio']
         for k in range(2):
-            b, usd = self._image(self._shot_parts(job, i, fixes, base, prev=tail, real=True), ratio)
+            b, usd = self._image(self._shot_parts(job, i, fixes, base, prev=tail, real=True), ratio, job.get('owner'))
             bad, off = self._look(job, i, b, False)
             self._save_version(job, f'chain_{i + 1:02d}', f, b, usd, bad, off, lambda: None)
             if off or not bad:

@@ -40,7 +40,7 @@ class Stopped(BaseException):
 class Worker:
     def __init__(self, db, blob, base, token, outdir, http_get=None, submit=compass_submit, check=compass_check,
                  poll_s=5, check_s=15, log=print, planner=None, max_usd=None, retry_s=5,
-                 claude_key='', library=None, share=None, unshare=None, claude_accounts=(), codex='', muse=None):
+                 claude_key='', library=None, share=None, unshare=None, claude_accounts=(), codex='', muse=None, account=None, me=''):
         self.share, self.unshare = share, unshare   # 把原片临时传到公网给 Seedance 编辑用
         self.library = library   # maclib.MacLibrary：取素材库里的照片、音乐、skill
         self.retry_s = retry_s
@@ -66,7 +66,7 @@ class Worker:
         self.check_compass = False   # 同上：要用 Compass 的那一步开始前查一次能不能连上
         self.wait_compass = {}   # 因为连不上 Compass 退回排队的生成任务 → 退回的时间；隔 2 分钟再试
         from animator import Anime
-        self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s)   # 动画故事
+        self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s, account=account, me=me)   # 动画故事
 
     def _publish_image(self, f):
         """分镜图传一份给手机看。传不上去（例如云端存储出问题）不能让已经画好、付过钱的图算失败：图留在 Mac 上，返回 ''。"""
@@ -173,11 +173,11 @@ class Worker:
         return ''
 
     def needs_compass(self, job, kind):
-        """这一步要不要用 Compass：画分镜图一定要；生成/重做时，还要提交付费视频工具、或动画（配音、接尾帧）才要。
+        """这一步要不要用 Compass：画分镜图要（Mac 主人的 Gemini 账号还有额度时不用）；生成/重做时，还要提交付费视频工具、或动画（配音、接尾帧）才要。
         Muse 我的账号不走 Compass。AI 配乐在视频拍完后才用，不为它拦住拍视频（2026-12-23：Muse 的视频因为配乐一直没开始）；
         到时候还连不上就先给没配乐的版本，页面上可以点「补上配乐」。"""
         if kind == 'draw':
-            return True
+            return bool(self.anime.account_out(job.get('owner')))
         if kind not in ('gen', 'redo'):
             return False
         p = job.get('params') or {}
@@ -197,10 +197,10 @@ class Worker:
             self.last_beat = time.time()
 
     def load(self, jid):
-        rows, _ = self.db.q('SELECT id, created, updated, status, prompt, params, tasks, request_url, error, stops FROM MyVideoJob WHERE id=?', [jid])
+        rows, _ = self.db.q('SELECT id, created, updated, status, prompt, params, tasks, request_url, error, stops, owner FROM MyVideoJob WHERE id=?', [jid])
         r = rows[0]
         return {'id': r['id'], 'status': r['status'], 'prompt': r['prompt'], 'params': json.loads(r['params']),
-                'tasks': json.loads(r['tasks']), 'request_url': r.get('request_url'), 'error': r.get('error'), 'stops': int(r.get('stops') or 0)}
+                'tasks': json.loads(r['tasks']), 'request_url': r.get('request_url'), 'error': r.get('error'), 'stops': int(r.get('stops') or 0), 'owner': r.get('owner')}
 
     # ---------- 主循环 ----------
     def resume(self):
@@ -712,14 +712,14 @@ def blob_problem(e):
     return f'手机用的存储（Cloudflare R2）上传失败：{type(e).__name__}'
 
 
-def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=(), codex='', muse=None):
+def from_env(env, base, token, outdir, log=print, claude_key='', library=None, claude_accounts=(), codex='', muse=None, account=None, me=''):
     """server.py 用：配置齐全才返回 Worker。"""
     from _mvqueue import turso_from_env, store_from_env
     db = turso_from_env(env)
     store = store_from_env(env)
     if not (db and store and base and token):
         return None
-    return Worker(db, store, base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts, codex=codex, muse=muse)
+    return Worker(db, store, base, token, outdir, log=log, claude_key=claude_key, library=library, claude_accounts=claude_accounts, codex=codex, muse=muse, account=account, me=me)
 
 
 if __name__ == '__main__':

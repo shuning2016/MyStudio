@@ -116,7 +116,7 @@ dialog img{width:100%;max-height:56vh;object-fit:contain;border-radius:14px;back
 <script src="/lib.js"></script>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=v=>'$'+(+v).toFixed(2);
-const IMG=.087,BUSY=['plan_queued','planning','draw_queued','drawing','queued','claimed','running','redo_queued','redoing'];
+const IMG=.097,BUSY=['plan_queued','planning','draw_queued','drawing','queued','claimed','running','redo_queued','redoing'];
 const S={style:'C',dur:30,ratio:'16:9',who:[],scenes:[],sceneMode:'auto'};let WANT='',CAST={},SCENES={},J=null,SB=null,MARK={},TOOL='muse',OPT={subs:true,voice:true,title:true,twos:false},SOUND='music',META={voices:{},sfx:[]},Q={},timer=0,seen='',busy=false;
 const STY={C:'手绘',A:'精致 3D'};
 async function api(path,body){let r;try{r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});}catch(e){throw new Error('网络不通，请稍后再试');}
@@ -215,7 +215,7 @@ function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),
   <details class="sec"><summary style="cursor:pointer;font-weight:700">不喜欢，让 AI 重写</summary><textarea id="rn" rows="2" placeholder="想怎么改？比如：结尾换成爸爸也偷吃了" style="margin-top:8px"></textarea><button class="btn sub" id="rw" style="margin-top:8px">重写分镜 · 约 $0.6</button></details>
   <div class="sec" id="bt"><h3>用哪个模型生成视频 <span class="mut">先定好，画图时按它来</span></h3><div class="opts">${TL.map(([k,n])=>`<button class="opt ${TOOL===k?'on':''}" aria-pressed="${TOOL===k}" data-bt="${k}">${esc(n)}</button>`).join('')}</div>
     <p class="mut" style="margin-top:6px">${noEnd()?'这个模型只收开始画面：不画结束画面、不收这部分钱，结尾的姿势写进下一镜的开头。':'这个模型收结束画面：写了「结束的画面」的镜头会多画一张，让动作落到位。'}之后生成时还能换。</p></div>
-  <div class="bar">${newBtn}<button class="btn main" id="dr">画分镜图 · 约 ${money(need()*IMG)}</button></div>`;
+  <div class="bar">${newBtn}<button class="btn main" id="dr">画分镜图 · 最多约 ${money(need()*IMG)}</button></div>`;
   const q=s=>c.querySelectorAll(s);
   q('[data-bt]').forEach(x=>x.onclick=()=>{TOOL=x.dataset.bt;drawBoard();});
   q('[data-ex]').forEach(x=>x.oninput=()=>{const s=SB.shots[x.dataset.ex];s.extras=readExtras(x.value);delete s.end_who;});
@@ -223,7 +223,7 @@ function drawBoard(){const c=$('c2'),R=J.params.roster.chars,all=Object.keys(R),
   q('[data-wear]').forEach(x=>x.onchange=()=>{const c=SB.cast.find(y=>y.name===x.dataset.wear);if(c)c.outfit=x.value;else SB.cast.push({name:x.dataset.wear,outfit:x.value});});
   q('[data-loc]').forEach(x=>x.oninput=()=>SB.locs[x.dataset.loc].desc=x.value);q('[data-f]').forEach(x=>x.oninput=()=>SB[x.dataset.f]=x.value);
   q('[data-item]').forEach(x=>x.oninput=()=>SB.items[x.dataset.item].desc=x.value);q('[data-noitem]').forEach(x=>x.onclick=()=>{SB.items.splice(+x.dataset.noitem,1);drawBoard();});
-  q('[data-s]').forEach(x=>x.oninput=()=>{const s=SB.shots[x.dataset.s];s[x.dataset.k]=x.value;if(['action','end'].includes(x.dataset.k))delete s.end_who;if(x.dataset.k==='end')$('dr').textContent=`画分镜图 · 约 ${money(need()*IMG)}`;});
+  q('[data-s]').forEach(x=>x.oninput=()=>{const s=SB.shots[x.dataset.s];s[x.dataset.k]=x.value;if(['action','end'].includes(x.dataset.k))delete s.end_who;if(x.dataset.k==='end')$('dr').textContent=`画分镜图 · 最多约 ${money(need()*IMG)}`;});
   q('[data-more]').forEach(d=>d.querySelectorAll('[data-sx] select,[data-sx] input').forEach(x=>x.onchange=()=>SB.shots[d.dataset.more].sfx=readSfx(d)));q('[data-fade]').forEach(x=>x.onchange=()=>SB.shots[x.dataset.fade].fade=x.checked);
   q('#bv select,#bv input').forEach(x=>x.onchange=()=>{const v=readVoices($('bv'));SB.cast=SB.cast.map(c=>({...c,...v.find(y=>y.name===c.name)}));});q('[data-sec]').forEach(x=>x.onchange=()=>{SB.shots[x.dataset.sec].sec=+x.value;drawBoard();});
   q('[data-w]').forEach(x=>x.onclick=()=>{const s=SB.shots[x.dataset.w],n=x.dataset.n;s.who=s.who.includes(n)?s.who.filter(y=>y!==n):[...s.who,n];delete s.end_who;drawBoard();});

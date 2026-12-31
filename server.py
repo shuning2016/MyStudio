@@ -68,6 +68,9 @@ CLAUDE_KEY = _claude_key()
 # 写动作提示词和成片复核先用个人 Codex（PX）；MYSTUDIO_CODEX=off 关掉、全部走 Claude
 CODEX_HOME = '' if _ENV.get('MYSTUDIO_CODEX') == 'off' else os.path.expanduser(_ENV.get('MYSTUDIO_CODEX_HOME') or '~/.codex-personal')
 CLAUDE_ACCOUNTS = () if _ENV.get('MYSTUDIO_CLAUDE') == 'api' else tuple(x for x in (_ENV.get('MYSTUDIO_CLAUDE_ACCOUNTS') or 'pro,work').split(',') if x.strip())
+# 画图先用 Shuning 自己的 Gemini 账号（官方命令行 agy，2026-12-31）；.env.local 写 MYSTUDIO_GEMINI=off 关掉、全部走 Compass
+from gemini_account import AGY, GeminiAccount  # noqa: E402
+GEMINI = GeminiAccount(log=lambda *a: print(time.strftime('%H:%M:%S'), '[Gemini]', *a, flush=True)) if _ENV.get('MYSTUDIO_GEMINI') != 'off' and Path(AGY).exists() else None
 RELAY_ENV = _relay_env()
 if _ENV.get('INTERNAL_HOST_SUFFIXES'):
     os.environ.setdefault('INTERNAL_HOST_SUFFIXES', _ENV['INTERNAL_HOST_SUFFIXES'])
@@ -371,13 +374,13 @@ if __name__ == '__main__':
         os.makedirs(os.path.expanduser('~/Movies/MyStudio-Muse'), exist_ok=True)
         threading.Thread(target=muse_watch, daemon=True).start()
     if TOKEN and BASE:   # 本机版的取件员：处理本机页面提交的任务
-        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, http_get=local_get, muse=MUSE,
+        lw = worker.Worker(LOCAL_DB, LOCAL_BLOB, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, http_get=local_get, muse=MUSE, account=GEMINI, me=LOCAL_OWNER,
                            share=(share_with(RELAY_BLOB) if RELAY_BLOB else None), unshare=lambda u: RELAY_BLOB and RELAY_BLOB.delete([u]), poll_s=2,
                            log=lambda *a: print(time.strftime('%H:%M:%S'), '[本机]', *a, flush=True))
         lw.lessons = LIB_DB   # 经验库和素材库放同一个库：本机和取件员共用一份
         threading.Thread(target=lw.loop, daemon=True).start()
     if os.environ.get('MYVIDEO_WORKER', '1') != '0':
-        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, muse=MUSE, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
+        w = worker.from_env(RELAY_ENV, BASE, TOKEN, OUTS, claude_key=CLAUDE_KEY, claude_accounts=CLAUDE_ACCOUNTS, codex=CODEX_HOME, library=LIBRARY, muse=MUSE, account=GEMINI, me=LOCAL_OWNER, log=lambda *a: print(time.strftime('%H:%M:%S'), '[取件员]', *a, flush=True))
         if w:
             w.lessons = LIB_DB
             threading.Thread(target=w.loop, daemon=True).start()

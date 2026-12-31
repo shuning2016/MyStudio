@@ -34,8 +34,9 @@ BOARD = dict(panels=[dict(who=[dict(name='王珂', outfit='校服'), dict(name='
 
 class Anime:
     def __init__(self): self.n = 0; self.parts = []; self.fail = 0; self.lock = threading.Lock()
+    def account_out(self, owner): return '走 Compass'
     def _ref(self, a): return {'ref': a}
-    def _image(self, parts, ratio):
+    def _image(self, parts, ratio, owner=None):
         with self.lock:
             self.n += 1; self.parts.append(parts); bad = self.fail > 0; self.fail -= bad
         if bad: raise PlanError('画不出来')
