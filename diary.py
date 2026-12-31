@@ -57,6 +57,7 @@ class Diary:
         now = time.time()
         rows, _ = self.db.q(f"SELECT {COLS} FROM DiaryArt WHERE status IN ('queued') OR (status='done' AND "
                             "(videoStatus IN ('queued','making') OR saveStatus='queued')) ORDER BY queuedAt LIMIT 10", [])
+        self.forget()
         for r in rows:
             r['rev'] = int(r['rev'])
             step = 'draw' if r['status'] == 'queued' else 'save' if r['saveStatus'] == 'queued' else 'video'
@@ -66,6 +67,18 @@ class Diary:
                     continue      # 一次只画一篇
                 self.busy.add(job)
             threading.Thread(target=self.run, args=(r, step), daemon=True).start()
+
+    def forget(self):
+        """日记的主人说了「不要」的漫画：这台 Mac 上的底稿也删掉。"""
+        if not self.out.exists() or not any(self.out.iterdir()):
+            return
+        rows, _ = self.db.q("SELECT id FROM DiaryArt WHERE status='declined'", [])
+        for r in rows:
+            name = re.sub(r'[^A-Za-z0-9_-]', '', r['id'])
+            if any(i == r['id'] for i, _ in self.busy) or not name:
+                continue                              # 手上还在画的那版先停下（版本号变了会自己停），下一轮再删
+            for d in self.out.glob(f'{name}-[0-9]*'):
+                shutil.rmtree(d, ignore_errors=True); self.log('主人说不要，底稿删了', r['id'])
 
     def run(self, r, step):
         job = (r['id'], step); col = {'draw': ('status', 'error'), 'video': ('videoStatus', 'videoError'), 'save': ('saveStatus', 'saveError')}[step]

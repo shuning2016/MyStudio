@@ -152,4 +152,11 @@ check('视频没做成：漫画照样在', row('a2')['videoStatus'] == 'failed' 
 db.q("UPDATE DiaryArt SET saveStatus='queued' WHERE id='a1'", []); go(d, lambda: row('a1')['saveStatus'] in ('saved', 'failed'))
 a = db.q("SELECT kind, name, status, owner FROM MyVideoAsset ORDER BY kind", [])[0]
 check('图和视频进了本人的素材库', row('a1')['saveStatus'] == 'saved' and [(x['kind'], x['status'], x['owner']) for x in a] == [('image', 'ready', 'u1'), ('video', 'ready', 'u1')], (row('a1')['saveError'], a))
+
+# 8 主人说「不要」：这台 Mac 上的底稿也删，别的不动
+had = [x.name for x in (td / 'out' / 'diary').iterdir()]
+(td / 'out' / 'diary' / 'a10-1').mkdir()
+db.q("UPDATE DiaryArt SET status='declined', rev=rev+1, body='', title='' WHERE id='a1'", []); n = anime.n; d.tick(); time.sleep(.3)
+left = [x.name for x in (td / 'out' / 'diary').iterdir()]
+check('说不要：底稿删了，别篇的还在，也不再画', any(x.startswith('a1-') for x in had) and not any(x.startswith('a1-') for x in left) and 'a10-1' in left and any(x.startswith('a2-') for x in left) and anime.n == n, (had, left))
 print('全部通过' if ok else '有失败'); sys.exit(0 if ok else 1)
