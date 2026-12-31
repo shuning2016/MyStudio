@@ -136,7 +136,7 @@ class Diary:
 {r["body"][:8000]}
 """
 
-家里人（名字照抄；Wang Ke=王珂，Wang Jia=王珈，Xihua / Hana=西花，Mom=妈妈，Dad=爸爸）：
+家里人（名字照抄。日记和署名里也会这样叫：Ke、Wang Ke=王珂，Jia、Wang Jia=王珈，Xihua=西花，Hanli、Mom=妈妈，Shuning、Dad=爸爸）：
 {people}
 {ros["notes"][:1500]}
 
