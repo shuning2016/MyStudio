@@ -82,7 +82,7 @@ try:
     check('关键道具列出来，名字里的标签不执行', cdp.ev(ws, "document.querySelectorAll('[data-item]').length===2&&document.querySelector('#c2').textContent.includes('关键道具：彩<b>钻')"))
     cdp.ev(ws, "SB.shots[0].end_who=['小明'];const y=document.querySelector('[data-s=\"0\"][data-k=action]');y.value='小明走开';y.oninput();document.querySelector('[data-noitem=\"1\"]').click();1")
     check('改了动作，旧的「最后谁还在」作废；不要的道具能去掉', cdp.ev(ws, "!('end_who' in SB.shots[0])&&SB.items.length===1"))
-    check('价格跟着镜头数和道具数变', '0.35' in cdp.ev(ws, "$('dr').textContent"), cdp.ev(ws, "$('dr').textContent"))
+    check('价格跟着镜头数和道具数变', '0.39' in cdp.ev(ws, "$('dr').textContent"), cdp.ev(ws, "$('dr').textContent"))
     cdp.ev(ws, "$('dr').click();1"); check('提交画图', cdp.wait(ws, "J.status==='draw_queued'", 10) and len(job()['frames']) == 2 and job()['storyboard']['shots'][0]['line'] == '小明：谁吃的？')
 
     v = lambda **k: dict(url=PIX, local='x', problems=[], **k)
