@@ -21,7 +21,7 @@ class FakeDB:
         self.c = sqlite3.connect(':memory:', check_same_thread=False); self.c.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         for s in SCHEMA: self.c.execute(s)
-        from _owner import migrate; migrate(self)   # 归属人、停止次数两列：正式库里没有这一列时，取件员启动会这样补上
+        self.c.execute('ALTER TABLE MyVideoJob ADD COLUMN owner TEXT'); from _stop import ensure; ensure(self)   # 正式库里没有这一列时，取件员启动会这样补上
 
     def q(self, sql, args=()):
         check_tables(sql)
