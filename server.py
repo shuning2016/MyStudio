@@ -180,6 +180,22 @@ LIBRARY = MacLibrary(LIB_DB, ROOT / 'library', local_get, blob=RELAY_BLOB, find_
                      log=lambda *a: print(time.strftime('%H:%M:%S'), '[素材库]', *a, flush=True))
 
 
+def diary_start(w):
+    """日记变漫画（diary.py）。.env.local 里有 DIARY_MAC_KEY 才开。"""
+    key = _ENV.get('DIARY_MAC_KEY', '')
+    if not key:
+        return print('日记变漫画没开：.env.local 里没有 DIARY_MAC_KEY', flush=True)
+    from diary import Diary
+    from _owner import Owned
+    say = lambda *a: print(time.strftime('%H:%M:%S'), '[日记]', *a, flush=True)
+    d = Diary(RELAY_DB, LIBRARY, w.anime, MUSE, _ENV.get('DIARY_SITE') or 'https://family.fuofuo.com', key, OUTS,
+              lambda who: Owned(LIB_DB, who or LOCAL_OWNER), log=say, reach=w.compass_reach,
+              planner=planner.Planner(BASE, TOKEN, log=say, accounts=tuple(a for a in CLAUDE_ACCOUNTS if a != 'work')))   # 日记是私事：不走公司席位
+    threading.Thread(target=d.loop, daemon=True).start()
+    print('日记变漫画已启动', flush=True)
+    return d
+
+
 # ---------------- HTTP ----------------
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
@@ -366,6 +382,7 @@ if __name__ == '__main__':
             w.lessons = LIB_DB
             threading.Thread(target=w.loop, daemon=True).start()
             print('取件员已启动：手机在 myvideo.fuofuo.com 提交的任务会由这台 Mac 处理', flush=True)
+            diary_start(w)
         else:
             print('取件员未启动：缺少 Turso / R2 配置', flush=True)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)

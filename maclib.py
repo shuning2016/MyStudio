@@ -33,6 +33,7 @@ class MacLibrary:
         self.drop = drop
         self.db, self.root, self.get, self.blob, self.find_job, self.log = db, Path(root), get, blob, find_job, log
         self.root.mkdir(parents=True, exist_ok=True)
+        self.diary_dir = self.root.parent / 'outputs' / 'diary'
 
     def path(self, a):
         if not re.fullmatch(r'[a-f0-9]{16}', a['id']) or not re.fullmatch(r'[a-z0-9]{1,8}', a.get('ext') or ''):
@@ -125,6 +126,19 @@ class MacLibrary:
         tmp = self.root / f'{a["id"]}.jpg.part'
         try:
             shutil.copyfile(src, tmp); self._install(a, 'jpg', tmp, raw)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _op_diary(self, a, td, raw):
+        """日记漫画、视频：文件是 diary.py 做的，在 outputs/diary/ 里，复制一份进素材库。"""
+        if not re.fullmatch(r'[A-Za-z0-9_]+', str(td['art'])) or td['name'] not in ('page.jpg', 'video.mp4'):
+            raise ValueError('日记文件不对')
+        src = self.diary_dir / f'{td["art"]}-{int(td["rev"])}' / td['name']
+        if not src.is_file():
+            raise ValueError('这个文件已经不在 Mac 上了')
+        tmp = self.root / f'{a["id"]}.{a["ext"]}.part'
+        try:
+            shutil.copyfile(src, tmp); self._install(a, a['ext'], tmp, raw)
         finally:
             tmp.unlink(missing_ok=True)
 

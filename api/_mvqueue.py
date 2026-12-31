@@ -8,13 +8,13 @@
 import json, os, re, time
 import requests
 
-TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset', 'MyVideoLogin', 'MyVideoLoginLog', 'MyVideoMuse')
+TABLES = ('MyVideoJob', 'MyVideoWorker', 'MyVideoFolder', 'MyVideoAsset', 'MyVideoLogin', 'MyVideoLoginLog', 'MyVideoMuse', 'DiaryArt')   # DiaryArt：日记变漫画的交接单，表由 Fuofuo 建（见 diary.py）
 BLOB_API = 'https://vercel.com/api/blob'
 
 
 # ---------------- Turso（HTTP pipeline） ----------------
 def check_tables(sql):
-    """只允许访问 MyVideo 开头的这几张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
+    """只允许访问 TABLES 里的这几张表（这个库同时是 Fuofuo 家庭网站的正式库）。"""
     names = [n for n in re.findall(r'\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)', sql, re.I)
              if n.upper() not in ('SET', 'SELECT')]
     if not names or any(n not in TABLES for n in names):
