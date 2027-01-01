@@ -13,7 +13,7 @@
 - 重启后：有任务 ID 的段继续查询；停在 submitting 且没有 ID 的标 unknown，不重提；
 - 某段失败后，还没提交的段一律不再提交（不再继续花钱），已在跑的段等它结束以便记下费用。
 """
-import os, re, shutil, subprocess, tempfile, time
+import os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from _core import segments, strip_duration_words, RATIO_VAL
@@ -252,8 +252,8 @@ def stitch(paths, out, audio=True, smooth=True, cuts=None, times=None, lossless=
     if smooth and len(paths) > 1:
         try:
             return _stitch_smooth(paths, out, audio, cuts, times, enc, trim_only=smooth == 'trim')
-        except Exception:
-            pass
+        except Exception as e:  # 退回直接拼也要留下原因，不然接缝没修只能靠猜（2027-01-01）
+            print(f'[stitch] 修接缝失败，退回直接拼：{type(e).__name__}: {str(e)[-600:]}', file=sys.stderr, flush=True)
     return _stitch_plain(paths, out, audio, [True] * len(paths) if every else cuts, times, enc)
 
 

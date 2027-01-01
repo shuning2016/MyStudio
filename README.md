@@ -77,7 +77,7 @@ Compass 网关只允许公司网络内提交任务（2026-12-17 实测公网服�
 - 照片按顺序两两作首尾帧：图1→图2、图2→图3……每张照片一定出现；单段放不下的时长，从上一段最后一帧接着生成；最后用 ffmpeg 拼成一条。
 - 提示词里写的时长（如「二十秒」）页面会自动同步到时长设置；提交给模型的分段提示词会去掉时长字样，避免模型自己拉长（可灵曾因此出 20 秒、扣双倍）。
 - 某段失败后不再提交后面的段；已完成的段留在 `outputs/`。
-- **Mac 需要 ffmpeg**：`brew install ffmpeg`，或把 imageio-ffmpeg 轮子里的 `ffmpeg-macos-aarch64-*` 放到 `~/.local/bin/ffmpeg`；也可用环境变量 `FFMPEG_BIN` 指定。
+- **Mac 需要带 libass 的 ffmpeg**（烧字幕要 `ass` 滤镜）：Homebrew 的 `ffmpeg` 9.x 没有 libass，要装 `brew install ffmpeg-full`（keg-only），再 `ln -s /opt/homebrew/opt/ffmpeg-full/bin/ffmpeg ~/.local/bin/ffmpeg`。服务的 PATH 里 `~/.local/bin` 排在前面，`scripts/run_tests.sh` 也优先用它；也可用环境变量 `FFMPEG_BIN` 指定。检查：`ffmpeg -filters | grep ' ass '`。
 - 测试：`python3 tests/pipeline_test.py`、`python3 tests/relay_test.py`（都不连外部服务）。
 
 ## 裁照片不切人（2026-12-18）

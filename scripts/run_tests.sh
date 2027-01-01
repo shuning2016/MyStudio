@@ -7,7 +7,8 @@
 # 用法：bash scripts/run_tests.sh            全部
 #      bash scripts/run_tests.sh chain sound  只跑名字里带这些词的
 cd "$(dirname "$0")/.."
-export FFMPEG_REAL="${FFMPEG_REAL:-$(command -v ffmpeg || echo "$HOME/.local/bin/ffmpeg")}"
+# 优先 ~/.local/bin/ffmpeg（ffmpeg-full，带 libass）：Homebrew 的 ffmpeg 9.x 没有 ass 滤镜，烧字幕的 10 套测试会挂（2027-01-01）
+export FFMPEG_REAL="${FFMPEG_REAL:-$([ -x "$HOME/.local/bin/ffmpeg" ] && echo "$HOME/.local/bin/ffmpeg" || command -v ffmpeg)}"
 export FFMPEG_BIN="$PWD/scripts/ffmpeg_lowcpu.sh" FFMPEG_THREADS=2
 P="${TEST_PARALLEL:-2}"; out="$(mktemp -d)"; me="$PWD"
 stop() {
@@ -24,5 +25,5 @@ export -f run; export out
 { echo "$rest" | grep . | xargs -P "$P" -I{} bash -c 'run {}'; for f in $ui; do run "$f"; done; } > "$out/summary" &
 wait $!; cat "$out/summary"
 n=$(grep -c . "$out/summary"); bad=$(grep -c '^❌' "$out/summary")
-for f in $(grep '^❌' "$out/summary" | sed 's/^❌ //'); do echo "---- $f"; grep -E '^(❌|✗)|Error' "$out/$f.log" | head -6; done
+for f in $(grep '^❌' "$out/summary" | sed 's/^❌ //'); do echo "---- $f"; grep -E '^(❌|✗)|Error|^\[stitch\]' "$out/$f.log" | head -8; done
 echo "共 $n 套，失败 $bad"; rm -rf "$out"; [ "$bad" -eq 0 ]
