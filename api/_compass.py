@@ -183,6 +183,11 @@ def friendly_reject(tool, status, text):
         who = {'seedance': 'Seedance', 'kling': '可灵', 'veo': 'Veo', 'muse': 'Muse', 'enhance': '画质增强'}.get(tool, tool)
         return (f'{who} 认为{which or "某张"}照片里有真人，按隐私规则拒绝了（没有扣费）。'
                 f'有人物的照片请改用可灵或 Veo，或换成没有清晰人脸的照片。')
+    if 'provider is not enabled' in text:   # 2027-01-01：Compass 项目关掉了 fal 通道，Muse Video 2 走的就是它
+        if tool == 'muse':
+            return ('Compass 这边关掉了 Muse Video 2 的通道（fal 没对这个项目开通），不是提示词或照片的问题，也没有扣费。'
+                    '请改用「Muse 我的账号」（用自己账号的每周额度），或换 Seedance / 可灵；要恢复得请 Compass 管理员给项目开通 fal。')
+        return f'Compass 这边没给项目开通这个工具的通道，不是提示词或照片的问题，也没有扣费；请换别的工具。（原文：{text[:160]}）'
     return f'提交被拒（HTTP {status}）：{text[:300]}'
 
 
