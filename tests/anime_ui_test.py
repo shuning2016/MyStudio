@@ -126,9 +126,10 @@ try:
     cdp.ev(ws, "document.querySelectorAll('[data-aiss]')[1].click();document.querySelector('[data-afix]').click();1"); cdp.wait(ws, "$('cf').open", 10)
     check('按问题重做前确认价格', '重做第 1 镜' in cdp.ev(ws, "$('cfP').textContent") and '$' in cdp.ev(ws, "$('cfP').textContent"), cdp.ev(ws, "$('cfP').textContent"))
     cdp.ev(ws, "$('cfY').click();1"); check('按问题重做排队，带着勾选的问题', cdp.wait(ws, "J.status==='redo_queued'", 10) and [len(x.get('takes') or []) for x in cdp.ev(ws, 'J.tasks[0].segs')] == [2, 1] and cdp.ev(ws, "J.tasks[0].segs[0].takes[1].issues[0].desc") == '脸<b>变了', cdp.ev(ws, "[J.status,window.LAST,$('cf').open,busy].join('|')"))
-    held = copy.deepcopy(t); held[0].update(status='held', video=None, review=None, scout=dict(seg=0, state='ask', retried=True, issues=['人物：脸变了'])); held[0]['segs'][0]['status'] = 'done'; held[0]['segs'][1]['status'] = 'held'
+    held = copy.deepcopy(t); held[0].update(status='held', video=None, review=None, scout=dict(seg=0, state='ask', tries=2, issues=['人物：脸变了'])); held[0]['segs'][0]['status'] = 'done'; held[0]['segs'][1]['status'] = 'held'
     mac('held', tasks=held); cdp.ev(ws, 'watch(J.id);1')
-    check('试拍有问题：等你决定，说明已自动重拍过', cdp.wait(ws, "$('c4').textContent.includes('等你决定')&&$('c4').textContent.includes('自动重拍过一次')&&document.querySelectorAll('[data-scout]').length===2", 15)); check('375px 等你决定不溢出', not wide(ws)); shot(ws, '7c')
+    n_sc = 3 if held[0].get('tool') == 'museapp' else 2
+    check('试拍有问题：等你决定，写明试了几次；我的 Muse 多一个「改好再试一次」', cdp.wait(ws, f"$('c4').textContent.includes('等你决定')&&$('c4').textContent.includes('已经试了 2 次')&&document.querySelectorAll('[data-scout]').length==={n_sc}", 15), held[0].get('tool')); check('375px 等你决定不溢出', not wide(ws)); shot(ws, '7c')
     cdp.ev(ws, "document.querySelector('[data-scout=\"1\"]').click();1"); check('照样拍完：剩下的重新排队', cdp.wait(ws, "J.status==='queued'&&J.tasks[0].segs[1].status==='queued'", 10))
     mac('needs_fix', tasks=bad); jid_ = cdp.ev(ws, 'J.id'); ws.call('Page.navigate', url=f'http://127.0.0.1:{PORT}/simple.html#job={jid_}')
     check('照片视频页：待处理标签、每段报价按钮，留在这页', cdp.wait(ws, "location.pathname.includes('simple')&&/约 \\$/.test(document.querySelector('[data-qcfix]')?.textContent||'')", 15) and cdp.ev(ws, "$('results').textContent.includes('AI 检查发现问题，待处理')&&[...$('results').querySelectorAll('.pill')].some(x=>x.textContent==='待处理')")); check('375px 照片视频页待处理不溢出', not wide(ws)); shot(ws, '7d')

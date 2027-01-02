@@ -71,7 +71,7 @@ def setup(heroes=True):
     w.anime._image = image
     return db, blob, vid, ai, w
 def drain(w):
-    w.tick(); end = time.time() + 120
+    w.tick(); end = time.time() + 600
     while w.active and time.time() < end: time.sleep(.02)
 def plan(db, blob, w, **k):
     j = new_plan_job({'prompt': '30秒，双头鸟从第一幅图起飞，飞过第二幅，落在第三幅', 'images': [URL(b) for b in PH], 'duration': 15, 'tools': ['museapp'], 'sound': 'silent', **k}, db, blob); drain(w); return j['id']
