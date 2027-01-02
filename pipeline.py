@@ -34,7 +34,8 @@ SCOUT_MIN_REST_USD = 1.0
 def scout_pick(t, photos=()):
     """选最可能出错的一段（段号）；不值得先试的返回 None。风险：画面里人多 > 每秒动作多 > 时长长。"""
     segs = t.get('segs') or []
-    if len(segs) < SCOUT_MIN_SEGS or any(s.get('task_id') for s in segs):
+    free = free_tool(t.get('tool'))   # 我的 Muse：省的是每周额度和等的时间，两段以上就先试，不看金额
+    if len(segs) < (2 if free else SCOUT_MIN_SEGS) or any(s.get('task_id') for s in segs):
         return None
     total = sum(float(s['duration']) for s in segs) or 1
     cands = [s for s in segs if s.get('first') != 'prev' and not s.get('chain')]   # 要等上一镜的段不能先拍
@@ -46,7 +47,7 @@ def scout_pick(t, photos=()):
         acts = len([x for x in re.split(r'[，,。；;、]|然后|接着|随后', s.get('beat') or '') if len(x.strip()) > 1])
         return people * 2 + acts / max(1.0, float(s['duration'])) * 10 + float(s['duration']) * .1
     pick = max(cands, key=risk)
-    if t.get('anime') and free_tool(t.get('tool')):   # 不花钱：省的是 Muse 的额度和时间，不设金额门槛
+    if free:
         return pick['i']
     rest = float(t.get('usd_est') or 0) * (1 - float(pick['duration']) / total)
     return pick['i'] if rest >= SCOUT_MIN_REST_USD else None
@@ -492,7 +493,7 @@ class Pipeline:
                  make_music=None, cine=True, scout=None, scout_fix=None, chain=None):
         """publish(task, local_path, src_url) -> 给页面播放的链接。make_music(prompt, seconds) -> (字节, 扩展名)。
         scout(job_id, 任务, 段) -> 严重问题列表（空 = 没问题）：难的一段先拍完后由它让 AI 看一眼；None = 不先试。
-        scout_fix(job_id, 任务, 段, 问题) -> 是否已按问题改好这一段的提示词（免费工具试拍有问题时自动重拍一次用）。"""
+        scout_fix(job_id, 任务, 段, 问题) -> 是否已按问题改好这一段的提示词（用户选「改好这段再试一次」时用）。"""
         self.base, self.token, self.submit, self.check, self.get = base, token, submit, check, get
         self.make_music = make_music
         self.out = Path(outdir); self.publish, self.log = publish, log
@@ -522,6 +523,8 @@ class Pipeline:
                 if s['status'] == 'submitting' and not s.get('task_id'):
                     s['status'] = 'unknown'
                     s['error'] = '提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提'
+            if (t.get('scout') or {}).get('state') == 'again' and t['status'] not in TASK_FINAL:
+                self._reshoot(job_id, t)
             if 'scout' not in t and self.scout and t['status'] not in TASK_FINAL:
                 k = scout_pick(t, photos_info)
                 t['scout'] = dict(seg=k, state='shooting') if k is not None else dict(state='off')
@@ -603,9 +606,11 @@ class Pipeline:
             issues = []; self.log('试拍那段没检查成，照常继续', job_id, str(e)[:120])
         if not issues:
             sc['state'] = 'ok'; return False
-        if self._reshoot(job_id, t, s, sc, issues):
-            return False
         sc.update(state='ask', issues=issues[:4], at=time.time())
+        try:   # 让用户自己看一眼这一段再决定
+            sc['url'] = self.publish(dict(t), Path(s['local']), None)
+        except Exception as e:
+            sc.pop('url', None); self.log('试拍那段传不上去', job_id, str(e)[:120])
         for x in t['segs']:
             if x['status'] == 'queued':
                 x['status'] = 'held'
@@ -613,24 +618,46 @@ class Pipeline:
         self.log('试拍那段有严重问题，停下来等用户决定', job_id, t['tool'], sc['seg'] + 1, issues[:2])
         return True
 
-    def _reshoot(self, job_id, t, s, sc, issues):
-        """免费工具（不花钱）试拍有严重问题：按问题改这一段的提示词，重拍一次；改不了、或已经重拍过，就交给用户决定。"""
-        if not (free_tool(t.get('tool')) and self.scout_fix) or sc.get('retried'):
-            return False
-        sc['retried'] = True; sc['first_issues'] = issues[:4]
+    def _reshoot(self, job_id, t):
+        """用户看过试拍那段，选了「改好再试一次」：按问题改这一段的提示词，只重拍这一段，拍好再检查一遍。
+        改不了（AI 判断改文字没用）就不拍，回到等用户决定，写明原因。"""
+        sc = t['scout']; s = t['segs'][sc['seg']]; issues = sc.get('issues') or []
+        if s['status'] != 'done':   # 上次已经改好提示词、退回排队了（重启）：接着拍
+            sc['state'] = 'shooting'; return
         try:
-            fixed = self.scout_fix(job_id, t, s, issues)
+            fixed = bool(self.scout_fix) and self.scout_fix(job_id, t, s, issues); why = '改提示词解决不了这几个问题，没有重拍、没有用额度。建议先不拍，换照片或改分镜。'
         except Exception as e:
-            fixed = False; self.log('试拍那段按问题改提示词没成', job_id, str(e)[:120])
+            fixed = False; why = f'提示词没改成，没有重拍、没有用额度：{str(e)[:120]}'; self.log('试拍那段按问题改提示词没成', job_id, str(e)[:120])
         if not fixed:
-            return False
-        if s.get('local') and Path(s['local']).is_file():   # 第一次拍的留一份
-            keep = Path(s['local']).with_name(Path(s['local']).stem + '_scout1.mp4'); Path(s['local']).replace(keep); s['scout_take1'] = str(keep)
+            sc.update(state='ask', note=why); t['status'] = 'held'
+            for x in t['segs']:
+                if x['status'] == 'queued':
+                    x['status'] = 'held'
+            return
+        n = sc['tries'] = sc.get('tries', 1) + 1
+        if s.get('local') and Path(s['local']).is_file():   # 上一次拍的留一份
+            keep = Path(s['local']).with_name(Path(s['local']).stem + f'_scout{n - 1}.mp4'); Path(s['local']).replace(keep); s[f'scout_take{n - 1}'] = str(keep)
         for k in ('task_id', 'local', 'src', 'submitted_at', 'finished_at', 'error', 'check_errors'):
             s.pop(k, None)
+        for k in ('url', 'note'):
+            sc.pop(k, None)
         s['status'] = 'queued'; sc['state'] = 'shooting'
-        self.log('试拍那段有严重问题，按问题改了提示词，自动重拍一次', job_id, t['tool'], s['i'] + 1, issues[:2])
-        return True
+        self.log('按用户的意思改好提示词，重拍试拍那段', job_id, t['tool'], s['i'] + 1, issues[:2])
+
+    def partial(self, job_id, t):
+        """停止时已经拍好的几段：按顺序拼起来给用户看（不配乐、不做后期、不复核），不让拍好的白拍。"""
+        p = t['partial']; segs = [s for s in t['segs'] if s['status'] == 'done' and Path(s.get('local') or '').is_file()]
+        out = self.out / f'{job_id}_{t["tool"]}_{t.get("n", 1)}_part.mp4'; tmp = out.with_name(out.stem + '_tmp.mp4')
+        try:
+            if not segs:
+                raise ValueError('拍好的片段不在 Mac 上了')
+            stitch([s['local'] for s in segs], tmp, audio=False, smooth=False); tmp.replace(out)
+            t.update(video=self.publish(t, out, None), local=str(out), actual_duration=round(probe(out)['dur'] or 0, 1))
+            p.update(state='done', segs=[s['i'] for s in segs])
+        except Exception as e:
+            p.update(state='failed', error=str(e)[:160]); self.log('停止后拼已拍好的片段没成', job_id, str(e)[:160])
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _still(self, job_id, t, s, images):
         """这一镜没生成出来：先用分镜图静止代替，片子照样拼出来，用户再单独重做这一镜。"""

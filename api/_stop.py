@@ -6,8 +6,9 @@
 - 写分镜 → 没写成（可以重写）；只是重写文字的 → 回到原来的分镜
 - 画分镜图 → 画好的留着，回到看图；一张都没有就回到分镜
 - 生成视频、一段都没提交 → 回到确认那一步，可以换模型再来，不扣费
-- 生成视频、已经提交过 → 不再等、不再提交；已经交给付费模型的取消不了，照常计费（写清楚是哪几段）
-- 重做 → 原来的成片不动
+- 生成视频、已经提交过 → 不再等、不再提交；已经交给付费模型的取消不了，照常计费（写清楚是哪几段）；已经拍好的几段拼起来给他看（t['partial']）
+- 重做 → 已经重做好的段换进成片、重新拼一次（2027-01-02：以前停下来就不拼了，做好的三段白做）；一段都没好就原来的成片不动
+- 画定妆图 → 回到分镜，画好的都留着
 """
 import json, os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
@@ -58,7 +59,8 @@ def _stop_task(t):
     if sent and not _free(tool):
         msg.append(f'第 {_nums(sent)} 段已经交给模型，取消不了，会照常计费')
     if done:
-        msg.append(f'第 {_nums(done)} 段已经拍好，存在 Mac 上')
+        msg.append(f'第 {_nums(done)} 段已经拍好，拼成一条给你看')
+        t['partial'] = dict(state='queued', segs=done)
     if left:
         msg.append(f'第 {_nums(left)} 段没提交，不扣费')
     t.update(status='failed', stopped=True, error='。'.join(msg))
@@ -84,10 +86,15 @@ def _stop_gen(p, tasks):
         t.pop('reviewing', None)
     if fin:   # 几个模型一起做：拍完的那条照样拼完给你，只停没拍完的
         return 'queued', tasks, None
+    if any((t.get('partial') or {}).get('state') == 'queued' for t in tasks):   # Mac 把拍好的几段拼起来，之后整单还是「已停止」
+        return 'redo_queued', tasks, None
     return _qc.job_status(tasks), tasks, None
 
 
 def _stop_draw(p):
+    if p.get('mode') != 'anime':   # 定妆图
+        ((p.get('storyboard') or {}).get('hero') or {}).update(want=None)
+        return 'planned'
     fs = list(p.get('frames') or []) + list((p.get('plates') or {}).values()) + list((p.get('ends') or {}).values())
     for f in fs:
         if f.get('status') in ('todo', 'drawing'):
@@ -97,25 +104,30 @@ def _stop_draw(p):
 
 
 def _stop_redo(tasks):
+    again = False
     for t in tasks:
-        for s in t.get('segs') or []:
-            for tk in s.get('takes') or []:
+        cut = False
+        for seg in t.get('segs') or []:
+            for tk in seg.get('takes') or []:
                 if tk['status'] == 'queued':
-                    tk.update(status='failed', error='已停止，没有提交、没有扣费')
+                    tk.update(status='failed', error='已停止，没有提交、没有扣费'); cut = True
                 elif tk['status'] in SENT:
-                    _end_sent(tk, tk.get('tool') or t.get('tool'))
+                    _end_sent(tk, tk.get('tool') or t.get('tool')); cut = True
         for h in t.get('hd') or []:
             if h['status'] in ('queued', 'running'):
                 sent = any(x.get('task_id') or x['status'] == 'submitting' for x in h.get('parts') or [])
-                h.update(status='unknown' if sent else 'failed', error='已停止：已经提交的部分会照常计费' if sent else '已停止，没有提交、没有扣费')
+                h.update(status='unknown' if sent else 'failed', error='已停止：已经提交的部分会照常计费' if sent else '已停止，没有提交、没有扣费'); cut = True
         if (t.get('fix') or {}).get('status') in ('queued', 'writing'):
-            t['fix'].update(status='failed', error='已停止')
-        if (t.get('auto_fix') or {}).get('state') == 'running':
-            t['auto_fix'].update(state='stopped', stop=True, error='你停止了自动重做')
-        t['restitch'] = False
+            t['fix'].update(status='failed', error='已停止'); cut = True
+        if t.get('restitch') and cut:      # 已经重做好的段：接着拼进成片，不白做
+            again = True
+        elif t.get('restitch'):            # 正在拼的时候又点停止：这次真的停，页面上可以点「重试拼接」
+            t['restitch'] = False; t['redo_error'] = '还没拼好就停了：重做好的片段都在，点「重试拼接」就能换进成片'
+        if (t.get('partial') or {}).get('state') == 'queued':
+            t['partial'].update(state='failed', error='你停止了拼接')
         for k in ('music_add', 'reviewing'):
             t.pop(k, None)
-    return _qc.job_status(tasks)
+    return 'redo_queued' if again else _qc.job_status(tasks)
 
 
 def muse_ids(tasks):

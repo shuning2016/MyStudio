@@ -18,6 +18,7 @@ import requests
 
 from _compass import balance_msg
 import _framing
+import _hero
 import skillbook
 from _core import TOOLS, segments, seg_keys, recommend_tool, strip_duration_words
 
@@ -210,6 +211,13 @@ def layout(main, chosen, n, duration, scenes=None):
                 keys.append(k); secs[k] = x['duration']
     # 写上秒数：分镜按秒数安排动作量（每 3 秒约一个主要动作），塞太多会糊、跳帧
     return segments(main, n, duration, scenes), keys, {k: key_desc(k, n) + (f'（这段约 {secs[k]} 秒）' if secs.get(k) else '') for k in keys}
+
+
+HERO_RULE = '''另外列出 heroes：想法里的主角级角色、动物或关键道具中，上面任何一张照片的说明里都没有的那些，最多 3 个，没有就给空数组。
+视频模型只看得到照片，这些东西得先画出来定下样子，否则每一段都长得不一样。look 用一句中文写清它长什么样，数量和结构要写死
+（例如「一只白天鹅身形的鸟，一个身子上并排长出两条细长脖子、两个头，羽毛珍珠白，翅膀金边，长尾」），画风跟照片一致，想法里没说的细节由你定。
+不要列：照片里已经有的；真人（家人、朋友、名人）；天气、光效、水波、花瓣、云雾；只出现一下的路人和小物件。
+'''
 
 
 class Planner:
@@ -472,6 +480,8 @@ class Planner:
         done = '\n'.join(f'- {k}：{v}' for k, v in (fixed or {}).items())
         done = f'\n已经定下的段落（不要改、不要重复里面的情节，只让新写的段落和它们衔接）：\n{done}\n' if done else ''
         st = '，"style": "按新想法更新后的全片画面风格一句话"' if restyle else ''
+        hero = not fixed and bool(info['photos'])   # 只有照片视频、整份分镜一起写时才认主角（补写几段时不改）
+        st += '，"heroes": [{"name": "双头鸟", "look": "样子一句话"}]' if hero else ''
         all_keys = [k for k, _ in keys_plan] + list(fixed or {}); muse = [k for k in all_keys if len(info['photos']) > 1 and (k.endswith('-None') or 'to' in k)]
         twin = ('标着「Muse 版」的段落是同一个故事的另一种剪法，单独成片：它们自己要从头到尾把故事讲完整，和其他照片段落不是前后关系，情节重复没关系。\n'
                 if muse and any(re.fullmatch(r'\d+-\d+', k) for k in all_keys) else '')
@@ -494,7 +504,7 @@ class Planner:
 </导演 skill 要点>{own_skills(extra)}
 {done}要写的段落：
 {lines}
-只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}, "seams": {{"段落键": "怎么从上一段接过来"}}{st}}}，beats 的键必须和上面完全一致。'''
+{HERO_RULE if hero else ''}只输出 JSON：{{"beats": {{"段落键": "分镜文字"}}, "seams": {{"段落键": "怎么从上一段接过来"}}{st}}}，beats 的键必须和上面完全一致。'''
         d = parse_json(self.chat([{'type': 'text', 'text': ask}], max_tokens=2000, step='写分镜'))
         beats = {k: str(v).strip()[:300] for k, v in (d.get('beats') or {}).items() if str(v).strip()}
         missing = [k for k, _ in keys_plan if k not in beats]
@@ -502,6 +512,9 @@ class Planner:
             raise PlanError(f'AI 漏写了 {len(missing)} 段分镜，请重试')
         if restyle and str(d.get('style') or '').strip():
             info['style'] = str(d['style']).strip()[:300]
+        if hero:
+            old = info.get('hero') or {}; got = _hero.clean_list(d.get('heroes'), old.get('list'))
+            info['hero'] = dict(list=got, frames={}, off=bool(old.get('off')) and [h['name'] for h in got] == [h['name'] for h in old.get('list') or []]) if got else None
         seams = {k: str(v).strip()[:160] for k, v in (d.get('seams') or {}).items() if k in beats and str(v).strip()}
         info['seams'] = {**({} if not fixed else info.get('seams') or {}), **seams}   # 怎么从上一段接过来：分镜卡上给人看，导演提示词照着写
         return {k: beats[k] for k, _ in keys_plan}

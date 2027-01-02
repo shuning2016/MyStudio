@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / 'api'))
 from _compass import submit as compass_submit, check as compass_check  # noqa: E402
 from pipeline import Pipeline, blob_publisher, TASK_FINAL  # noqa: E402
 import _lessons  # noqa: E402
+import _hero  # noqa: E402
+import heroes  # noqa: E402
 import _qc  # noqa: E402
 from planner import Planner, PlanError  # noqa: E402
 from _core import confirm_plan, TOOLS  # noqa: E402
@@ -67,6 +69,8 @@ class Worker:
         self.wait_compass = {}   # 因为连不上 Compass 退回排队的生成任务 → 退回的时间；隔 2 分钟再试
         from animator import Anime
         self.anime = Anime(self.planner, library, base, token, self.out, self._publish_image, log=log, retry_s=retry_s, account=account, me=me)   # 动画故事
+        from heroes import Heroes
+        self.heroes = Heroes(self.planner, lambda *a: self.anime._image(*a), self._publish_image, log=log)   # 照片里没有的主角：定妆图
 
     def _publish_image(self, f):
         """分镜图传一份给手机看。传不上去（例如云端存储出问题）不能让已经画好、付过钱的图算失败：图留在 Mac 上，返回 ''。"""
@@ -181,7 +185,10 @@ class Worker:
         if kind not in ('gen', 'redo'):
             return False
         p = job.get('params') or {}
-        ts = job.get('tasks') or []; paid = lambda x: bool(x) and not TOOLS.get(x, {}).get('account')
+        ts = job.get('tasks') or []
+        if kind == 'redo' and any((t.get('partial') or {}).get('state') == 'queued' for t in ts):   # 只是把拍好的几段拼起来
+            return False
+        paid = lambda x: bool(x) and not TOOLS.get(x, {}).get('account')
         if p.get('mode') == 'anime':
             return True
         if kind == 'redo':
@@ -316,8 +323,6 @@ class Worker:
                     if job['status'] not in ('claimed', 'running', 'planning', 'drawing', 'redoing'):   # 刚取到、还没读就被停止了
                         return
                     # 已经有生成任务（“跳过分镜”写完分镜后）就只接着生成，不再重写分镜、重建任务
-                    if job['status'] == 'redoing':   # 出片后的自动重做途中出错：接着按重做处理，成片不能因此变成失败
-                        kind = 'redo'
                     fresh = kind != 'gen' or job['status'] == 'claimed'   # 重启后接着做的（running）可能已经提交过，不在这里拦
                     if i == 0 and fresh and self.check_compass and self.needs_compass(job, kind) and (why := self.compass_reach()):
                         self.log('连不上 Compass，这一步先不做', jid, kind)
@@ -331,6 +336,8 @@ class Worker:
                         job['error'] = None; self.wait_compass.pop(jid, None)
                     if kind == 'redo':
                         self.redo(job)
+                    elif kind == 'draw' and job['params'].get('mode') != 'anime':
+                        self.draw_hero(job)
                     elif kind == 'draw':
                         self._lib(); self.anime.draw(job, self.save_all)
                     elif kind == 'plan' and not job['tasks']:
@@ -343,6 +350,9 @@ class Worker:
                     err = f'Mac 处理出错：{type(e).__name__}: {e}'[:300]
                     if i < 2:
                         time.sleep(self.retry_s * (i + 1))
+            if kind == 'draw' and job and job['params'].get('mode') != 'anime':   # 定妆图没画成：回到分镜这一步，可以再点
+                h = (job['params'].get('storyboard') or {}).get('hero') or {}; h.update(want=None, error=err)
+                job.update(status='planned', error=None); self.save_all(job); return
             if kind == 'draw':   # 画好的图都还在，回到看图这一步，可以重画
                 if job is None:
                     self._write("UPDATE MyVideoJob SET status='drawn', error=?, updated=? WHERE id=?", [err, time.time(), jid]); return
@@ -370,7 +380,8 @@ class Worker:
                     t['restitch'] = False
                     if t.pop('music_add', None):
                         t['redo_error'] = '配乐没补上：' + err
-                    (t.get('auto_fix') or {}).update(state='stopped')
+                    if (t.get('partial') or {}).get('state') == 'queued':
+                        t['partial'].update(state='failed', error=err)
                 job.update(status=_qc.job_status(job['tasks']), error=None); self.save_all(job); return
             if job is None:
                 st = 'plan_failed' if kind == 'plan' else 'failed'
@@ -401,6 +412,16 @@ class Worker:
         job.update(status='planned', error=err); self.save_all(job)
         self.log('分镜按新想法重写' + ('失败' if err else '好了'), job['id'])
 
+    def draw_hero(self, job):
+        """画定妆图、或把主角画进照片（见 heroes.py）；画完回到分镜这一步。"""
+        p = job['params']; images = self.fetch_images(job)
+        if images is None:
+            p['storyboard']['hero'].update(want=None, error='照片已经不在了，请重新提交'); job.update(status='planned'); self.save_all(job); return
+        def save():
+            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage(); self.save_all(job)
+        self.heroes.draw(job, images, self.cache_dir(job), save)
+        self.log('主角图', job['id'], p['storyboard']['hero'].get('error') or '画好了')
+
     def make_plan(self, job):
         p = job['params']
         if p.get('mode') == 'anime':
@@ -427,10 +448,13 @@ class Worker:
             job.update(status='plan_failed', error=str(e)); self.save_all(job)
             # 留到缓存到期，允许从失败的分镜重新看图。
             self.log('分镜失败', job['id'], str(e)); return
-        p['storyboard'] = sb
+        p['storyboard'] = sb; asked = None
+        if p.get('auto') and _hero.active(sb):   # 选了「跳过分镜」，但照片里没有主角：先停下来定样子，不拿额度去碰运气
+            p['auto'] = False; p['photo_previews'] = self.previews(job)
+            asked = f'照片里没有「{_hero.names(sb)}」，直接生成的话每一段都会长得不一样。先在下面定好它的样子，再生成视频。'
         p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
         if not p.get('auto'):
-            job.update(status='planned', error=None); self.save_all(job)
+            job.update(status='planned', error=asked); self.save_all(job)
             self.log('分镜写好了，等手机确认', job['id'], sb['tool']); return
         # 跳过分镜：按推荐直接生成（提交时已按推荐范围的最高价做过预算检查）
         try:
@@ -451,7 +475,7 @@ class Worker:
             d.mkdir(parents=True, exist_ok=True)
             for i, b in enumerate(self.anime.images(job)):
                 (d / f'img{i + 1:02d}.jpg').write_bytes(b)
-        images = self.fetch_images(job)   # 首次从云端取，之后（确认分镜、重启）用 Mac 本地缓存
+        images = heroes.overlay(p.get('storyboard'), self.fetch_images(job))   # 首次从云端取，之后（确认分镜、重启）用 Mac 本地缓存；照片里没有的主角已经画进去
         job['status'] = 'running'
         self.direct(job, images)
         if p.get('mode') == 'anime' and p.get('voice', True) is not False:   # 有台词却没配音（2026-12-22：拼片时跳过了写提示词那一步，配音也跟着没做，片子只有字幕没声音）
@@ -474,7 +498,7 @@ class Worker:
         try:
             self.pipe.run(job['id'], job['tasks'], job['prompt'], p['ratio'], images, save=lambda: self.save(job),
                           audio=p.get('audio', True), n_img=p.get('n_images'), music=music,
-                          photos=(p.get('storyboard') or {}).get('photos'), alive=lambda: self.alive(job))
+                          photos=_hero.photos_of(p.get('storyboard')), alive=lambda: self.alive(job))
         finally:
             self.scout_ctx.pop(job['id'], None)
         if any(t['status'] == 'held' for t in job['tasks']):   # 试拍那段有严重问题：停下来等用户决定，照片缓存留着，回答后接着拍
@@ -490,13 +514,15 @@ class Worker:
 
     def redo(self, job):
         """单段重做 / 换版本（见 segredo.py）。原成片在新成片拼好之前一直可用。
-        结束后按复核结论定整单状态；正在自动重做的（重启后接着做）继续走完。"""
+        结束后按复核结论定整单状态。停止后交来的、只拍好一部分的视频也在这里拼（t['partial']）。"""
         job['status'] = 'redoing'
-        auto = any((t.get('auto_fix') or {}).get('state') == 'running' for t in job['tasks'])
+        for t in job['tasks']:
+            if (t.get('partial') or {}).get('state') == 'queued':
+                self.pipe.partial(job['id'], t); self.save(job)
         self._run_redo(job)
         job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
         job['error'] = None
-        self.settle(job, None, auto=auto)
+        self.settle(job, None)
         self.log('重做结束', job['id'], job['status'])
 
     def _run_redo(self, job):
@@ -516,38 +542,13 @@ class Worker:
         r.run(job, save=lambda: self.save(job))
         hires.run(r, job, save=lambda: self.save(job))
 
-    def settle(self, job, images, auto=True):
-        """成片复核 → 定结局：有严重问题的成片不算完成（needs_fix）。
-        工具是 Muse 我的账号（不花钱）时，有严重问题的段自动走「按问题改提示词 + 单段重做」（和页面按钮同一套：_redo.queue_redo + segredo），
-        重新拼接、重新复核，最多 _qc.AUTO_ROUNDS 轮；付费工具不自动重做，留给用户在页面上看报价再决定。"""
-        p = job['params']
+    def settle(self, job, images):
+        """成片复核 → 定结局：有严重问题的成片不算完成（needs_fix），先给用户看第一版，由用户选哪段要重做。
+        Muse 我的账号也一样不自动重做（Shuning 2027-01-02 定）：不花 Compass 的钱，但会用掉他每周的额度——
+        以前自动把 4 段全重做了一遍，额度用完、多等了 20 分钟，问题还在。"""
         self.review(job, images)
-        while auto:
-            todo = [(t, _qc.auto_request(t, n)) for n, t in enumerate(job['tasks'])]
-            todo = [(t, req) for t, req in todo if req]
-            if not todo:
-                break
-            went = False
-            for t, req in todo:
-                af = t.setdefault('auto_fix', {}); af.update(round=af.get('round', 0) + 1, segs=[i + 1 for i in req['segs']], at=time.time())
-                try:
-                    _redo.queue_redo(job, req, self.max_usd); af['state'] = 'running'; went = True
-                except (ValueError, LookupError, PermissionError, KeyError) as e:   # 版本到上限、段正在重做等：不再自动做，交给用户
-                    af.update(state='stopped', stop=True, error=str(e)[:200]); self.log('自动重做没排上', job['id'], str(e)[:160])
-            if not went:
-                break
-            job['status'] = 'redoing'; self.save_all(job)
-            self.log('免费工具有严重问题，自动按问题重做', job['id'], [(t['tool'], t['auto_fix']) for t, _ in todo])
-            self._run_redo(job)
-            for t, _ in todo:
-                if (t.get('auto_fix') or {}).get('state') == 'running':
-                    t['auto_fix']['state'] = 'done'
-            p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
-        for t in job['tasks']:
-            if (t.get('auto_fix') or {}).get('state') == 'running':   # 用户点的重做结束：自动那一轮不再接着做
-                t['auto_fix']['state'] = 'done'
         job['status'] = _qc.job_status(job['tasks'])
-        p['ai_usage'] = p.get('ai_usage', []) + self.planner.take_usage()
+        job['params']['ai_usage'] = job['params'].get('ai_usage', []) + self.planner.take_usage()
         self.save_all(job)
 
     def review(self, job, images):
@@ -666,7 +667,7 @@ class Worker:
         for tool, ts in todo.items():
             try:
                 from pipeline import framed, target_ratio   # 给导演看的就是真正发出去的那张（裁好的），不然它不知道谁不在画面里
-                ph = sb.get('photos') or []; v = target_ratio(ts[0], p.get('ratio', 'adaptive'))
+                sb = dict(sb, photos=_hero.photos_of(sb)); ph = sb.get('photos') or []; v = target_ratio(ts[0], p.get('ratio', 'adaptive'))
                 seen = [framed(b, v, ph[i] if i < len(ph) else None) for i, b in enumerate(images or [])]
                 prompts, problems = self.planner.compile(job['prompt'], sb, tool, ts[0]['segs'], seen, p.get('sound', 'music'), self.skills_of(p), lessons=self.hints(tool))
             except Exception as e:

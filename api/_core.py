@@ -6,6 +6,7 @@
 import re, time
 
 import _framing
+import _hero
 
 # 支持的视频工具，各用最好的型号。last=False：接口不收尾帧，只能锁住开头（2026-12-19 加入 Muse）
 TOOLS = {
@@ -282,7 +283,9 @@ def plan(req):
         if n_img == 0 and t == 'kling':
             notes.append('可灵需要至少 1 张照片')
         if t == 'museapp':
-            notes.append('不花 Compass 的钱，用你 Muse 账号的每周额度；Muse 定时来取任务，每段要等十几分钟到几小时')
+            notes.append(f'不花 Compass 的钱，但要用你 Muse 账号的每周额度：这次生成 {len(segs) * count} 段、共 {dur * count} 秒；Muse 定时来取任务，要等一会儿')
+            if len(segs) > 1:
+                notes.append('先拍最难的一段，AI 看过没有大问题才拍其余的；有问题就停下来问你，不会自己重拍')
         if n_img and t == 'seedance':
             notes.append('Seedance 会拒绝有清晰真人的照片（不扣费），有人物的照片建议用可灵/Veo')
         usd = round(per_second_usd(t, res_eff if cap['res'] else '1080p', audio) * dur, 2)
@@ -342,7 +345,7 @@ def resolve_plan(params, choice=None):
     sound = choice.get('sound') if choice.get('sound') in SOUNDS else params.get('sound', 'music')
     if sound != 'music':
         own = None
-    req = dict(tools=tools, image_count=n_img, sound=sound, music_asset=own, photos=sb.get('photos') or [],
+    req = dict(tools=tools, image_count=n_img, sound=sound, music_asset=own, photos=_hero.photos_of(sb),
                duration=max(3, min(MAX_TOTAL_S, int(choice.get('duration') or params['duration']))),
                resolution=res,
                ratio=choice.get('ratio') or params.get('ratio', 'adaptive'),
@@ -373,7 +376,7 @@ def resolve_plan(params, choice=None):
     if 'skill_assets' in choice:
         newp['skill_assets'] = choice['skill_assets'] or []
         sb2['skills'] = [x for x in sb.get('skills') or [] if x.get('why') != '素材库'] + [dict(name=x['name'], why='素材库') for x in newp['skill_assets']]
-    return dict(rec=[rec, why], params=newp, plan=p, storyboard=sb2, keys=keys, missing=missing, total=newp['est_usd'], music_usd=music_usd, fill_usd=fill,
+    return dict(rec=[rec, why], hero=_hero.state(sb2, p), params=newp, plan=p, storyboard=sb2, keys=keys, missing=missing, total=newp['est_usd'], music_usd=music_usd, fill_usd=fill,
                 direct_usd=round(DIRECT_USD * len(p), 2), review_usd=round(sum(review_usd(x['duration']) * x['count'] for x in p), 2))
 
 
@@ -403,6 +406,9 @@ def endcard_of(params, sb, choice):
 def confirm_plan(params, choice=None):
     """确认分镜 → 生成任务。Vercel 的 /api/confirm 和 Mac 的“跳过分镜”共用。"""
     r = resolve_plan(params, choice)
+    why = _hero.block_reason(r['storyboard'], r['plan'])
+    if why:
+        raise ValueError(why)
     r['params'].pop('photo_previews', None)
     return r['params'], make_tasks(r['plan'], r['storyboard']), r['total']
 

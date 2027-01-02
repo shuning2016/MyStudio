@@ -299,6 +299,13 @@ details.pr>summary,.modelChoice>summary{font-size:14px;font-weight:600;cursor:po
 .redoStatus.error{background:#fff0ee;color:#a02b17}
 @media(prefers-reduced-motion:reduce){.redoStatus .spin{animation:none}}
 
+.hero{border:2px solid var(--line);border-top:4px solid var(--red);border-radius:20px;background:var(--paper);padding:14px;margin-top:12px;font-size:13px}
+.hero h3{font-size:16px}.hero textarea,.hero input{width:100%;box-sizing:border-box;margin-top:6px}
+.hero input[type=text]{border:2px solid var(--line);border-radius:12px;padding:8px 10px;font:inherit;background:#fff;min-height:40px}
+.hero .pic{display:block;width:100%;border-radius:14px;border:2px solid var(--line);margin-top:8px}
+.hero .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;margin-top:10px}
+.hero .grid>div{min-width:0}.hero .bar{flex-wrap:wrap}.hero .btn,.hero .linkbtn{min-height:40px}
+.hero .ver{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.hero .ver button{min-height:32px}
 .clipBox{padding:12px;margin:12px 0;border-radius:14px;background:var(--t-soft);color:var(--t-text)}
 .clipBox b{font-size:15px}
 .clipBox .bar{margin-top:6px}
@@ -397,7 +404,7 @@ const TOOLS={
   kling:{name:'可灵 V4',d:'快手 · 每段 3–15 秒 · 人物最稳定（有人物时推荐）'},
   veo:{name:'Veo 3.1',d:'Google · 每段 4/6/8 秒 · 风景空镜最有电影感（无人物时推荐）'},
   muse:{name:'Muse Video 2',d:'Meta · 每段 4–30 秒 · 只有 720p · 最便宜 · 连拍照片合成一个镜头'},
-  museapp:{name:'Muse 我的账号',d:'Meta Muse Video 2 · 用自己 Muse 账号的每周额度，不花钱 · 要等 Muse 定时来取，较慢 · 只有 720p'},
+  museapp:{name:'Muse 我的账号',d:'Meta Muse Video 2 · 用自己 Muse 账号每周的额度（有限），不花 Compass 的钱 · 要等 Muse 定时来取，较慢 · 只有 720p'},
 };
 const RATIOS=[['adaptive','自适应',[14,14]],['9:16','9:16',[10,18]],['3:4','3:4',[13,17]],['1:1','1:1',[15,15]],['4:3','4:3',[17,13]],['16:9','16:9',[20,11]],['21:9','21:9',[22,9]]];
 let ONLINE=location.protocol.startsWith('http');
@@ -502,7 +509,7 @@ function renderAll(){
     const auto=!S.tools.length;
     $('resHint').innerHTML=sd?'Seedance 的 480p 试片满意后，在成片下面「变清晰」到 1080p。'
       :auto?'自动：照片里没有真人时用 Seedance 出 480p 试片（最便宜）；有真人用可灵（不分清晰度）。'
-      :S.tools.length===1&&['muse','museapp'].includes(S.tools[0])?'Muse 固定 720p'+(S.tools[0]==='museapp'?'，用你自己账号的额度，不花钱。':'，比 480p 试片还便宜。')
+      :S.tools.length===1&&['muse','museapp'].includes(S.tools[0])?'Muse 固定 720p'+(S.tools[0]==='museapp'?'，用你自己账号每周的额度，不花 Compass 的钱。':'，比 480p 试片还便宜。')
       :'只有 Seedance 支持低价 480p 试片。 <button class="pill p-teal" id="useSd">改用 Seedance 试片</button>';
     if($('useSd'))$('useSd').onclick=()=>{S.tools=['seedance'];renderAll();};}
   renderDur();renderRatio();opts('count',[1,2,3,4],'count',v=>v+' 条');
@@ -648,7 +655,7 @@ function newVideo(){
   $('editor').scrollIntoView({behavior:'smooth',block:'start'}); setTimeout(()=>$('prompt').focus({preventScroll:true}),300);
 }
 document.querySelectorAll('[data-new]').forEach(b=>b.onclick=newVideo);
-const PLANNING=['plan_queued','planning'];
+const PLANNING=['plan_queued','planning'], DRAWING=['draw_queued','drawing'];
 const BUSYJ=['plan_queued','planning','draw_queued','drawing','queued','claimed','running','redo_queued','redoing'];
 async function stopJob(id,btn){
   if(!confirm('停止这个视频？\n\n还没提交的部分不会再做、不扣费。\n已经交给付费模型的那几段取消不了，会照常计费。'))return;
@@ -673,15 +680,15 @@ async function watch(id,accepted=null){
       history.replaceState({...history.state,studioJob:id},'',location.pathname+location.search);
     }
     CUR=j; try{remember(j);}catch{} $('go').textContent=j.status==='planned'?'换了照片？重新看图':'预览分镜';
-    if(PLANNING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
+    if(PLANNING.includes(j.status)||DRAWING.includes(j.status)||j.status==='plan_failed'||j.status==='planned') renderStoryboard(j); else {$('sbCard').hidden=true;}
     $('resCard').hidden=!j.tasks?.length;
     if(j.tasks?.length){
       renderJob(j,previous);
       saveReview();
       if(accepted) $('results').querySelector('.redoStatus')?.scrollIntoView({block:'start'});
     }
-    const live=PLANNING.includes(j.status)||['queued','claimed','running','redo_queued','redoing'].includes(j.status);
-    if(live&&watching===id) watch.t=setTimeout(()=>watch(id),PLANNING.includes(j.status)?3000:MODE==='relay'?8000:5000);
+    const live=PLANNING.includes(j.status)||DRAWING.includes(j.status)||['queued','claimed','running','redo_queued','redoing'].includes(j.status);
+    if(live&&watching===id) watch.t=setTimeout(()=>watch(id),PLANNING.includes(j.status)||DRAWING.includes(j.status)?3000:MODE==='relay'?8000:5000);
     loadHistory();
   }catch(e){
     if(watching!==id)return;
@@ -705,6 +712,15 @@ function renderStoryboard(j){
     $('sbInfo').textContent='';
     $('sbBody').innerHTML=`<div class="empty"><div class="spin" style="border-color:var(--g2);border-top-color:var(--red)"></div>
       <b>${p.rewrite?'AI 正在按新想法重写分镜…':'AI 正在看照片、写分镜…'}</b>大约 30 秒，不花视频的钱`
+      +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里 Mac 上的生成程序没在运行：启动后会自动开始</div>`:'')+`<div style="margin-top:10px"><button class="btn btn-stop" id="planStop">停止</button></div></div>`;
+    $('planStop').onclick=e=>stopJob(j.id,e.currentTarget);
+    return;
+  }
+  if(DRAWING.includes(j.status)){   // 照片里没有的主角：正在画
+    const h=sb.hero||{},w=h.want||{},n=(w.only||[]).length,sheet=w.op==='sheet';
+    $('sbInfo').textContent=''; SBDONE=null;
+    $('sbBody').innerHTML=`<div class="empty"><div class="spin" style="border-color:var(--g2);border-top-color:var(--red)"></div>
+      <b>${sheet?'正在画「'+esc(h.list?.[w.i]?.name||'')+'」的定妆图…':'正在把它画进 '+n+' 张照片…'}</b>${sheet?'大约半分钟':'已画好 '+(w.done||[]).length+'/'+n+'，画完 AI 会逐张检查'}，还没有用视频额度`
       +(MODE==='relay'&&j.worker_online===false?`<div class="warn" style="margin-top:8px">⚠ 家里 Mac 上的生成程序没在运行：启动后会自动开始</div>`:'')+`<div style="margin-top:10px"><button class="btn btn-stop" id="planStop">停止</button></div></div>`;
     $('planStop').onclick=e=>stopJob(j.id,e.currentTarget);
     return;
@@ -733,6 +749,7 @@ function renderStoryboard(j){
   $('sbBody').innerHTML=`${j.error?`<div class="warn">${esc(j.error)}</div>`:''}<div class="rec" id="sbRec" style="margin-top:8px"></div>
     <div class="setnow" id="sbSet"></div>
     <div class="warn" id="sbWarn" hidden></div>
+    <div id="sbHero"></div>
     ${ph?`<details class="pr"><summary>参考照片 · ${sb.photos.length} 张</summary><div class="chips">${ph}</div></details>`:''}
     <div class="sec music"><h3>画面风格</h3><textarea id="sbStyle">${esc(sb.style||'')}</textarea></div>
     <div class="tiny muted" id="sbSkills" style="margin-top:6px"></div>
@@ -792,7 +809,43 @@ async function quoteSb(){
   if(!sbLive()||n!==SB.seq)return; // 期间又改了：等下一次
   SB.q=q; SB.choice=c; drawSb(q);
 }
+/* 照片里没有的主角：先定样子，再画进每段的开头图（见 api/_hero.py） */
+const heroCur=x=>(x?.v||[])[x?.pick??-1]||null;
+const heroThumb=i=>{const v=!SB?.sb.hero?.off&&heroCur(SB?.sb.hero?.frames?.[i]);return v?.url?`background-image:url('${esc(v.url)}')`:thumb(i);};
+async function heroAct(req){
+  try{const j=await api('/api/confirm',{id:SB.id,op:'hero',choice:sbChoice(),...req});SBDONE=null;SB=null;await watch(j.id,j);($('sbHero')||$('sbCard')).scrollIntoView({behavior:'smooth',block:'start'});}
+  catch(e){alert(e.message);refreshSb();}
+}
+function drawHero(q){
+  const st=q.hero||{stage:'none'}, h=SB.sb.hero, box=$('sbHero'), sig=JSON.stringify([st,h]);
+  if(box.dataset.sig===sig)return; box.dataset.sig=sig;   // 正在写的意见不冲掉
+  if(st.stage==='none'){box.innerHTML='';return;}
+  const nm=h.list.map(x=>x.name).join('、'), vers=(x,a)=>(x.v||[]).length>1?`<div class="ver">${x.v.map((_,k)=>`<button class="pill ${k===x.pick?'p-teal':'p-grey'}" ${a(k)}>第 ${k+1} 版</button>`).join('')}</div>`:'';
+  if(st.stage==='off'){box.innerHTML=`<div class="hero">照文字拍「${esc(nm)}」：照片里没有它，每一段可能长得不一样。<div class="bar"><button class="btn btn-sub btn-s" data-h="on">改成先画定妆图</button></div></div>`;}
+  else box.innerHTML=`<div class="hero"><h3>照片里没有「${esc(nm)}」，先定好样子</h3>
+    <div class="muted">视频模型只看得到照片。把它画进每段用的照片里，每段拍出来才会是同一个。</div>
+    ${h.error?`<div class="warn">${esc(h.error)}</div>`:''}
+    ${h.list.map((x,i)=>{const v=heroCur(x);return `<div style="margin-top:12px"><b>${esc(x.name)}</b> ${x.ok?'<span class="pill p-teal">✓ 就用这个样子</span>':''}
+      ${v?`<a href="${esc(v.url)}" target="_blank" rel="noopener"><img class="pic" src="${esc(v.url)}" alt="${esc(x.name)} 定妆图"></a>${vers(x,k=>`data-hv="${i},${k}"`)}`:''}
+      <textarea data-hlook="${i}" aria-label="${esc(x.name)}的样子">${esc(x.look)}</textarea>
+      ${v?`<input type="text" maxlength="300" data-hnote="${i}" placeholder="哪里要改？例如：脖子再长一点" aria-label="要改的地方">`:''}
+      <div class="bar">${v&&!x.ok?`<button class="btn btn-main btn-s" data-hok="${i}">就用这个样子${h.list.every((y,k)=>k===i||y.ok)?`，画进照片 · 约 ${money(st.each*st.need.length)}`:''}</button>`:''}
+        <button class="btn ${v?'btn-sub':'btn-main'} btn-s" data-hsheet="${i}">${v?'重画':'画定妆图'} · 约 ${money(st.each)}</button></div></div>`}).join('')}
+    ${st.stage!=='sheet'?`<div class="grid">${st.need.map(k=>{const f=h.frames?.[k],v=heroCur(f);return `<div><b>照片 ${k+1}</b>${v?`<a href="${esc(v.url)}" target="_blank" rel="noopener"><img class="pic" src="${esc(v.url)}" alt="照片 ${k+1}，已画进${esc(nm)}"></a>${vers(f,n=>`data-hfv="${k},${n}"`)}
+        ${v.problems?.length?`<div class="warn">${v.problems.map(esc).join('<br>')}</div>`:''}<button class="linkbtn" data-hframe="${k}">重画 · 约 ${money(st.each)}</button>`
+        :f?.skip?`<div class="muted">${esc(f.skip)}，用原照片</div><button class="linkbtn" data-hframe="${k}">要画进去</button>`:'<div class="muted">还没画</div>'}</div>`;}).join('')}</div>
+      ${st.stage==='frames'?`<div class="bar"><button class="btn btn-main btn-s" data-h="frames">画进剩下的 ${st.missing.length} 张照片 · 约 ${money(st.usd)}</button></div>`:'<div class="hint">都画好了。看一眼没问题，就可以生成视频。画错的图会自动重画一次，所以实际花费可能略多。</div>'}`:''}
+    <div class="bar"><button class="linkbtn" data-h="off">不用画，照文字拍</button></div></div>`;
+  const on=(s,f)=>box.querySelectorAll(s).forEach(b=>b.onclick=()=>f(b));
+  on('[data-h]',b=>{const a=b.dataset.h;if(a==='off'&&!confirm('照文字拍的话，每一段里它可能长得不一样，重做会多用额度。确定不画吗？'))return;heroAct(a==='frames'?{act:'frames'}:{act:'off',off:a==='off'});});
+  on('[data-hsheet]',b=>{const i=+b.dataset.hsheet;b.disabled=true;heroAct({act:'sheet',i,look:box.querySelector(`[data-hlook="${i}"]`).value,note:box.querySelector(`[data-hnote="${i}"]`)?.value||''});});
+  on('[data-hok]',b=>{b.disabled=true;heroAct({act:'ok',i:+b.dataset.hok});});
+  on('[data-hv]',b=>{const[i,v]=b.dataset.hv.split(',').map(Number);heroAct({act:'pick',i,v});});
+  on('[data-hfv]',b=>{const[k,v]=b.dataset.hfv.split(',').map(Number);heroAct({act:'frame_pick',k,v});});
+  on('[data-hframe]',b=>{const k=+b.dataset.hframe,note=prompt(`照片 ${k+1}：哪里要改？（约 ${money(st.each)}）`,'');if(note===null)return;heroAct({act:'frame',k,note});});
+}
 function drawSb(q){
+  drawHero(q);
   const name=k=>TOOLS[k]?.name||k, sb=SB.sb, tools=q.plan.map(x=>x.tool), multi=tools.length>1;
   $('sbInfo').textContent=(sb.title?'《'+sb.title+'》 · ':'')+`${q.plan.map(x=>x.duration+'s').filter((x,i,a)=>a.indexOf(x)===i).join(' / ')} · ${q.keys.length} 段`;
   const rt=q.rec?.[0]||sb.tool, rr=q.rec?.[1]||sb.reason;
@@ -807,8 +860,8 @@ function drawSb(q){
   const sig=JSON.stringify(segs.map(x=>[x.k,x.in.map(y=>[y.t,y.s.duration])]));
   if(sig!==SB.sig){SB.sig=sig;
     $('sbSegs').innerHTML=segs.map((x,i)=>{const s=x.in[0].s,isNew=!(SB.beats[x.k]||'').trim();
-      const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${thumb(s.first)}">${thumb(s.first)?'':'图'+(s.first+1)}</div>`;
-      const b=s.upto!=null?`<i>…</i><div class="th" style="${thumb(s.upto)}">${thumb(s.upto)?'':'图'+(s.upto+1)}</div>`:s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${thumb(s.last)}">${thumb(s.last)?'':'图'+(s.last+1)}</div>`;
+      const a=s.first==='prev'?'<div class="th">接上一段</div>':s.first===null?'<div class="th">文字</div>':`<div class="th" style="${heroThumb(s.first)}">${heroThumb(s.first)?'':'图'+(s.first+1)}</div>`;
+      const b=s.upto!=null?`<i>…</i><div class="th" style="${thumb(s.upto)}">${thumb(s.upto)?'':'图'+(s.upto+1)}</div>`:s.last===null||s.last===undefined?'':`<i>→</i><div class="th" style="${heroThumb(s.last)}">${heroThumb(s.last)?'':'图'+(s.last+1)}</div>`;
       return `<div class="seg ${isNew?'new':''}"><div><div class="lab"><span>第 ${i+1} 段</span><span>${multi?x.in.map(y=>name(y.t)+' '+y.s.duration+'s').join('<br>'):s.duration+'s'}</span></div><div class="pair">${a}${b}</div></div>
         <div><div class="lab"><span>${esc(sb.key_desc?.[x.k]||(s.first==='prev'?'紧接上一段的最后一个画面，继续往下演':s.last==null&&s.upto==null&&SB.sb.photos?.length>1&&s.first!==null?`Muse 版：从图片${s.first+1}的画面开始，结尾不锁定`:''))}</span></div><textarea data-key="${x.k}" placeholder="新增的一段。可以自己写；留空的话，生成前 AI 会接着上下文补写（不用重新看图）">${esc(SB.beats[x.k]||'')}</textarea>${i&&sb.seams?.[x.k]?`<div class="seam">↪ 怎么接上一段：${esc(sb.seams[x.k])}</div>`:''}</div></div>`}).join('');
     $('sbSegs').querySelectorAll('textarea').forEach(t=>t.oninput=()=>{SB.beats[t.dataset.key]=t.value;t.closest('.seg').classList.toggle('new',!t.value.trim());refreshSb();});
@@ -822,7 +875,8 @@ function drawSb(q){
   $('sbWarn').innerHTML=w.map(x=>`<div>${x}</div>`).join(''); $('sbWarn').hidden=!w.length;
   if($('sbRewrite'))$('sbRewrite').onclick=rewriteSb;
   $('sbEst').textContent=`按最新设置约 ${money(q.total)}`+(q.music_usd?`（含配乐 ${money(q.music_usd)}）`:'')+(q.total>q.max?`，超过单次上限 $${q.max}`:'');
-  $('sbGo').textContent=`生成 · 约 ${money(q.total)}`; $('sbGo').disabled=!!CUR.params.photos_expired||pc||q.total>q.max||!['local','relay'].includes(MODE);
+  const wait=['sheet','frames'].includes(q.hero?.stage);
+  $('sbGo').textContent=wait?'先定好主角的样子':`生成 · 约 ${money(q.total)}`; $('sbGo').disabled=wait||!!CUR.params.photos_expired||pc||q.total>q.max||!['local','relay'].includes(MODE);
 }
 ['sbStyle','sbMusic'].forEach(id=>document.addEventListener('input',e=>{if(e.target.id===id)refreshSb();}));
 $('prompt').addEventListener('input',()=>refreshSb());
@@ -922,9 +976,12 @@ function latestClips(t,ti){
 $('clipClose').onclick=()=>$('clipDlg').close();
 $('clipDlg').onclose=()=>{const video=$('clipDlg').querySelector('video');video.pause();video.removeAttribute('src');video.load();};
 /* 难的一段先拍：AI 看出严重问题时停下来，只问一句「继续还是不拍」 */
-function scoutHtml(t,ti){const sc=t.scout,left=(t.segs||[]).filter(s=>s.status==='held'),sec=left.reduce((a,s)=>a+(+s.duration||0),0),tot=(t.segs||[]).reduce((a,s)=>a+(+s.duration||0),0)||1;
-  return `<div class="warn" style="margin-top:8px"><b>先拍了最难的第 ${sc.seg+1} 段，AI 看出严重问题：</b><ul style="margin:6px 0 6px 18px">${(sc.issues||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>
-    剩下 ${left.length} 段还没拍、没扣钱（约 ${money((t.usd_est||0)*sec/tot)}）。<div class="bar" style="margin-top:8px"><button class="btn btn-main" data-scout="${ti},1">照样拍完</button><button class="btn btn-sub" data-scout="${ti},0">先不拍了，改分镜重做</button></div></div>`;}
+function scoutHtml(t,ti){const sc=t.scout,left=(t.segs||[]).filter(s=>s.status==='held'),sec=left.reduce((a,s)=>a+(+s.duration||0),0),tot=(t.segs||[]).reduce((a,s)=>a+(+s.duration||0),0)||1,own=t.tool==='museapp',n=sc.tries||1;
+  return `<div class="warn" style="margin-top:8px"><b>先拍了最难的第 ${sc.seg+1} 段${n>1?`（已经试了 ${n} 次）`:''}，AI 看出严重问题：</b><ul style="margin:6px 0 6px 18px">${(sc.issues||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${sc.note?`<div><b>${esc(sc.note)}</b></div>`:''}
+    剩下 ${left.length} 段还没拍，${own?`拍完还要用 ${left.length} 段 Muse 额度（共 ${sec} 秒）`:`没扣钱（约 ${money((t.usd_est||0)*sec/tot)}）`}。<div class="bar" style="margin-top:8px;flex-wrap:wrap">${own?`<button class="btn btn-main" data-scout="${ti},2">改好这段再试一次 · 用 1 段额度</button>`:''}<button class="btn ${own?'btn-sub':'btn-main'}" data-scout="${ti},1">照样拍完</button><button class="btn btn-sub" data-scout="${ti},0">先不拍了，改分镜重做</button></div></div>`;}
+/* 停止之后：已经拍好的几段拼成一条 */
+function partHtml(t){const p=t.partial;if(!p)return '';const n=(p.segs||[]).map(i=>i+1).join('、');
+  return p.state==='queued'?`<div class="hint">正在把拍好的第 ${n} 段拼给你看，约半分钟</div>`:p.state==='done'?`<div class="hint">这是停止前拍好的第 ${n} 段拼成的，没有配乐，其余的段没拍。</div>`:`<div class="warn">拍好的片段没拼成：${esc(p.error||'')}</div>`;}
 function renderJob(j,previous=CUR){
   // 同一任务刷新时保留手改的提示词，换稿后不沿用。
   const root=$('results'), drafts=previous?.id===j.id?new Map():restoreReview(j);
@@ -942,21 +999,21 @@ function renderJob(j,previous=CUR){
     const el=t.submitted_at&&t.status!=='done'?Math.round((Date.now()/1000-t.submitted_at)/60):null;
     const notice=redoNotice(j,t,ti,previous),v=shown(j,t,ti);
     return `<div class="res">${notice}<div class="screen">${t.video?`<video src="${esc(v.url)}" controls playsinline preload="metadata"></video>`
-      :t.status==='held'?`<div style="padding:12px;text-align:center;font-size:28px">⏸</div>`
+      :t.status==='held'?(t.scout?.url?`<video src="${esc(t.scout.url)}" controls playsinline preload="metadata"></video>`:`<div style="padding:12px;text-align:center;font-size:28px">⏸</div>`)
       :['failed','error','timeout','unknown'].includes(t.status)?`<div style="padding:12px;text-align:center">✕</div>`
       :`<div style="text-align:center"><div class="spin"></div><span class="tiny">${sn}${t.segs&&t.segs.length>1?' · 已完成 '+t.progress+' 段':''}${el!==null?' · '+el+' 分钟':''}</span></div>`}</div>
       <div class="meta"><div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>${t.name}${count>1?' #'+t.n:''}</b>${notice?'':`<span class="pill ${sc}">${sn}</span>`}</div>
       <div class="muted">${t.resolution} · ${t.actual_duration?t.actual_duration+'s（成片）':t.duration+'s'}${t.segs&&t.segs.length>1?' · '+t.segs.length+' 段接力':''}${t.music==='ok'?' · 配乐':t.audio===false?' · 无声':''} · ${ratioName(t.ratio)} · ${t.usd_actual!=null?'实际 '+money(t.usd_actual):'预估 '+money(t.usd_est)}</div>
-      ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a><button data-save="${ti}">存入素材库</button></div>${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
+      ${t.video?`${v.hd?`<span class="pill p-teal">正在看：${esc(v.hd.name)} ${esc(v.hd.size||'')}</span><br>`:''}<div class="filmActions"><a href="${esc(v.url)}" download target="_blank" rel="noopener" style="color:var(--t-text)">下载 MP4</a>${t.status==='done'?`<button data-save="${ti}">存入素材库</button>`:''}</div>${partHtml(t)}${MODE==='relay'?'<span class="tiny muted">下载链接 7 天内有效</span>':''}`:''}
       ${flowHtml(j,t,ti)}${t.final?`${hdHtml(j,t,ti)}<div class="closed">已定稿，检查和分段修改已收起。要再改就点「继续修改」。</div>`:`${latestClips(t,ti)}${fixHtml(j,t,ti)}${reviewHtml(j,t,ti)}${segsHtml(j,t,ti,notice)}${(t.hd||[]).length?hdHtml(j,t,ti):''}`}
       ${t.warn?`<div class="warn">${esc(t.warn)}</div>`:''}${t.music_missed&&!t.final&&!RB(j)?`<div class="bar">${t.redo_error?`<div class="err">${esc(t.redo_error)}</div>`:''}<button class="btn btn-sub" data-addmusic="${ti}">补上配乐（约 $0.08）</button></div>`:''}${t.beat?.hits?`<div class="tiny muted">♪ ${t.beat.hits}/${t.beat.cuts} 个剪辑点踩在音乐重拍上${t.beat.offset?`（音乐挪了 ${t.beat.offset} 秒去对齐）`:''}</div>`:''}${t.warn_retry&&t.status!=='done'?`<div class="warn">${esc(t.warn_retry)}</div>`:''}
       ${t.status==='held'&&t.scout?.state==='ask'?scoutHtml(t,ti):''}
-      ${t.error?`<div class="err">${esc(t.error)}</div>`:''}
+      ${t.error?`<div class="err">${esc(t.error)}</div>`:''}${t.video?'':partHtml(t)}
       ${(t.segs||[]).some(x=>x.prompt_en)?`<details class="pr"><summary>当前提示词</summary>${skillsHtml(t.skills_used)}${t.segs.map((x,i)=>`<div class="tiny muted" style="margin-top:4px">第 ${i+1} 段 · ${takeOf(x)?.dur||x.duration}s${x.pick?' · 版本'+(x.pick+1):''}${x.prompt_lint&&!x.pick?' · 检查提示：'+esc(x.prompt_lint.join('；')):''}</div>${x.pick&&x.prompt_en&&takeOf(x)?.prompt?'<div class="tiny muted">和原片的提示词相比：</div>'+diffHtml(x.prompt_en,promptOf(x)):`<pre>${esc(promptOf(x))}</pre>`}`).join('')}</details>`:''}</div></div>`}).join('');
   $('results').querySelectorAll('[data-redo]').forEach(b=>b.onclick=()=>{const[ti,i]=b.dataset.redo.split(',').map(Number);openRedo(j,ti,[i]);});
   $('results').querySelectorAll('[data-scout]').forEach(b=>b.onclick=async()=>{const[ti,go]=b.dataset.scout.split(',').map(Number);
     if(!go&&!confirm('剩下的段先不拍了？不会再扣钱。之后可以改分镜重新做。'))return;
-    b.disabled=true;try{const accepted=await api('/api/redo',{op:'scout',id:j.id,n:ti,go:!!go});watch(j.id,accepted);}catch(e){alert(e.message);b.disabled=false;}});
+    b.disabled=true;try{const accepted=await api('/api/redo',{op:'scout',id:j.id,n:ti,go:!!go,...(go===2?{again:true}:{})});watch(j.id,accepted);}catch(e){alert(e.message);b.disabled=false;}});
   bindJob(j);
   if(pendingPreview?.id===j.id){
     const preview=root.querySelector(`[data-fix="${pendingPreview.ti}"]`);
@@ -1005,7 +1062,7 @@ function segsHtml(j,t,ti,notice){
     ${notice||''}${t.segs.some(s=>s.takes?.length>1)?'<div class="muted">选择其他版本后自动重新拼接，不另收费。</div>':''}${t.redo_error?`<div class="warn">${esc(t.redo_error)}</div>`:''}${rows}</details>`;
 }
 const MODES=[['kling','可灵 V4 重新生成','有家人出镜时用：人物最稳定'],['veo','Veo 3.1 重新生成','风景、空镜、插画；每段只能 4/6/8 秒'],
-  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['muse','Muse Video 2 重新生成','最便宜，适合多试几版；只有 720p，锁不住这一段的结尾画面'],['museapp','Muse 我的账号 重新生成','用自己 Muse 账号的额度，不花钱；要等 Muse 定时来取，较慢；只有 720p'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
+  ['seedance','Seedance 2.5 重新生成','没有真人的画面；有清晰真人脸会被拒（不扣费）'],['muse','Muse Video 2 重新生成','最便宜，适合多试几版；只有 720p，锁不住这一段的结尾画面'],['museapp','Muse 我的账号 重新生成','用自己 Muse 账号每周的额度，每段用一次；要等 Muse 定时来取，较慢；只有 720p'],['seedance_edit','Seedance 2.5 只改其中几秒（试验）','其余画面保留；没有真人才能用；原片秒数也计费']];
 const takeOf=s=>(s.takes||[])[s.pick||0], promptOf=s=>takeOf(s)?.prompt||s.prompt_en||'';
 const PICKS=new Map(); // 勾选了哪些复核问题：任务编号+第几条 → Set(问题下标)
 const picks=(j,ti)=>{const k=j.id+':'+ti;if(!PICKS.has(k))PICKS.set(k,new Set());return PICKS.get(k);};
@@ -1056,7 +1113,7 @@ function openRedo(j,ti,segs,saved=null){
     const r=req(); if(!r.segs.length){$('rdQ').textContent='先勾选至少一条要改的问题，或者写一句补充要求';return;}
     try{const q=await api('/api/redo',{op:'quote',...r});if(n!==seq)return;Q=q;const e=q.mode==='seedance_edit';
       $('rdQ').innerHTML=(e?'':`预览只写提示词，之后重做约 ${money(q.usd-q.prompt_usd)}。`)+`<details class="pr"><summary>直接重做费用明细</summary>视频 ${q.dur} 秒 ${money(q.video_usd)}${e?'':' + 提示词 '+money(q.prompt_usd)} + AI 复核 ${money(q.review_usd)}</details>${q.notes.map(x=>'<br>· '+esc(x)).join('')}`;
-      $('rdGo').textContent=`直接重做 · ${money(q.usd)}`;$('rdWrite').textContent=`先看新提示词 · ${money(q.write_usd)}`;
+      $('rdGo').textContent=`直接重做 · ${q.muse?`用 ${q.muse} 段 Muse 额度`:money(q.usd)}`;$('rdWrite').textContent=`先看新提示词 · ${money(q.write_usd)}`;
       $('rdGo').disabled=$('rdWrite').disabled=!can()||!(r.issues.length||r.note);}
     catch(e){if(n!==seq)return;$('rdQ').className='warn';$('rdQ').textContent=e.message;}}
   const later=()=>{clearTimeout(quote.t);seq++;$('rdGo').disabled=$('rdWrite').disabled=true;quote.t=setTimeout(quote,300);};
@@ -1112,7 +1169,7 @@ function flowHtml(j,t,ti){
   const steps=['生成',`检查修改${round>1?' · 第'+round+'轮':''}`,'定稿','变清晰','保存'];
   const saved=!!t.saved, sp='<span class="spin"></span>';
   let title='',desc='',btns='';
-  if(st===1&&t.status==='held'){title='⏸ 先拍的那段有问题，等你决定';desc='为了省钱，系统先拍了最容易出错的一段。看下面的问题，选「照样拍完」还是「先不拍了」。';}
+  if(st===1&&t.status==='held'){title='⏸ 先拍的那段有问题，等你决定';desc='先拍了最容易出错的一段，其余的还没拍。看一眼这段和下面的问题，再决定。';}
   else if(st===1){const w=j.status==='queued'&&j.error;title=w?'还没开始':sp+'正在生成';desc=w?'原因写在上面。不想等就点「停止」，可以换个模型再来。':'生成好后 AI 会自动检查一遍，然后告诉你下一步。';}
   else if(st===2){
     const fx=t.fix?.status, run=(t.segs||[]).some(s=>(s.takes||[]).some(x=>['queued','submitting','running'].includes(x.status)));
@@ -1305,7 +1362,7 @@ function bindDiff(root){
     if(b)b.onclick=tog;d.querySelectorAll('.fold').forEach(f=>f.onclick=tog);});
 }
 const SKN={'higgsfield-seedance-prompt-writer':'提示词写法','higgsfield-acting-director':'人物表演','higgsfield-locations':'参考图用法','higgsfield-fight-scene':'打斗编排','higgsfield-creature-sculpt-pipeline':'生物造型','mystudio-transitions':'转场衔接','mystudio-prompt-revision':'按问题改提示词'};
-const HST={needs_fix:'待处理',held:'等你决定',redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',planned:'待确认分镜',plan_failed:'分镜失败'};
+const HST={needs_fix:'待处理',held:'等你决定',redo_queued:'重做中',redoing:'重做中',plan_queued:'写分镜中',planning:'写分镜中',draw_queued:'画主角中',drawing:'画主角中',planned:'待确认分镜',plan_failed:'分镜失败'};
 async function loadHistory(){
   if(!ONLINE) return;
   try{const js=await myJobs();

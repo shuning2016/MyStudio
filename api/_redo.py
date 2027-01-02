@@ -124,6 +124,8 @@ def quote(job, req, max_usd, prompts=True):
                 notes.append(f'第 {i + 1} 段原来 {want:.0f} 秒，{TOOLS[tool]["name"]} 做 {dur} 秒，成片总长会跟着变')
             video += per_second_usd(tool, res, False) * dur
         durs[i] = dur
+    if TOOLS[tool].get('account'):   # 不花钱，但用的是每周有限的额度：写明要用几次
+        notes.insert(0, f'要用你 Muse 账号的额度：重新生成 {len(segs)} 段、共 {sum(durs.values())} 秒')
     if tool == 'veo' and t['tool'] != 'veo':
         notes.append('Veo 只有横竖两种比例，和原片比例不同时会补边')
     if not locks_end(tool) and any(i + 1 < len(t['segs']) or s.get('last') is not None for i, s in segs):
@@ -136,7 +138,7 @@ def quote(job, req, max_usd, prompts=True):
     usd = round(video + prompt + review_usd(total) + music, 2)
     if usd > max_usd:
         raise ValueError(f'预估 ${usd} 超过单次上限 ${max_usd}')
-    return dict(mode=req['mode'], tool=tool, name=m['name'], tip=m['tip'], dur=round(sum(durs.values()), 1), durs=durs, res=res, usd=usd, video_usd=round(video, 2),
+    return dict(mode=req['mode'], tool=tool, name=m['name'], tip=m['tip'], dur=round(sum(durs.values()), 1), durs=durs, muse=len(segs) if TOOLS[tool].get('account') else 0, res=res, usd=usd, video_usd=round(video, 2),
                 prompt_usd=round(prompt, 2), write_usd=round(REDO_PROMPT_USD * len(segs), 2), review_usd=review_usd(total), notes=notes, **extra)
 
 
@@ -291,7 +293,8 @@ def _commit(db, jid, job, read_job, status='redo_queued'):
 
 def scout_answer(db, job, req, read_job):
     """难的一段先拍、AI 看出严重问题、停下来以后，用户的回答（不花新的钱）：
-    go=True 按原来确认的价格继续拍剩下的段；go=False 剩下的段不拍了、不扣钱，先拍好的那段留在 Mac 上。"""
+    go=True 按原来确认的价格继续拍剩下的段；go=False 剩下的段不拍了、不扣钱，先拍好的那段留在 Mac 上；
+    again=True 先按问题改提示词、只重拍试的那一段（只给自己的 Muse 账号：多用一次额度，所以要用户点）。"""
     if job['status'] != 'held':
         raise PermissionError('这条视频没有在等你决定，请刷新')
     try:
@@ -300,12 +303,15 @@ def scout_answer(db, job, req, read_job):
         raise LookupError('找不到这一条')
     if t.get('status') != 'held':
         raise PermissionError('这一条没有在等你决定，请刷新')
-    go = bool(req.get('go')); sc = t.setdefault('scout', {})
+    go = bool(req.get('go')); sc = t.setdefault('scout', {}); again = bool(req.get('again'))
+    if again and not _qc.free(t.get('tool')):
+        raise ValueError('付费模型不能在这里重拍，请选「先不拍」，改分镜后重新做')
+    go = go or again
     for s in t['segs']:
         if s['status'] == 'held':
             s['status'] = 'queued' if go else 'skipped'
     if go:
-        t['status'] = 'running'; sc['state'] = 'go'
+        t['status'] = 'running'; sc['state'] = 'again' if again else 'go'
     else:
         k = sc.get('seg', 0)
         t.update(status='failed', error=f'你选了先不拍：剩下的段没有提交、没有扣钱。先拍的第 {k + 1} 段已计费，存在 Mac 的 outputs 里。可以改分镜后重新做。')

@@ -129,6 +129,28 @@ put([dict(tool='kling', name='k', n=1, status='mixing', segs=[seg('done')]), dic
 j = stop(db, jid); check('一条拍完、一条没拍完：拍完的接着拼，没拍完的停', j['status'] == 'queued' and j['tasks'][0]['status'] == 'mixing' and j['tasks'][1]['stopped'], j['status'])
 check('（剩下的只差拼接，不用等 Compass）', not nc(dict(params={}, tasks=j['tasks']), 'gen'))
 
+# ---------- 6b 停止后：已经做好的拼给用户看（2027-01-02：重做好三段时点停止，三段白做） ----------
+db2, blob2, vid2, ai2, w2, jid2 = planned(); w2.submit = w2.pipe.submit = vid2.submit; rel = set(); w2.planner.review = lambda *a, **k: dict(verdict='good', summary='', issues=[])
+w2.check = w2.pipe.check = lambda b, t, tool, tid: vid2.check(b, t, tool, tid) if tid in rel else {'status': 'running'}
+w2.pipe.check_s = w2.check_s = .02; w2.pipe.scout = None
+J2 = lambda: read_job(db2, jid2); T2 = lambda: J2()['tasks'][0]
+confirm(db2, jid2, {'tools': ['museapp'], 'sound': 'silent'}); w2.tick(); until(lambda: len(vid2.full) == 3); rel |= {'tid-1', 'tid-2'}
+check('（准备）两段拍好、一段还在拍', until(lambda: J2()['tasks'] and [s['status'] for s in T2()['segs']] == ['done', 'done', 'running']), T2().get('segs'))
+j = stop(db2, jid2); check('停止：交给 Mac 把拍好的两段拼起来', j['status'] == 'redo_queued' and j['tasks'][0]['partial'] == dict(state='queued', segs=[0, 1]) and '拼成一条' in j['tasks'][0]['error'], j['status'])
+until(lambda: not w2.active); n = len(vid2.full); w2.check_compass = True; w2.compass_reach = lambda: '连不上'; RT.drain(w2); t = T2()
+check('拼好了：能看，整单还是已停止，没有再提交；连不上 Compass 也能拼', J2()['status'] == 'failed' and t['stopped'] and t['video'] and t['partial']['state'] == 'done' and 9 < probe(t['local'])['dur'] < 11 and len(vid2.full) == n, (J2()['status'], t.get('partial')))
+check('拼好之后可以删', delete_job(db2, jid2)['status'] == 'deleted')
+db2, blob2, vid2, ai2, w2, jid2 = planned(); w2.submit = w2.pipe.submit = vid2.submit; w2.planner.review = lambda *a, **k: dict(verdict='good', summary='', issues=[]); w2.pipe.scout = None
+w2.check = w2.pipe.check = vid2.check; confirm(db2, jid2, {'tools': ['museapp'], 'sound': 'silent'}); RT.drain(w2); v0 = T2()['video']; n = len(vid2.full); rel = {f'tid-{n + 1}'}; w2.check_s = .02
+w2.check = lambda b, t, tool, tid: vid2.check(b, t, tool, tid) if tid in rel else {'status': 'running'}
+RT.R(db2, jid2, op='redo', segs=[0, 1, 2], mode='museapp', note='慢一点'); w2.tick(); tk = lambda: [(s['takes'] or [{}])[-1]['status'] for s in T2()['segs']]
+check('（准备）重做好一段、两段还在做', until(lambda: tk() == ['done', 'running', 'running']), tk())
+j = stop(db2, jid2); check('重做中停止：重做好的那段接着拼进去', j['status'] == 'redo_queued' and j['tasks'][0]['restitch'] and [s['takes'][-1]['status'] for s in j['tasks'][0]['segs']] == ['done', 'failed', 'failed'], j['status'])
+until(lambda: not w2.active); n = len(vid2.full); RT.drain(w2); t = T2()
+check('成片换成新的，没有再提交', J2()['status'] == 'done' and t['video'] != v0 and [s.get('pick', 0) for s in t['segs']] == [1, 0, 0] and not t.get('restitch') and len(vid2.full) == n, (J2()['status'], [s.get('pick') for s in t['segs']]))
+t.update(restitch=True); db2.q("UPDATE MyVideoJob SET status='redoing', tasks=? WHERE id=?", [json.dumps([t]), jid2]); j = stop(db2, jid2)
+check('正在拼时再点停止：真的停，留「重试拼接」', j['status'] == 'done' and not j['tasks'][0]['restitch'] and '重试拼接' in j['tasks'][0]['redo_error'], j['status'])
+
 # ---------- 7 Muse：撤回，迟到的成品不收 ----------
 M.ensure(db); now = time.time()
 for rid, st in (('mu-' + 'a' * 16, 'waiting'), ('mu-' + 'b' * 16, 'working')):

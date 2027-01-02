@@ -10,8 +10,7 @@ needs_fix 不是进行中（不进任何 BUSY），是等用户处理：能看�
 """
 NEEDS_FIX = 'needs_fix'
 FINISHED = ('done', NEEDS_FIX)      # 整单已经出片（能重做、能定稿、能删）
-FREE_TOOLS = ('museapp',)           # 用自己 Muse 账号的额度，不花钱：可以自动重做
-AUTO_ROUNDS = 2                     # 免费工具最多自动重做几轮
+FREE_TOOLS = ('museapp',)           # 用自己 Muse 账号的额度：不花 Compass 的钱，但每周有限，重做、重拍都要用户点头
 
 
 def free(tool):
@@ -65,17 +64,3 @@ def job_status(tasks):
     if NEEDS_FIX in gs:
         return NEEDS_FIX
     return 'done' if any(g for g in gs) else 'failed'
-
-
-def auto_request(t, n):
-    """免费工具、还有严重问题、轮数没用完：返回一份「按问题重做」的请求（和页面上点按钮发的一样）；否则 None。"""
-    if not free(t.get('tool')) or gate(t) != NEEDS_FIX or t.get('restitch'):
-        return None
-    if (t.get('auto_fix') or {}).get('round', 0) >= AUTO_ROUNDS or (t.get('auto_fix') or {}).get('stop'):
-        return None
-    iss = (t.get('review') or {}).get('issues') or []
-    picks = [k for k, x in enumerate(iss) if x.get('severity') == 'high']
-    segs = sorted({int(iss[k]['seg']) - 1 for k in picks})
-    if not picks or any(not 0 <= i < len(t.get('segs') or []) for i in segs):
-        return None
-    return dict(op='redo', n=n, segs=segs, mode=t['tool'], issues=picks)

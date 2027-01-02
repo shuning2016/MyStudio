@@ -1,9 +1,10 @@
-"""POST /api/confirm {id, choice, op: confirm|quote|rewrite, expect} — 第二步：用户确认（可改写）分镜 → 生成任务进队列（status=queued），Mac 开始生成并扣费。
+"""POST /api/confirm {id, choice, op: confirm|quote|rewrite|hero, expect} — 第二步：用户确认（可改写）分镜 → 生成任务进队列（status=queued），Mac 开始生成并扣费。
 条件更新保证同一份分镜只能确认一次（防双击重复扣费）。"""
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(__file__))
 from _core import confirm_plan, resolve_plan  # noqa: E402
+import _hero  # noqa: E402
 from _http import send, body  # noqa: E402
 from _auth import require, MAX_JOB_USD  # noqa: E402
 
@@ -34,7 +35,7 @@ def quote(db, jid, choice, max_usd=MAX_JOB_USD, lib_db=None):
     """按页面上最新的设置报价，不改任何东西。"""
     _, params = _load(db, jid)
     r = resolve_plan(params, _choice(choice, lib_db or db))
-    return {k: r[k] for k in ('rec', 'plan', 'keys', 'missing', 'total', 'music_usd', 'fill_usd', 'direct_usd', 'review_usd')} | {'max': max_usd}
+    return {k: r[k] for k in ('rec', 'plan', 'keys', 'missing', 'total', 'hero', 'music_usd', 'fill_usd', 'direct_usd', 'review_usd')} | {'max': max_usd}
 
 
 def confirm(db, jid, choice, max_usd=MAX_JOB_USD, lib_db=None, expect=None):
@@ -70,12 +71,31 @@ def rewrite(db, jid, choice, lib_db=None):
     return {'id': jid, 'status': 'plan_queued', 'prompt': prompt, 'params': params, 'tasks': []}
 
 
+def hero(db, jid, choice, req, lib_db=None):
+    """照片里没有的主角：画定妆图、确认、画进照片（见 _hero.py）。页面上还没提交的分镜文字和设置一起存下来，画完回来不会丢。"""
+    _, old = _load(db, jid)
+    if old.get('photos_expired'):
+        raise ValueError('照片已过期，请重新添加照片并预览分镜')
+    r = resolve_plan(old, _choice(choice, lib_db or db))
+    params = dict(r['params'], tools=choice['tools'] if isinstance(choice.get('tools'), list) else old.get('tools') or [])
+    draw = _hero.request(params['storyboard'], r['plan'], req)
+    new = 'draw_queued' if draw else 'planned'
+    _, n = db.q("UPDATE MyVideoJob SET status=?, params=?, updated=?, error=NULL WHERE id=? AND status='planned'",
+                [new, json.dumps(params, ensure_ascii=False), time.time(), jid])
+    if n != 1:
+        raise PermissionError('这份分镜刚刚有变化，请刷新后再试')
+    from _job import read_job
+    return read_job(db, jid)
+
+
 def handle(db, req, max_usd=MAX_JOB_USD, lib_db=None):
     jid, choice, op = str(req.get('id') or ''), req.get('choice') or {}, req.get('op') or 'confirm'
     if op == 'quote':
         return quote(db, jid, choice, max_usd, lib_db)
     if op == 'rewrite':
         return rewrite(db, jid, choice, lib_db)
+    if op == 'hero':
+        return hero(db, jid, choice, req, lib_db)
     if op != 'confirm':
         raise ValueError('不支持的操作')
     return confirm(db, jid, choice, max_usd, lib_db, req.get('expect'))

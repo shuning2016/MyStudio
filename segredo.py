@@ -13,6 +13,7 @@ from _compass import is_draft
 from _redo import BUSY, MODES, PROMPT_MAX, ensure_takes, picked, prompt_of
 from _core import TOOLS, DEFAULT_MUSIC, locks_end
 import _framing
+import _hero
 import skillbook
 from pipeline import keeps_sound, cut_seams, frame_at, framed, last_frame, has_voice, mix_music, probe, stitch
 
@@ -62,6 +63,9 @@ class Redo:
                     continue
             t.pop('redo_error', None)
             new = bool(t.get('review_due'))
+            for i, s, tk in todo:   # 互不相干的段（Muse：每段都从自己的照片开始）一起交出去，不用一段做完才交下一段
+                if tk['status'] == 'queued' and self._alone(t, i, tk):
+                    self._submit(job, t, i, s, tk, save)
             for i, s, tk in todo:
                 if tk['status'] == 'submitting' and not tk.get('task_id'):
                     tk.update(status='unknown', error='提交途中 Mac 程序中断，是否已建任务未知；为防重复扣费不再重提')
@@ -84,6 +88,12 @@ class Redo:
                 if new:
                     self._review(job, t)
                     save()
+
+    @staticmethod
+    def _alone(t, i, tk):
+        """这一段重做时用不到前后段的新画面：模型不收结尾画面，而且开头就是自己的那张照片。"""
+        first = t['segs'][i].get('first')
+        return tk['mode'] != 'seedance_edit' and not locks_end(tk['tool']) and isinstance(first, int) and not isinstance(first, bool) and (i == 0 or t['segs'][i - 1].get('last') != first)
 
     def _keep_original(self, t):
         """只有一段的视频，原片和成片是同一个文件：先另存一份，否则重新拼接会把原片盖掉、换不回去。"""
@@ -127,7 +137,7 @@ class Redo:
     def _frame(self, job, t, idx, tool):
         """这次用什么画幅：返回 dict(ratio, note, changed)。
         平时沿用成片的画幅；如果它会切掉人、而且整条都在重做，就换成不切人的（只换几段会和别的段对不上，只能提醒）。"""
-        sb = job['params'].setdefault('storyboard', {}) or {}; photos = sb.get('photos') or []
+        sb = job['params'].setdefault('storyboard', {}) or {}; photos = _hero.photos_of(sb)
         used = sorted({k for s in t['segs'] for k in (s.get('first'), s.get('last')) if isinstance(k, int) and not isinstance(k, bool) and k < len(photos)})
         have = [k for k in used if self._photo(k)]
         todo = [k for k in have if not _framing.known(photos[k])]
@@ -160,7 +170,7 @@ class Redo:
         first, last, prev, nxt = anchors; s = t['segs'][i]; segs = t['segs']
         seg = dict(key='redo', i=i, first=0, last=1 if last else None, duration=dur, beat=s.get('beat') or '', has_prev=prev, has_next=nxt)
         imgs = [first] + ([last] if last else [])
-        sb0 = job['params'].get('storyboard') or {}; photos = sb0.get('photos') or []
+        sb0 = job['params'].get('storyboard') or {}; photos = _hero.photos_of(sb0)
         nb = dict(prev=prompt_of(segs[i - 1]) if prev else '', next=prompt_of(segs[i + 1]) if nxt else '')   # 前后两段：接缝要接得上
         extra = self.skills_of(); old = prompt_of(s); note = item.get('note') or ''
         issues = item.get('issues') or [dict(who='user', at=None, desc=note)]
@@ -191,7 +201,7 @@ class Redo:
         try:
             idx = [x['seg'] for x in fix['items']]
             fr = self._frame(job, t, idx, tool); fix.update(ratio=fr['ratio'], ratio_note=fr['note'], ratio_changed=fr['changed'])
-            photos = (job['params'].get('storyboard') or {}).get('photos') or []
+            photos = _hero.photos_of(job['params'].get('storyboard'))
             for x in fix['items']:
                 if not x.get('prompt'):
                     x['old'] = prompt_of(t['segs'][x['seg']])   # 页面拿它标出改了哪里
@@ -225,7 +235,7 @@ class Redo:
                 fr = dict(ratio=tk['ratio'], changed=False, note='') if tk.get('ratio') else self._frame(job, t, batch, tool)
                 for x in (y for k in batch for y in t['segs'][k].get('takes') or [] if y['status'] in BUSY):
                     x['ratio'] = fr['ratio']      # 一批只定一次画幅，后面的段跟着用
-                photos = (job['params'].get('storyboard') or {}).get('photos') or []
+                photos = _hero.photos_of(job['params'].get('storyboard'))
                 anchors = self._anchors(t, i, self._ratio(fr), photos, left, tool); first, last = anchors[:2]
                 imgs = [first] + ([last] if last else [])
                 if tk.get('given'):

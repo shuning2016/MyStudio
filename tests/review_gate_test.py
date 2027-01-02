@@ -166,6 +166,7 @@ def run(tool, *reviews):
                       poll_s=0, check_s=0, log=lambda *a: None, retry_s=0,
                       planner=Planner('https://compass.test', 'tok', post=ai.post, claude_key='personal', retry_s=0, log=lambda *a: None))
     rv = Script(*reviews); w.planner.review = rv
+    w.pipe.scout = None   # 先拍难段另有测试；这里只看出片后的复核
     j = new_plan_job({'prompt': '鸭川散步', 'images': [RT.jpeg_url(c) for c in ('red', 'green', 'blue')], 'duration': 10}, db, blob)
     RT.drain(w); confirm(db, j['id'], {'tools': [tool], 'resolution': '720p' if tool == 'museapp' else '1080p'}); RT.drain(w)
     return db, vid, w, rv, read_job(db, j['id'])
@@ -185,33 +186,27 @@ _, _, _, rv, j = run('kling', RuntimeError('AI 账号满了'))
 check('复核没做成：标「未复核」，但不拦着（完成）', j['status'] == 'done' and j['tasks'][0]['qc'] == 'unreviewed' and j['tasks'][0]['review'].get('error'), j['status'])
 
 db, vid, w, rv, j = run('museapp', R_HIGH, R_OK)
-t = j['tasks'][0]
-check('Muse 我的账号：有严重问题自动按问题重做有问题的那段，重新拼接、复核，好了就完成',
-      j['status'] == 'done' and t['qc'] == 'ok' and rv.calls == 2 and len(t['segs'][0]['takes']) == 2 and len(t['segs'][1].get('takes') or []) <= 1
-      and t['auto_fix']['round'] == 1, f"{j['status']} {rv.calls} {t.get('auto_fix')} {[len(s.get('takes') or []) for s in t['segs']]}")
-tk = t['segs'][0]['takes'][1]
-check('自动重做走的是「按问题改提示词」：带着复核的问题，用 Muse 我的账号', tk['mode'] == 'museapp' and tk['issues'][0]['desc'] == HIGH['desc'] and tk['status'] == 'done' and tk.get('prompt'), tk)
-check('自动重做是重新拼接后的成片', t['segs'][0]['pick'] == 1 and t.get('round') == 2)
+t = j['tasks'][0]; n0 = len(vid.full)
+check('Muse 我的账号：有严重问题也不自动重做，先给用户看第一版（Shuning 2027-01-02）',
+      j['status'] == 'needs_fix' and t['qc'] == 'needs_fix' and t.get('video') and rv.calls == 1 and n0 == len(t['segs']) and not any(len(s.get('takes') or []) > 1 for s in t['segs']), f"{j['status']} {rv.calls} {n0}")
+q = RT.R(db, j['id'], op='quote', segs=[0], mode='museapp', issues=[0])
+check('重做前写明要用几段 Muse 额度', q['muse'] == 1 and '额度' in q['notes'][0] and '1 段' in q['notes'][0], q)
+RT.R(db, j['id'], op='redo', segs=[0], mode='museapp', issues=[0]); RT.drain(w); j = read_job(db, j['id']); t = j['tasks'][0]
+check('用户选了第 1 段：只重做这一段，拼好再检查', j['status'] == 'done' and len(vid.full) == n0 + 1 and rv.calls == 2 and t['segs'][0]['pick'] == 1 and len(t['segs'][1].get('takes') or []) <= 1, f"{j['status']} {len(vid.full) - n0}")
 
-db, vid, w, rv, j = run('museapp', R_HIGH, R_HIGH, R_HIGH, R_HIGH)
-t = j['tasks'][0]
-check('最多自动 2 轮：2 轮后还有严重问题 → 待处理，写清剩下的问题', j['status'] == 'needs_fix' and t['qc'] == 'needs_fix' and rv.calls == 3 and t['auto_fix']['round'] == 2
-      and len(t['segs'][0]['takes']) == 3 and HIGH['desc'] in t['qc_note'], f"{j['status']} {rv.calls} {t.get('auto_fix')} {t.get('qc_note')}")
-n0 = len(vid.full); rv.seq = [R_HIGH]
-RT.R(db, j['id'], op='pick', seg=0, take=0); RT.drain(w); j = read_job(db, j['id'])
-check('之后用户自己换版本：不再自动重做', len(vid.full) == n0 and j['status'] == 'needs_fix', f"{len(vid.full) - n0} {j['status']}")
+# 几段一起重做：Muse 的段互不相干，先全部交出去再等
+orig = vid.check; seen = []
+vid_busy = lambda base, token, tool, tid: (seen.append(len(vid.full)), orig(base, token, tool, tid))[1]
+w.check = vid_busy; n1 = len(vid.full); RT.R(db, j['id'], op='redo', segs=[0, 1], mode='museapp', note='慢一点'); RT.drain(w); w.check = orig; j = read_job(db, j['id'])
+check('两段一起重做：第一次查进度时两段都已经交出去', seen and seen[0] == n1 + 2 and all(s['pick'] for s in j['tasks'][0]['segs'][:2]), seen[:3])
 
 # Mac 程序中途重启 / 出错
-t = j['tasks'][0]; jid = j['id']
+t = j['tasks'][0]; t['review'] = copy.deepcopy(R_HIGH); t['qc'] = 'needs_fix'; jid = j['id']
 def reset(status, **k):
     x = copy.deepcopy(t); x.update(k); db.q('UPDATE MyVideoJob SET status=?, tasks=?, error=NULL WHERE id=?', [status, json.dumps([x]), jid])
-reset('redoing', review_due=True, auto_fix=dict(round=1, state='running')); rv.seq = [R_OK]; c0 = rv.calls; n0 = len(vid.full)
+reset('redoing', review_due=True); rv.seq = [R_OK]; c0 = rv.calls; n0 = len(vid.full)
 w.start(jid, 'redo'); RT.drain(w); j = read_job(db, jid)
-check('拼好新成片、还没复核完就重启：先补复核再定结局，不拿旧结论去重做', j['status'] == 'done' and rv.calls == c0 + 1 and len(vid.full) == n0 and not j['tasks'][0].get('review_due'), f"{j['status']} {rv.calls - c0} {len(vid.full) - n0}")
-reset('running', auto_fix={}); keep = w._run_redo
-def boom(job): raise RuntimeError('磁盘满了')
-w._run_redo = boom; w.start(jid, 'gen'); RT.drain(w); w._run_redo = keep; j = read_job(db, jid)
-check('自动重做途中一直出错：片子还在，标待处理，不会变成失败', j['status'] == 'needs_fix' and j['tasks'][0]['status'] == 'done' and not any(x['status'] == 'queued' for s in j['tasks'][0]['segs'] for x in s['takes']), j['status'])
+check('拼好新成片、还没复核完就重启：先补复核再定结局，不再提交', j['status'] == 'done' and rv.calls == c0 + 1 and len(vid.full) == n0 and not j['tasks'][0].get('review_due'), f"{j['status']} {rv.calls - c0} {len(vid.full) - n0}")
 reset('redoing'); load = w.load
 def noload(i): raise RuntimeError('断网')
 w.load = noload; w.start(jid, 'redo'); RT.drain(w); w.load = load
@@ -224,7 +219,9 @@ def anime_task(tool, usd):
                       for i, b in enumerate(('小明站着', '小明转身，然后跳起，接着挥手，随后大笑', '阿花摇尾巴'))])
 check('动画 + 免费工具：不看金额，也先拍最难的一镜', scout_pick(anime_task('museapp', 0)) == 1)
 check('动画 + 付费：剩下的不到 $1 不先试；够 $1 先试', scout_pick(anime_task('muse', .6)) is None and scout_pick(anime_task('kling', 3)) == 1)
-check('照片视频的免费工具：照旧不先试（这条线只放开动画）', scout_pick(dict(anime_task('museapp', 0), anime=False)) is None)
+two = anime_task('museapp', 0); two['segs'] = two['segs'][:2]
+check('照片视频用我的 Muse：也先拍最难的一段；两段就试，一段不用试', scout_pick(dict(anime_task('museapp', 0), anime=False)) == 1 and scout_pick(dict(two, anime=False)) == 1 and scout_pick(dict(two, segs=two['segs'][:1])) is None)
+check('付费模型两段：照旧不试', scout_pick(dict(two, tool='kling', usd_est=9)) is None)
 
 
 class Cp:
@@ -242,17 +239,20 @@ IM = [b'\xff\xd8\xff\xd9'] * 3
 fixed = []
 def fix(job_id, t, s, issues):
     fixed.append(issues); s['prompt_en'] = 'FIXED ' + s['prompt_en']; return True
-cp = Cp(); ts = [anime_task('museapp', 0)]; looks = iter([['人物：脸变了'], []])
-pipe(cp, lambda j, t, s: next(looks), fix).run('A1', ts, 'x', '16:9', IM, save=lambda: None, audio=False, n_img=3)
-t = ts[0]
-check('动画免费工具试拍有严重问题：按问题改提示词、自动重拍这一镜一次，好了就照常拍完',
-      [c[0] for c in cp.calls][:2] == [1, 1] and cp.calls[1][1].startswith('FIXED') and fixed == [['人物：脸变了']] and t['status'] == 'done'
-      and t['scout']['state'] == 'ok' and t['scout']['retried'], f'{[c[0] for c in cp.calls]} {t["status"]} {t.get("scout")}')
-cp = Cp(); ts = [anime_task('museapp', 0)]; fixed.clear()
-pipe(cp, lambda j, t, s: ['人物：脸变了'], fix).run('A2', ts, 'x', '16:9', IM, save=lambda: None, audio=False, n_img=3)
-t = ts[0]
-check('重拍一次后还有严重问题：停下来问用户（不再重拍）', [c[0] for c in cp.calls] == [1, 1] and t['status'] == 'held' and t['scout']['state'] == 'ask' and len(fixed) == 1,
-      f'{[c[0] for c in cp.calls]} {t["status"]}')
+go = lambda cp, ts, scout, fx=fix: pipe(cp, scout, fx).run('A1', ts, 'x', '16:9', IM, save=lambda: None, audio=False, n_img=3)
+cp = Cp(); ts = [anime_task('museapp', 0)]; go(cp, ts, lambda j, t, s: ['人物：脸变了']); t = ts[0]
+check('试拍有严重问题：停下来问用户，不自己重拍；能看到这一段', [c[0] for c in cp.calls] == [1] and t['status'] == 'held' and t['scout']['state'] == 'ask' and t['scout']['url'] and not fixed and [s['status'] for s in t['segs']] == ['held', 'done', 'held'], t['scout'])
+dbs = LocalDB(':memory:')
+def answer(ts, **k):
+    dbs.q("DELETE FROM MyVideoJob", []); dbs.q('INSERT INTO MyVideoJob (id, created, updated, status, prompt, params, tasks) VALUES (?,?,?,?,?,?,?)', ['20270102-000000-aaaaaa', 1, 1, 'held', 'x', '{}', json.dumps(ts)])
+    j = _redo.request(dbs, '20270102-000000-aaaaaa', dict(op='scout', n=0, **k), 30, read_job); return j['status'], j['tasks']
+st, ts = answer(ts, go=True, again=True); check('用户选「改好再试一次」：排队', st == 'queued' and ts[0]['scout']['state'] == 'again', st)
+go(cp, ts, lambda j, t, s: []); t = ts[0]
+check('按问题改提示词、只重拍这一段，好了才拍其余的', [c[0] for c in cp.calls][:2] == [1, 1] and cp.calls[1][1].startswith('FIXED') and fixed == [['人物：脸变了']] and len(cp.calls) == 4 and t['status'] == 'done' and t['scout']['tries'] == 2, f'{[c[0] for c in cp.calls]} {t["status"]}')
+cp = Cp(); ts = [anime_task('museapp', 0)]; go(cp, ts, lambda j, t, s: ['x']); _, ts = answer(ts, go=True, again=True); go(cp, ts, lambda j, t, s: ['x'], lambda *a: False)
+check('改文字没用：不重拍，写明原因，继续等用户', len(cp.calls) == 1 and ts[0]['status'] == 'held' and ts[0]['scout']['state'] == 'ask' and '没有用额度' in ts[0]['scout']['note'], ts[0]['scout'])
+_, ts = answer(ts, go=True); go(cp, ts, lambda j, t, s: ['x']); check('照样拍完', len(cp.calls) == 3 and ts[0]['status'] == 'done', ts[0]['status'])
+fixed.clear(); cp = Cp(); ts = [anime_task('kling', 3)]; go(cp, ts, lambda j, t, s: ['x']); check('付费模型不给「再试一次」', raises(lambda: answer(ts, go=True, again=True), ValueError, '付费'))
 cp = Cp(); ts = [anime_task('kling', 3)]; fixed.clear()
 pipe(cp, lambda j, t, s: ['人物：脸变了'], fix).run('A3', ts, 'x', '16:9', IM, save=lambda: None, audio=False, n_img=3)
 check('付费工具试拍有严重问题：不自动重拍，直接停下来问', [c[0] for c in cp.calls] == [1] and ts[0]['status'] == 'held' and not fixed)
